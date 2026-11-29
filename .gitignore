@@ -1,0 +1,23 @@
+# Build output, including isolated Cargo spikes.
+target/
+__pycache__/
+
+# Local harness state and credentials.
+.arma/
+.env
+.env.*
+!.env.example
+*.local.toml
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local OS metadata.
+.DS_Store

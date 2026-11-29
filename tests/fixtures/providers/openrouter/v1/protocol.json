@@ -1,0 +1,442 @@
+{
+  "fixtureVersion": 1,
+  "apiVersion": "v1",
+  "captureDate": "2026-11-29",
+  "observed": {
+    "catalog": {
+      "request": {
+        "method": "GET",
+        "path": "/models?limit=2&offset=0&q=gemma-4-26b-a4b-it"
+      },
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": "google/gemma-4-26b-a4b-it",
+            "canonical_slug": "google/gemma-4-26b-a4b-it-20260403",
+            "hugging_face_id": "google/gemma-4-26B-A4B-it",
+            "name": "Google: Gemma 4 26B A4B ",
+            "created": 1775227989,
+            "description": "Gemma 4 26B A4B IT is an instruction-tuned Mixture-of-Experts (MoE) model from Google DeepMind. Despite 25.2B total parameters, only 3.8B activate per token during inference \u2014 delivering near-31B quality at...",
+            "context_length": 262144,
+            "architecture": {
+              "modality": "text+image+video->text",
+              "input_modalities": [
+                "image",
+                "text",
+                "video"
+              ],
+              "output_modalities": [
+                "text"
+              ],
+              "tokenizer": "Gemma",
+              "instruct_type": null
+            },
+            "pricing": {
+              "prompt": "0.0000000675",
+              "completion": "0.000000225",
+              "input_cache_read": "0.0000000375"
+            },
+            "top_provider": {
+              "context_length": 262144,
+              "max_completion_tokens": 235929,
+              "is_moderated": false
+            },
+            "per_request_limits": null,
+            "supported_parameters": [
+              "frequency_penalty",
+              "include_reasoning",
+              "logit_bias",
+              "logprobs",
+              "max_completion_tokens",
+              "max_tokens",
+              "min_p",
+              "presence_penalty",
+              "reasoning",
+              "repetition_penalty",
+              "response_format",
+              "seed",
+              "stop",
+              "structured_outputs",
+              "temperature",
+              "tool_choice",
+              "tools",
+              "top_k",
+              "top_logprobs",
+              "top_p"
+            ],
+            "default_parameters": {
+              "temperature": 1,
+              "top_p": 0.95,
+              "top_k": 64
+            },
+            "supported_voices": null,
+            "knowledge_cutoff": null,
+            "expiration_date": null,
+            "links": {
+              "details": "/api/v1/models/google/gemma-4-26b-a4b-it-20260403/endpoints"
+            },
+            "endpoints": [
+              "/api/v1/chat/completions",
+              "/api/v1/completions",
+              "/api/v1/messages",
+              "/api/v1/responses"
+            ],
+            "benchmarks": {
+              "design_arena": [],
+              "artificial_analysis": {
+                "intelligence_index": 4,
+                "coding_index": null,
+                "agentic_index": null,
+                "finance_and_accounting_index": 7.1,
+                "strategy_and_ops_index": 5.3,
+                "legal_index": 6.9,
+                "healthcare_and_medical_index": null,
+                "engineering_index": 11.1,
+                "economics_index": 8.2,
+                "cyber_index": null,
+                "openness_index": 38.9,
+                "multilingual_index": null,
+                "decision_index": null
+              }
+            },
+            "reasoning": {
+              "mandatory": false,
+              "default_enabled": false
+            }
+          },
+          {
+            "id": "google/gemma-4-26b-a4b-it:free",
+            "canonical_slug": "google/gemma-4-26b-a4b-it-20260403",
+            "hugging_face_id": "google/gemma-4-26B-A4B-it",
+            "name": "Google: Gemma 4 26B A4B  (free)",
+            "created": 1775227989,
+            "description": "Gemma 4 26B A4B IT is an instruction-tuned Mixture-of-Experts (MoE) model from Google DeepMind. Despite 25.2B total parameters, only 3.8B activate per token during inference \u2014 delivering near-31B quality at...",
+            "context_length": 262144,
+            "architecture": {
+              "modality": "text+image+video->text",
+              "input_modalities": [
+                "image",
+                "text",
+                "video"
+              ],
+              "output_modalities": [
+                "text"
+              ],
+              "tokenizer": "Gemma",
+              "instruct_type": null
+            },
+            "pricing": {
+              "prompt": "0",
+              "completion": "0"
+            },
+            "top_provider": {
+              "context_length": 262144,
+              "max_completion_tokens": 32768,
+              "is_moderated": false
+            },
+            "per_request_limits": null,
+            "supported_parameters": [
+              "include_reasoning",
+              "max_tokens",
+              "reasoning",
+              "response_format",
+              "seed",
+              "temperature",
+              "tool_choice",
+              "tools",
+              "top_p"
+            ],
+            "default_parameters": {
+              "temperature": 1,
+              "top_p": 0.95,
+              "top_k": 64
+            },
+            "supported_voices": null,
+            "knowledge_cutoff": null,
+            "expiration_date": null,
+            "links": {
+              "details": "/api/v1/models/google/gemma-4-26b-a4b-it-20260403/endpoints"
+            },
+            "endpoints": [
+              "/api/v1/chat/completions",
+              "/api/v1/completions",
+              "/api/v1/messages",
+              "/api/v1/responses"
+            ],
+            "benchmarks": {
+              "design_arena": [],
+              "artificial_analysis": {
+                "intelligence_index": 4,
+                "coding_index": null,
+                "agentic_index": null,
+                "finance_and_accounting_index": 7.1,
+                "strategy_and_ops_index": 5.3,
+                "legal_index": 6.9,
+                "healthcare_and_medical_index": null,
+                "engineering_index": 11.1,
+                "economics_index": 8.2,
+                "cyber_index": null,
+                "openness_index": 38.9,
+                "multilingual_index": null,
+                "decision_index": null
+              }
+            },
+            "reasoning": {
+              "mandatory": false,
+              "default_enabled": false
+            }
+          }
+        ],
+        "total_count": 2,
+        "links": {
+          "next": null
+        }
+      }
+    },
+    "endpoints": {
+      "request": {
+        "method": "GET",
+        "path": "/models/google/gemma-4-26b-a4b-it:free/endpoints"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "id": "google/gemma-4-26b-a4b-it:free",
+          "name": "Google: Gemma 4 26B A4B  (free)",
+          "created": 1775227989,
+          "description": "Gemma 4 26B A4B IT is an instruction-tuned Mixture-of-Experts (MoE) model from Google DeepMind. Despite 25.2B total parameters, only 3.8B activate per token during inference \u2014 delivering near-31B quality at...",
+          "architecture": {
+            "tokenizer": "Gemma",
+            "instruct_type": null,
+            "modality": "text+image+video->text",
+            "input_modalities": [
+              "image",
+              "text",
+              "video"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          "endpoints": [
+            {
+              "name": "Google AI Studio | google/gemma-4-26b-a4b-it-20260403:free",
+              "model_id": "google/gemma-4-26b-a4b-it:free",
+              "model_name": "Google: Gemma 4 26B A4B ",
+              "context_length": 262144,
+              "pricing": {
+                "prompt": "0",
+                "completion": "0",
+                "discount": 0
+              },
+              "provider_name": "Google AI Studio",
+              "tag": "google-ai-studio",
+              "service_tier": null,
+              "quantization": "unknown",
+              "max_completion_tokens": 32768,
+              "max_prompt_tokens": null,
+              "supported_parameters": [
+                "reasoning",
+                "include_reasoning",
+                "max_tokens",
+                "temperature",
+                "top_p",
+                "seed",
+                "response_format",
+                "tools",
+                "tool_choice"
+              ],
+              "supports_tool_choice": {
+                "none": true,
+                "auto": true,
+                "required": true,
+                "function": true
+              },
+              "status": 0,
+              "uptime_last_30m": null,
+              "uptime_last_5m": null,
+              "uptime_last_1d": 100,
+              "supports_implicit_caching": false,
+              "native_tools": {},
+              "supports_voice_cloning": false,
+              "supports_multiple_audio_references": false,
+              "supports_image_reference": false,
+              "supports_diarization": false,
+              "latency_last_30m": null,
+              "throughput_last_30m": null
+            }
+          ]
+        }
+      }
+    },
+    "missingKey": {
+      "request": {
+        "method": "GET",
+        "path": "/key"
+      },
+      "status": 401,
+      "body": {
+        "error": {
+          "message": "No cookie auth credentials found",
+          "code": 401
+        }
+      }
+    }
+  },
+  "documentationExamples": {
+    "currentKey": {
+      "path": "/key",
+      "status": 200,
+      "body": {
+        "data": {
+          "allowed_data_regions": [
+            "global",
+            "europe",
+            "us"
+          ],
+          "budgets": [],
+          "byok_usage": 17.38,
+          "byok_usage_daily": 17.38,
+          "byok_usage_monthly": 17.38,
+          "byok_usage_weekly": 17.38,
+          "creator_user_id": "00000000-0000-4000-8000-000000000001",
+          "effective_budget": null,
+          "expires_at": "2027-12-31T23:59:59Z",
+          "free_model_daily_requests": {
+            "limit": 50,
+            "remaining": 47,
+            "used": 3
+          },
+          "include_byok_in_limit": false,
+          "is_free_tier": false,
+          "is_management_key": false,
+          "is_provisioning_key": false,
+          "label": "fixture-key",
+          "limit": 10,
+          "limit_remaining": 9,
+          "limit_reset": "monthly",
+          "organization_id": null,
+          "rate_limit": {
+            "interval": "1h",
+            "note": "This field is deprecated and safe to ignore.",
+            "requests": 1000
+          },
+          "usage": 1,
+          "usage_daily": 1,
+          "usage_monthly": 1,
+          "usage_weekly": 1,
+          "workspace_id": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    "generation": {
+      "path": "/generation?id=gen-fixture",
+      "status": 200,
+      "body": {
+        "data": {
+          "api_type": "completions",
+          "app_id": null,
+          "cache_discount": null,
+          "cancelled": false,
+          "created_at": "2026-01-01T00:00:00Z",
+          "data_region": "global",
+          "external_user": null,
+          "finish_reason": "stop",
+          "generation_time": 1200,
+          "http_referer": null,
+          "id": "gen-fixture",
+          "is_byok": false,
+          "latency": 1250,
+          "model": "google/gemma-4-26b-a4b-it:free",
+          "moderation_latency": 50,
+          "native_finish_reason": "stop",
+          "native_tokens_cached": 3,
+          "native_tokens_completion": 25,
+          "native_tokens_completion_images": 0,
+          "native_tokens_prompt": 10,
+          "native_tokens_reasoning": 5,
+          "num_fetches": 0,
+          "num_input_audio_prompt": 0,
+          "num_media_completion": 0,
+          "num_media_prompt": 1,
+          "num_search_results": 5,
+          "origin": "https://example.invalid/",
+          "preset_id": null,
+          "provider_name": "Google AI Studio",
+          "provider_responses": null,
+          "request_id": null,
+          "router": "openrouter/auto",
+          "service_tier": "priority",
+          "session_id": null,
+          "streamed": true,
+          "tokens_completion": 25,
+          "tokens_prompt": 10,
+          "total_cost": 0,
+          "upstream_id": "upstream-fixture",
+          "upstream_inference_cost": 0,
+          "usage": 0,
+          "user_agent": "fixture-client",
+          "web_search_engine": "exa",
+          "workspace_id": null
+        }
+      }
+    },
+    "credits": {
+      "path": "/credits",
+      "status": 200,
+      "body": {
+        "data": {
+          "total_credits": 10,
+          "total_usage": 1
+        }
+      }
+    },
+    "activity": {
+      "path": "/activity",
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "byok_usage_inference": 0.012,
+            "cached_tokens": 10,
+            "completion_tokens": 125,
+            "date": "2025-08-24",
+            "endpoint_id": "00000000-0000-4000-8000-000000000003",
+            "model": "openai/gpt-4.1",
+            "model_permaslug": "openai/gpt-4.1-2025-04-14",
+            "prompt_tokens": 50,
+            "provider_name": "OpenAI",
+            "reasoning_tokens": 25,
+            "requests": 2,
+            "usage": 0.01
+          }
+        ]
+      }
+    }
+  },
+  "unsentChatRequest": {
+    "model": "google/gemma-4-26b-a4b-it:free",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Reply with OK."
+      }
+    ],
+    "max_tokens": 8,
+    "stream": true,
+    "provider": {
+      "only": [
+        "google-ai-studio"
+      ],
+      "allow_fallbacks": false,
+      "require_parameters": true,
+      "max_price": {
+        "prompt": "0",
+        "completion": "0",
+        "request": "0",
+        "image": "0"
+      }
+    }
+  }
+}

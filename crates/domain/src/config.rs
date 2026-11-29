@@ -1,0 +1,167 @@
+use std::{collections::HashMap, fmt, num::NonZeroU64, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{CredentialRefId, ModelDescriptor, ModelRoute, Role, RolePolicy};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpendLimit {
+    #[default]
+    FreeOnly,
+    Capped {
+        task_pico_usd: NonZeroU64,
+        utc_day_pico_usd: NonZeroU64,
+        utc_month_per_account_pico_usd: NonZeroU64,
+    },
+}
+
+/// One layer of settings from an authorized configuration source.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigLayer {
+    pub state_dir: Option<PathBuf>,
+    pub spend: Option<SpendLimit>,
+    pub roles: Option<Vec<RolePolicy>>,
+    pub credentials: Option<HashMap<CredentialRefId, EnvironmentRef>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Config {
+    /// None delegates directory selection to the runtime.
+    pub state_dir: Option<PathBuf>,
+    pub spend: SpendLimit,
+    pub roles: Vec<RolePolicy>,
+    pub credentials: HashMap<CredentialRefId, EnvironmentRef>,
+}
+
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum ConfigError {
+    #[error("state_dir must be an absolute path with no parent components or NUL bytes")]
+    InvalidStateDir,
+    #[error("role {0:?} is configured more than once")]
+    DuplicateRole(Role),
+    #[error("role {0:?} selects an unknown model route")]
+    UnknownModelRoute(Role),
+    #[error("role {0:?} must select a preferred model route before specifying reasoning effort")]
+    EffortWithoutRoute(Role),
+    #[error("role {0:?} selects an effort that the preferred model does not advertise")]
+    UnsupportedEffort(Role),
+    #[error("credential must be an environment reference of the form ${{NAME}}")]
+    InvalidEnvironmentRef,
+    #[error("the credential environment variable is missing or empty")]
+    UnavailableCredential,
+}
+
+impl Config {
+    /// Apply authorized layers from lowest to highest precedence, then validate
+    /// the effective settings. A present field replaces the entire lower value.
+    pub fn resolve(
+        layers: impl IntoIterator<Item = ConfigLayer>,
+        catalog: &[ModelDescriptor],
+    ) -> Result<Self, ConfigError> {
+        let mut config = Self::default();
+        for layer in layers {
+            if let Some(dir) = layer.state_dir {
+                config.state_dir = Some(dir);
+            }
+            if let Some(spend) = layer.spend {
+                config.spend = spend;
+            }
+            if let Some(roles) = layer.roles {
+                config.roles = roles;
+            }
+            if let Some(credentials) = layer.credentials {
+                config.credentials = credentials;
+            }
+        }
+
+        if let Some(dir) = &config.state_dir
+            && (!dir.is_absolute()
+                || dir
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                || dir.as_os_str().as_encoded_bytes().contains(&0))
+        {
+            return Err(ConfigError::InvalidStateDir);
+        }
+        let find_route = |route: &ModelRoute| catalog.iter().find(|model| &model.route == route);
+        let mut roles = std::collections::HashSet::new();
+        for policy in &config.roles {
+            if !roles.insert(policy.role) {
+                return Err(ConfigError::DuplicateRole(policy.role));
+            }
+            let model = policy
+                .preferred_route
+                .as_ref()
+                .map(|route| find_route(route).ok_or(ConfigError::UnknownModelRoute(policy.role)))
+                .transpose()?;
+            if let Some(effort) = &policy.reasoning_effort {
+                let model = model.ok_or(ConfigError::EffortWithoutRoute(policy.role))?;
+                if !model
+                    .reasoning
+                    .as_ref()
+                    .is_some_and(|options| options.offered.contains(effort))
+                {
+                    return Err(ConfigError::UnsupportedEffort(policy.role));
+                }
+            }
+            for route in &policy.fallback_routes {
+                if find_route(route).is_none() {
+                    return Err(ConfigError::UnknownModelRoute(policy.role));
+                }
+            }
+        }
+        Ok(config)
+    }
+}
+
+/// A whole-value reference. Literal credential values are rejected at decoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentRef(String);
+
+impl<'de> Deserialize<'de> for EnvironmentRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let reference = String::deserialize(deserializer)?;
+        let name = reference
+            .strip_prefix("${")
+            .and_then(|value| value.strip_suffix('}'))
+            .filter(|name| {
+                let mut bytes = name.bytes();
+                bytes
+                    .next()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                    && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .ok_or_else(|| serde::de::Error::custom(ConfigError::InvalidEnvironmentRef))?;
+        Ok(Self(name.to_owned()))
+    }
+}
+
+impl EnvironmentRef {
+    /// Resolve through the caller's environment at the credential boundary.
+    pub fn resolve(
+        &self,
+        lookup: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<Secret, ConfigError> {
+        lookup(&self.0)
+            .filter(|value| !value.is_empty())
+            .map(Secret)
+            .ok_or(ConfigError::UnavailableCredential)
+    }
+}
+
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}

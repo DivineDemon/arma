@@ -1,0 +1,449 @@
+{
+  "fixtureVersion": 1,
+  "codexCliVersion": "0.172.0",
+  "transport": "stdio",
+  "observed": [
+    {
+      "direction": "client",
+      "message": {
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "clientInfo": {
+            "name": "arma_protocol_probe",
+            "version": "0.1.0"
+          }
+        }
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "id": 1,
+        "result": {
+          "userAgent": "arma_protocol_probe/0.172.0 (Mac OS 26.7.4; arm64) unknown (arma_protocol_probe; 0.1.0)",
+          "codexHome": "/redacted/codex-home",
+          "platformFamily": "unix",
+          "platformOs": "macos"
+        }
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "method": "initialized"
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 2,
+        "method": "account/read",
+        "params": {
+          "refreshToken": false
+        }
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "id": 2,
+        "result": {
+          "account": null,
+          "userId": null,
+          "requiresOpenaiAuth": true,
+          "workspaceRouting": null
+        }
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 3,
+        "method": "model/list",
+        "params": {
+          "limit": 1
+        }
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "id": 3,
+        "result": {
+          "data": [
+            {
+              "id": "gpt-6.2-sol",
+              "model": "gpt-6.2-sol",
+              "upgrade": null,
+              "upgradeInfo": null,
+              "availabilityNux": null,
+              "displayName": "GPT-6.2-Sol",
+              "description": "Fast, go-to model for coding and everyday work.",
+              "modelSpecialty": null,
+              "hidden": false,
+              "supportedReasoningEfforts": [
+                {
+                  "reasoningEffort": "low",
+                  "description": "Fast responses with lighter reasoning"
+                },
+                {
+                  "reasoningEffort": "medium",
+                  "description": "Balances speed and reasoning depth for everyday tasks"
+                },
+                {
+                  "reasoningEffort": "high",
+                  "description": "Greater reasoning depth for complex problems"
+                },
+                {
+                  "reasoningEffort": "xhigh",
+                  "description": "Extra high reasoning depth for complex problems"
+                },
+                {
+                  "reasoningEffort": "max",
+                  "description": "Maximum reasoning depth for the hardest problems"
+                },
+                {
+                  "reasoningEffort": "ultra",
+                  "description": "Maximum reasoning with automatic task delegation"
+                }
+              ],
+              "defaultReasoningEffort": "low",
+              "inputModalities": [
+                "text",
+                "image"
+              ],
+              "supportsPersonality": false,
+              "multiAgentVersion": "v2",
+              "additionalSpeedTiers": [
+                "fast"
+              ],
+              "serviceTiers": [
+                {
+                  "id": "priority",
+                  "name": "Fast",
+                  "description": "2x speed, increased usage"
+                }
+              ],
+              "defaultServiceTier": null,
+              "availableAccessPrograms": null,
+              "isDefault": true
+            }
+          ],
+          "nextCursor": "1"
+        }
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 4,
+        "method": "account/rateLimits/read"
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "error": {
+          "code": -32600,
+          "message": "codex account authentication required to read rate limits"
+        },
+        "id": 4
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 5,
+        "method": "thread/start",
+        "params": {
+          "approvalPolicy": "never",
+          "sandbox": "read-only",
+          "cwd": "/redacted/project"
+        }
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "id": 5,
+        "result": {
+          "thread": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "environments": [
+              {
+                "environmentId": "local",
+                "cwd": "/redacted/project",
+                "runtimeWorkspaceRoots": [
+                  "/redacted/project"
+                ]
+              }
+            ],
+            "extra": null,
+            "sessionId": "00000000-0000-4000-8000-000000000001",
+            "forkedFromId": null,
+            "attachedToThreadId": null,
+            "parentThreadId": null,
+            "preview": "",
+            "ephemeral": false,
+            "section": null,
+            "sectionEnteredAt": null,
+            "projectId": null,
+            "historyMode": "paginated",
+            "modelProvider": "openai",
+            "model": "gpt-6.2-sol",
+            "reasoningEffort": null,
+            "createdAt": 0,
+            "updatedAt": 0,
+            "recencyAt": 0,
+            "status": {
+              "type": "idle"
+            },
+            "path": "/redacted/codex-home/sessions/rollout-example.jsonl",
+            "cwd": "/redacted/project",
+            "cliVersion": "0.172.0",
+            "originator": "arma_protocol_probe",
+            "source": "vscode",
+            "canAcceptDirectInput": true,
+            "threadSource": null,
+            "agentNickname": null,
+            "agentRole": null,
+            "gitInfo": null,
+            "name": null,
+            "daybreakEnabled": null,
+            "daybreakProgramPropagationEnrolled": false,
+            "turns": []
+          },
+          "model": "gpt-6.2-sol",
+          "modelProvider": "openai",
+          "serviceTier": null,
+          "disabledPluginIds": [],
+          "cwd": "/redacted/project",
+          "runtimeWorkspaceRoots": [
+            "/redacted/project"
+          ],
+          "instructionSources": [],
+          "approvalPolicy": "never",
+          "approvalsReviewer": "user",
+          "sandbox": {
+            "type": "readOnly",
+            "networkAccess": false
+          },
+          "activePermissionProfile": null,
+          "reasoningEffort": null,
+          "multiAgentMode": "explicitRequestOnly"
+        }
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 6,
+        "method": "thread/read",
+        "params": {
+          "threadId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "method": "thread/started",
+        "params": {
+          "thread": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "environments": [
+              {
+                "environmentId": "local",
+                "cwd": "/redacted/project",
+                "runtimeWorkspaceRoots": [
+                  "/redacted/project"
+                ]
+              }
+            ],
+            "extra": null,
+            "sessionId": "00000000-0000-4000-8000-000000000001",
+            "forkedFromId": null,
+            "attachedToThreadId": null,
+            "parentThreadId": null,
+            "preview": "",
+            "ephemeral": false,
+            "section": null,
+            "sectionEnteredAt": null,
+            "projectId": null,
+            "historyMode": "paginated",
+            "modelProvider": "openai",
+            "model": "gpt-6.2-sol",
+            "reasoningEffort": null,
+            "createdAt": 0,
+            "updatedAt": 0,
+            "recencyAt": 0,
+            "status": {
+              "type": "idle"
+            },
+            "path": "/redacted/codex-home/sessions/rollout-example.jsonl",
+            "cwd": "/redacted/project",
+            "cliVersion": "0.172.0",
+            "originator": "arma_protocol_probe",
+            "source": "vscode",
+            "canAcceptDirectInput": true,
+            "threadSource": null,
+            "agentNickname": null,
+            "agentRole": null,
+            "gitInfo": null,
+            "name": null,
+            "daybreakEnabled": null,
+            "daybreakProgramPropagationEnrolled": false,
+            "turns": []
+          }
+        },
+        "emittedAtMs": 1795926613347
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "id": 6,
+        "result": {
+          "thread": {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "environments": [
+              {
+                "environmentId": "local",
+                "cwd": "/redacted/project",
+                "runtimeWorkspaceRoots": [
+                  "/redacted/project"
+                ]
+              }
+            ],
+            "extra": null,
+            "sessionId": "00000000-0000-4000-8000-000000000001",
+            "forkedFromId": null,
+            "attachedToThreadId": null,
+            "parentThreadId": null,
+            "preview": "",
+            "ephemeral": false,
+            "section": null,
+            "sectionEnteredAt": null,
+            "projectId": null,
+            "historyMode": "paginated",
+            "modelProvider": "openai",
+            "model": "gpt-6.2-sol",
+            "reasoningEffort": null,
+            "createdAt": 0,
+            "updatedAt": 0,
+            "recencyAt": 0,
+            "status": {
+              "type": "idle"
+            },
+            "path": "/redacted/codex-home/sessions/rollout-example.jsonl",
+            "cwd": "/redacted/project",
+            "cliVersion": "0.172.0",
+            "originator": "arma_protocol_probe",
+            "source": "vscode",
+            "canAcceptDirectInput": true,
+            "threadSource": null,
+            "agentNickname": null,
+            "agentRole": null,
+            "gitInfo": null,
+            "name": null,
+            "daybreakEnabled": null,
+            "daybreakProgramPropagationEnrolled": false,
+            "turns": []
+          },
+          "readState": null
+        }
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 7,
+        "method": "thread/resume",
+        "params": {
+          "threadId": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "error": {
+          "code": -32600,
+          "message": "no rollout found for thread id 00000000-0000-4000-8000-000000000001"
+        },
+        "id": 7
+      }
+    },
+    {
+      "direction": "client",
+      "message": {
+        "id": 8,
+        "method": "arma/unknown"
+      }
+    },
+    {
+      "direction": "server",
+      "message": {
+        "error": {
+          "code": -32600,
+          "message": "Invalid request: unknown variant `arma/unknown` [remainder omitted]"
+        },
+        "id": 8
+      }
+    }
+  ],
+  "schemaExamples": [
+    {
+      "method": "thread/tokenUsage/updated",
+      "params": {
+        "threadId": "00000000-0000-4000-8000-000000000001",
+        "turnId": "00000000-0000-4000-8000-000000000003",
+        "tokenUsage": {
+          "total": {
+            "inputTokens": 120,
+            "cachedInputTokens": 40,
+            "outputTokens": 25,
+            "reasoningOutputTokens": 10,
+            "totalTokens": 145
+          },
+          "last": {
+            "inputTokens": 120,
+            "cachedInputTokens": 40,
+            "outputTokens": 25,
+            "reasoningOutputTokens": 10,
+            "totalTokens": 145
+          },
+          "modelContextWindow": null
+        }
+      }
+    },
+    {
+      "method": "account/rateLimits/updated",
+      "params": {
+        "rateLimits": {
+          "limitId": "example",
+          "primary": {
+            "usedPercent": 23,
+            "windowDurationMins": 300,
+            "resetsAt": null
+          },
+          "secondary": null,
+          "credits": null
+        }
+      }
+    },
+    {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "00000000-0000-4000-8000-000000000001",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "items": [],
+          "status": "completed",
+          "error": null
+        }
+      }
+    }
+  ]
+}
