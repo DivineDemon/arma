@@ -228,15 +228,15 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P01.11 — Create in-memory deterministic fake provider, virtual clock, scripted model responses and failure injection; expose the run via test entry point.** `SM`  
   **Acceptance/proof:** Run an offline fixture with successful turn, rate limit, malformed response, timeout and cancellation.
   [Offline replay fixture](crates/providers/tests/fake_provider.rs) · `cargo test --locked --offline -p arma-providers --test fake_provider`
-- [ ] **P01.12 — Install deterministic test runner commands in task scripts or justfile; configure CI for format, lint, unit and integration tests; add dependency/license checks.** `LL`  
+- [x] **P01.12 — Install deterministic test runner commands in task scripts or justfile; configure CI for format, lint, unit and integration tests; add dependency/license checks.** `LL`
   **Acceptance/proof:** Fresh CI workflow runs with no network/provider secret requirement beyond dependency install.
-- [ ] **P01.13 — GATE P01: review contracts and crate dependency direction.** `AH`  
+- [x] **P01.13 — GATE P01: review contracts and crate dependency direction.** `AH`
   **Acceptance/proof:** Compile, lint and tests pass; domain is independent of network/storage and contracts preserve unknown semantics.
   **Review (2026-11-29, AH).** Local checks passed on Apple Silicon with Rust 1.89.0. The locked normal dependency tree has one edge between workspace crates, from `arma-cli` to `arma-providers`. The domain crate depends directly on serde, thiserror and uuid and performs no network or storage I/O. The [routing tests](crates/domain/tests/routing.rs) distinguish missing prices from an explicit zero quote. The [evidence tests](crates/domain/tests/evidence.rs) preserve unknown and estimated measurements across decoding and reject mixed-unit sums.
 
   **Reproduce** on Rust 1.89.0: run `cargo fetch --locked`, then set `CARGO_NET_OFFLINE=true` and run `cargo check --workspace --all-targets --all-features --locked`, `just check`, and `cargo tree --workspace --all-features --locked -e normal`. All local checks passed, including 30 integration tests and the dependency, source and license checks.
 
-  **Gate open.** P01.12 still requires a fresh run of the [CI workflow](.github/workflows/rust.yml). At review time the only remote branch was `main` at `24e4e6a` (license only). The workflow and workspace are local. Record the successful Linux and macOS run for the published revision before closing P01.12 and this gate.
+  **Gate closed (2026-11-29).** Hosted [CI run](https://github.com/DivineDemon/arma/actions/runs/46285902891) passed on Linux and macOS for commit `5bbb7c616d65001f276634c24b19004a863218a9`. Both jobs completed `just check`, including formatting, Clippy, workspace tests, dependency tree and license/source/ban checks.
 
 ### Phase P02 — Durable state, event journal and recovery
 
