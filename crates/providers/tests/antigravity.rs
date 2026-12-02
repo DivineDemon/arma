@@ -18,7 +18,7 @@ fn limits() -> TransportLimits {
 
 #[tokio::test]
 async fn replays_recorded_headless_startup_and_stream_result() {
-    let fixture: Value = serde_json::from_str(include_str!(
+    let mut fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/providers/antigravity/1.5.20/protocol.json"
     ))
     .unwrap();
@@ -47,6 +47,7 @@ IFS= read -r prompt || exit 0
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture["observed"]["streamEmptyStdin"]["stdout"][0]["init"]["cwd"] = json!(workspace.path());
     let result = &fixture["documentationExample"];
     for (file, frame) in [
         (
@@ -166,4 +167,30 @@ async fn installed_antigravity_discovers_models_and_effort() {
             .unwrap(),
         ModelEffort::Fixed
     );
+}
+
+#[tokio::test]
+#[ignore = "requires an authorized Antigravity CLI account, sends no model prompt"]
+async fn installed_antigravity_requires_handoff_for_missing_conversation() {
+    use arma_domain::{NativeSessionRef, ProviderId};
+
+    let executable = std::env::var_os("ARMA_AGY_BIN").expect("absolute agy executable");
+    let home = std::env::var_os("ARMA_AGY_ACCOUNT_HOME").expect("Antigravity account home");
+    let workspace = tempfile::tempdir().unwrap();
+    let account_id = ProviderAccountId::generate();
+    let missing = NativeSessionRef {
+        account_id,
+        provider_id: ProviderId("antigravity".into()),
+        native_id: "29f9300d-162a-419e-9c8e-ae129427ee82".into(),
+    };
+    let result = AntigravityConnection::resume(
+        account_id,
+        Path::new(&executable),
+        Path::new(&home),
+        workspace.path(),
+        limits(),
+        &missing,
+    )
+    .await;
+    assert!(matches!(result, Err(AntigravityError::HandoffRequired)));
 }

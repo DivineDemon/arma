@@ -13,7 +13,7 @@ use arma_domain::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::{AntigravityError, NO_CREDITS, account_command, probe_version, read_command};
+use super::{AntigravityError, NO_CREDITS, PROVIDER, account_command, probe_version, read_command};
 use crate::transport::{TransportError, TransportLimits};
 
 #[derive(Debug, Error)]
@@ -131,7 +131,7 @@ fn read_models(
     account_id: ProviderAccountId,
     bytes: &[u8],
 ) -> Result<CatalogSnapshot, CatalogError> {
-    let provider_id = ProviderId("antigravity".into());
+    let provider_id = ProviderId(PROVIDER.into());
     let text = str::from_utf8(bytes).map_err(|_| CatalogError::InvalidCatalog)?;
     let mut seen = HashSet::new();
     let mut models = Vec::new();

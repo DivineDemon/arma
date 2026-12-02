@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use arma_domain::ProviderAccountId;
+use arma_domain::{NativeSessionRef, ProviderAccountId, ProviderId};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -16,8 +16,11 @@ use crate::transport::{
 };
 
 mod catalog;
+mod turn;
 pub use catalog::{AntigravityCatalog, CatalogError, ModelEffort};
+pub use turn::{AntigravityTurnSession, StepUpdate, TurnError, TurnResult, TurnStatus};
 
+const PROVIDER: &str = "antigravity";
 const NO_CREDITS: &str = r#"{"useG1Credits":false}"#;
 const SUPPORTED_VERSIONS: &[&str] = &["1.5.20", "1.5.22"];
 
@@ -35,6 +38,10 @@ pub enum AntigravityError {
     AuthenticationRequired,
     #[error("Antigravity failed to initialize its headless stream")]
     Initialization,
+    #[error("Antigravity reported a different workspace")]
+    WorkspaceMismatch,
+    #[error("Antigravity session handoff required because native continuity could not be verified")]
+    HandoffRequired,
     #[error(transparent)]
     Transport(#[from] TransportError),
 }
@@ -57,6 +64,7 @@ pub struct SessionInfo {
 pub struct AntigravityConnection {
     pub account: ProviderAccountId,
     pub initialization: Initialization,
+    native: NativeSessionRef,
     transport: ProcessTransport,
 }
 
@@ -70,9 +78,57 @@ impl AntigravityConnection {
         workspace: &Path,
         limits: TransportLimits,
     ) -> Result<Self, AntigravityError> {
+        Self::start(account, executable, account_home, workspace, limits, None).await
+    }
+
+    /// Reattach to an explicit conversation using its original account and
+    /// workspace. A rejected or mismatched attachment requires handoff.
+    pub async fn resume(
+        account: ProviderAccountId,
+        executable: &Path,
+        account_home: &Path,
+        workspace: &Path,
+        limits: TransportLimits,
+        reference: &NativeSessionRef,
+    ) -> Result<Self, AntigravityError> {
+        if reference.provider_id.0 != PROVIDER
+            || reference.account_id != account
+            || !valid_conversation_id(&reference.native_id)
+        {
+            return Err(AntigravityError::HandoffRequired);
+        }
+        match Self::start(
+            account,
+            executable,
+            account_home,
+            workspace,
+            limits,
+            Some(&reference.native_id),
+        )
+        .await
+        {
+            Err(
+                AntigravityError::Initialization
+                | AntigravityError::WorkspaceMismatch
+                | AntigravityError::UnsupportedVersion,
+            ) => Err(AntigravityError::HandoffRequired),
+            result => result,
+        }
+    }
+
+    async fn start(
+        account: ProviderAccountId,
+        executable: &Path,
+        account_home: &Path,
+        workspace: &Path,
+        limits: TransportLimits,
+        conversation: Option<&str>,
+    ) -> Result<Self, AntigravityError> {
         let mut launch = account_command(executable, account_home, workspace)?;
+        let workspace = workspace.canonicalize().map_err(TransportError::from)?;
+        launch.current_dir(&workspace);
         probe_version(
-            account_command(executable, account_home, workspace)?,
+            account_command(executable, account_home, &workspace)?,
             limits,
         )
         .await?;
@@ -86,6 +142,9 @@ impl AntigravityConnection {
             "--settings",
             NO_CREDITS,
         ]);
+        if let Some(id) = conversation {
+            launch.args(["--conversation", id]);
+        }
         let mut transport = ProcessTransport::spawn(launch, ProcessFormat::JsonLines, limits)?;
         let frame = transport
             .split()
@@ -97,11 +156,37 @@ impl AntigravityConnection {
             return Err(AntigravityError::Initialization);
         };
         let initialization = read_initialization(message)?;
+        if conversation.is_some_and(|id| id != initialization.conversation_id) {
+            return Err(AntigravityError::HandoffRequired);
+        }
+        if Path::new(&initialization.init.cwd)
+            .canonicalize()
+            .ok()
+            .as_ref()
+            != Some(&workspace)
+        {
+            return Err(AntigravityError::WorkspaceMismatch);
+        }
+        let native = NativeSessionRef {
+            provider_id: ProviderId(PROVIDER.into()),
+            account_id: account,
+            native_id: initialization.conversation_id.clone(),
+        };
         Ok(Self {
             account,
             initialization,
+            native,
             transport,
         })
+    }
+
+    pub fn native_session(&self) -> &NativeSessionRef {
+        &self.native
+    }
+
+    /// Use the managed turn driver with this verified startup attachment.
+    pub fn into_turn_session(self) -> AntigravityTurnSession {
+        AntigravityTurnSession::new(self.native, self.transport)
     }
 
     /// Return the initialized stream for an authorized caller. The session's
@@ -109,6 +194,12 @@ impl AntigravityConnection {
     pub fn into_transport(self) -> ProcessTransport {
         self.transport
     }
+}
+
+fn valid_conversation_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && !id.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
 fn account_command(
@@ -185,7 +276,7 @@ fn read_initialization(message: Value) -> Result<Initialization, AntigravityErro
         Some("init") => {
             let initialization: Initialization =
                 serde_json::from_value(message).map_err(|_| AntigravityError::Initialization)?;
-            if initialization.conversation_id.trim().is_empty()
+            if !valid_conversation_id(&initialization.conversation_id)
                 || !Path::new(&initialization.init.cwd).is_absolute()
                 || initialization.init.permission_mode.trim().is_empty()
             {
