@@ -425,8 +425,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.04 — Implement Antigravity token/credit/quota observations via documented output and safe usage query.** `SM`\
   **Acceptance/proof:** Parse structured usage where possible; preserve absent units and parsing version.
   The [telemetry parser](crates/providers/src/antigravity/telemetry.rs) reads cumulative token counters and account quota windows with versioned provenance. Fixtures preserve unknown counts and resets and prevent disabled meters from supplying capacity. The signed-in 1.5.22 CLI returned quota groups with zero turns. Credit balance remains unknown on the headless surface. Offline checks passed all 162 Rust tests and seven Python tests.
-- [ ] **P06.05 — Enforce Antigravity no-credit-overage configuration and constrained execution policy.** `SH`  
+- [x] **P06.05 — Enforce Antigravity no-credit-overage configuration and constrained execution policy.** `SH`\
   **Acceptance/proof:** Fixture confirms paid credits disabled; deny route if safe spending or sandbox constraints cannot be verified.
+  The [headless launch](crates/providers/src/antigravity.rs) requests sandboxing and pins consumer credit fallback off, strict permissions, and workspace-only access. It rejects a mismatched permission readback. The [managed turn gate](crates/providers/src/antigravity/turn.rs) denies dispatch without verified containment and account-wide spending controls. The fixture verifies the override and no prompt write after denial. The signed-in 1.5.22 CLI confirmed strict mode without inference. Live dispatch remains blocked on containment and account spending verification. Offline checks passed all 163 Rust and seven Python tests.
 - [ ] **P06.06 — Implement OpenRouter REST authentication, account identity, catalog and key/credits observation endpoints as authorized.** `SM`  
   **Acceptance/proof:** Mock endpoints and bounded live GET prove model metadata, key scope and redaction.
 - [ ] **P06.07 — Implement OpenRouter streaming chat/inference transport with finish reasons, usage, tool calls and provider metadata.** `SH`  

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use arma_domain::NativeSessionRef;
+use arma_runtime::sandbox::{SandboxError, require_native_execution};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -15,6 +16,8 @@ use crate::transport::{ProcessTransport, TransportError, WirePayload};
 pub enum TurnError {
     #[error("Antigravity native execution is unavailable without verified runtime containment")]
     PolicyDenied,
+    #[error("Antigravity account-wide no-overage behavior could not be verified")]
+    SpendingUnverified,
     #[error("Antigravity turn deadline must be positive and representable")]
     InvalidDeadline,
     #[error("Antigravity turn was cancelled before dispatch")]
@@ -120,7 +123,7 @@ impl AntigravityTurnSession {
         cancellation: &CancellationToken,
         on_step: impl FnMut(StepUpdate),
     ) -> Result<TurnResult, TurnError> {
-        arma_runtime::sandbox::require_native_execution().map_err(|_| TurnError::PolicyDenied)?;
+        require_verified_execution(require_native_execution())?;
         self.run_authorized_turn(prompt, deadline, cancellation, on_step)
             .await
     }
@@ -161,6 +164,14 @@ impl AntigravityTurnSession {
         }
         result
     }
+}
+
+fn require_verified_execution(containment: Result<(), SandboxError>) -> Result<(), TurnError> {
+    containment.map_err(|_| TurnError::PolicyDenied)?;
+    // Init confirms the permission preset only. It cannot identify the
+    // effective billing route or verify that every call in the native turn
+    // stops at quota exhaustion. A local credit override is insufficient.
+    Err(TurnError::SpendingUnverified)
 }
 
 async fn drive(

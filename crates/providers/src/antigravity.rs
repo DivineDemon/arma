@@ -26,6 +26,8 @@ pub use turn::{AntigravityTurnSession, StepUpdate, TurnError, TurnResult, TurnSt
 
 const PROVIDER: &str = "antigravity";
 const NO_CREDITS: &str = r#"{"useG1Credits":false}"#;
+// Apply these per invocation so the user's saved settings are untouched.
+const EXECUTION_SETTINGS: &str = r#"{"useG1Credits":false,"toolPermission":"strict","allowNonWorkspaceAccess":false,"agentMode":""}"#;
 const SUPPORTED_VERSIONS: &[&str] = &["1.5.20", "1.5.22"];
 
 #[derive(Debug, Error)]
@@ -44,6 +46,8 @@ pub enum AntigravityError {
     Initialization,
     #[error("Antigravity reported a different workspace")]
     WorkspaceMismatch,
+    #[error("Antigravity did not confirm the strict permission preset")]
+    PermissionMismatch,
     #[error("Antigravity session handoff required because native continuity could not be verified")]
     HandoffRequired,
     #[error(transparent)]
@@ -143,8 +147,9 @@ impl AntigravityConnection {
             "stream-json",
             "--print-timeout",
             &format!("{}ms", limits.timeout.as_millis().max(1)),
+            "--sandbox",
             "--settings",
-            NO_CREDITS,
+            EXECUTION_SETTINGS,
         ]);
         if let Some(id) = conversation {
             launch.args(["--conversation", id]);
@@ -171,6 +176,9 @@ impl AntigravityConnection {
         {
             return Err(AntigravityError::WorkspaceMismatch);
         }
+        if initialization.init.permission_mode != "strict" {
+            return Err(AntigravityError::PermissionMismatch);
+        }
         let native = NativeSessionRef {
             provider_id: ProviderId(PROVIDER.into()),
             account_id: account,
@@ -193,10 +201,14 @@ impl AntigravityConnection {
         AntigravityTurnSession::new(self.native, self.transport)
     }
 
-    /// Return the initialized stream for an authorized caller. The session's
-    /// effective permissions and spending controls must be verified before use.
-    pub fn into_transport(self) -> ProcessTransport {
-        self.transport
+    /// Close a startup-only probe without opening a prompt-writing path.
+    pub async fn finish_probe(mut self) -> Result<(), AntigravityError> {
+        let (sender, receiver) = self.transport.split();
+        sender.close_input();
+        if receiver.receive().await?.is_some() {
+            return Err(AntigravityError::Initialization);
+        }
+        Ok(())
     }
 }
 

@@ -30,10 +30,10 @@ if [ "$1" = "--version" ]; then
     exit 0
 fi
 case "$#" in
-    8) /bin/cat init ;;
-    10)
-        [ "$9" = "--conversation" ] || exit 2
-        case "${10}" in
+    9) /bin/cat init ;;
+    11)
+        [ "${10}" = "--conversation" ] || exit 2
+        case "${11}" in
             00000000-0000-4000-8000-000000000001) /bin/cat init ;;
             different) /bin/cat init ;;
             *) /bin/cat missing; exit 1 ;;
@@ -41,6 +41,7 @@ case "$#" in
     *) exit 2 ;;
 esac
 while IFS= read -r prompt; do
+    : > prompt-received
     /bin/cat step
     case "$prompt" in
         '{"event":"user","message":{"content":"Example"}}') /bin/cat result ;;
@@ -70,6 +71,7 @@ done
         .unwrap();
         let mut init = fixture["observed"]["streamEmptyStdin"]["stdout"][0].clone();
         init["init"]["cwd"] = json!(workspace.path());
+        init["init"]["permission_mode"] = json!("strict");
         let mut result = fixture["documentationExample"].clone();
         result["result"]["structured_output"] = json!({"answer":"Example"});
         for (file, frame) in [
@@ -150,14 +152,34 @@ fn limits() -> TransportLimits {
 }
 
 #[tokio::test]
-async fn streams_partial_text_and_checks_terminal_results() {
+async fn rejects_dispatch_without_containment_or_billing_verification() {
     let fixture = Fixture::new();
     let mut session = fixture.connect().await;
     let cancel = CancellationToken::new();
     assert!(matches!(
-        session.run_turn("Example", DEADLINE, &cancel, |_| {}).await,
+        session
+            .run_turn("Example", DEADLINE, &cancel, |_| panic!("unexpected step"))
+            .await,
         Err(TurnError::PolicyDenied)
     ));
+    assert!(matches!(
+        require_verified_execution(Ok(())),
+        Err(TurnError::SpendingUnverified)
+    ));
+    // Graceful EOF synchronizes with the fixture so any prompt write would
+    // have been observed before checking the marker.
+    let mut transport = session.transport.take().unwrap();
+    let (sender, receiver) = transport.split();
+    sender.close_input();
+    assert!(receiver.receive().await.unwrap().is_none());
+    assert!(!fixture.workspace.path().join("prompt-received").exists());
+}
+
+#[tokio::test]
+async fn streams_partial_text_and_checks_terminal_results() {
+    let fixture = Fixture::new();
+    let mut session = fixture.connect().await;
+    let cancel = CancellationToken::new();
     let mut parts = Vec::new();
     let result = session
         .run_authorized_turn("Example", DEADLINE, &cancel, |step| {

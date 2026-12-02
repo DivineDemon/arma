@@ -5,7 +5,7 @@ use std::{fs, num::NonZeroUsize, os::unix::fs::PermissionsExt, path::Path, time:
 use arma_domain::ProviderAccountId;
 use arma_providers::{
     antigravity::{AntigravityConnection, AntigravityError},
-    transport::{TransportLimits, WirePayload},
+    transport::TransportLimits,
 };
 use serde_json::{Value, json};
 
@@ -17,7 +17,7 @@ fn limits() -> TransportLimits {
 }
 
 #[tokio::test]
-async fn replays_recorded_headless_startup_and_stream_result() {
+async fn replays_recorded_auth_failure_and_verifies_constrained_startup() {
     let mut fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/providers/antigravity/1.5.20/protocol.json"
     ))
@@ -32,23 +32,24 @@ if [ "$1" = "--version" ]; then
     exit 0
 fi
 [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 2
-[ "$#" = 8 ] && [ "$1 $2 $3 $4" = "--input-format stream-json --output-format stream-json" ] &&
-    [ "$5 $6 $7" = "--print-timeout 10000ms --settings" ] &&
-    [ "$8" = '{"useG1Credits":false}' ] || exit 2
+[ "$#" = 9 ] && [ "$1 $2 $3 $4" = "--input-format stream-json --output-format stream-json" ] &&
+    [ "$5 $6 $7 $8" = "--print-timeout 10000ms --sandbox --settings" ] &&
+    [ "$9" = '{"useG1Credits":false,"toolPermission":"strict","allowNonWorkspaceAccess":false,"agentMode":""}' ] || exit 2
 if [ ! -f "$HOME/signed-in" ]; then
     /bin/cat unauthenticated
     exit 1
 fi
 /bin/cat init
-IFS= read -r prompt || exit 0
-[ "$prompt" = '{"event":"user","message":{"content":"Example"}}' ] || exit 2
-/bin/cat result
+if IFS= read -r prompt; then
+    printf '{"event":"unexpected_prompt"}\n'
+fi
 "#,
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     fixture["observed"]["streamEmptyStdin"]["stdout"][0]["init"]["cwd"] = json!(workspace.path());
-    let result = &fixture["documentationExample"];
+    let mut strict_init = fixture["observed"]["streamEmptyStdin"]["stdout"][0].clone();
+    strict_init["init"]["permission_mode"] = json!("strict");
     for (file, frame) in [
         (
             "init",
@@ -58,7 +59,6 @@ IFS= read -r prompt || exit 0
             "unauthenticated",
             &fixture["observed"]["streamWithoutAuth"]["stdout"][0],
         ),
-        ("result", result),
     ] {
         fs::write(workspace.path().join(file), format!("{frame}\n")).unwrap();
     }
@@ -87,28 +87,19 @@ IFS= read -r prompt || exit 0
     ));
 
     fs::write(home.path().join("signed-in"), []).unwrap();
+    assert!(matches!(
+        connect().await,
+        Err(AntigravityError::PermissionMismatch)
+    ));
+    fs::write(workspace.path().join("init"), format!("{strict_init}\n")).unwrap();
     let connection = connect().await.unwrap();
     assert_eq!(connection.account, account);
     assert_eq!(
         connection.initialization.conversation_id,
-        result["result"]["conversation_id"]
+        strict_init["conversation_id"]
     );
-    assert_eq!(
-        connection.initialization.init.permission_mode,
-        "request-review"
-    );
-    let mut stream = connection.into_transport();
-    let (sender, receiver) = stream.split();
-    sender
-        .send(&json!({"event":"user","message":{"content":"Example"}}))
-        .await
-        .unwrap();
-    sender.close_input();
-    assert_eq!(
-        receiver.receive().await.unwrap().unwrap().payload,
-        WirePayload::Json(result.clone())
-    );
-    assert!(receiver.receive().await.unwrap().is_none());
+    assert_eq!(connection.initialization.init.permission_mode, "strict");
+    connection.finish_probe().await.unwrap();
 }
 
 #[tokio::test]
@@ -117,7 +108,7 @@ async fn installed_antigravity_initializes_without_inference() {
     let executable = std::env::var_os("ARMA_AGY_BIN").expect("absolute agy executable");
     let home = std::env::var_os("ARMA_AGY_ACCOUNT_HOME").expect("Antigravity account home");
     let workspace = tempfile::tempdir().unwrap();
-    let mut stream = AntigravityConnection::connect(
+    let connection = AntigravityConnection::connect(
         ProviderAccountId::generate(),
         Path::new(&executable),
         Path::new(&home),
@@ -125,11 +116,9 @@ async fn installed_antigravity_initializes_without_inference() {
         limits(),
     )
     .await
-    .unwrap()
-    .into_transport();
-    let (sender, receiver) = stream.split();
-    sender.close_input();
-    assert!(receiver.receive().await.unwrap().is_none());
+    .unwrap();
+    assert_eq!(connection.initialization.init.permission_mode, "strict");
+    connection.finish_probe().await.unwrap();
 }
 
 #[tokio::test]
