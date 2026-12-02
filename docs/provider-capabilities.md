@@ -161,3 +161,9 @@ Run the opt-in startup check with an authorized signed-in account home. This che
 ARMA_AGY_BIN="$(command -v agy)" ARMA_AGY_ACCOUNT_HOME=/absolute/account/home \
   cargo test --locked -p arma-providers --features antigravity --test antigravity -- --ignored
 ```
+
+### Antigravity model discovery
+
+`AntigravityCatalog::refresh` reads the account-visible selectors and labels from `agy models`. It preserves exact selectors, including named Orchestrator aliases. Call `effort` on a listed selector to run the read-only `/effort` command. The result distinguishes fixed reasoning from adjustable tiers, preserves the CLI's current tier, and identifies an effort-qualified selector's family when the suffix agrees with the readback. A conflicting readback fails. An absent tier is unsupported. The family stem is metadata and may be absent from the picker. A listed selector still needs independent dispatch authorization. [Antigravity effort command](https://antigravity.google/docs/cli/commands/effort)
+
+The opt-in Antigravity test command above also verifies model and effort discovery on the signed-in release without submitting a model prompt.

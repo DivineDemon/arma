@@ -130,3 +130,40 @@ async fn installed_antigravity_initializes_without_inference() {
     sender.close_input();
     assert!(receiver.receive().await.unwrap().is_none());
 }
+
+#[tokio::test]
+#[ignore = "requires an authorized Antigravity CLI account, sends no model prompt"]
+async fn installed_antigravity_discovers_models_and_effort() {
+    use arma_domain::{ModelId, ReasoningEffort};
+    use arma_providers::antigravity::{AntigravityCatalog, ModelEffort};
+
+    let executable = std::env::var_os("ARMA_AGY_BIN").expect("absolute agy executable");
+    let home = std::env::var_os("ARMA_AGY_ACCOUNT_HOME").expect("Antigravity account home");
+    let workspace = tempfile::tempdir().unwrap();
+    let catalog = AntigravityCatalog::refresh(
+        ProviderAccountId::generate(),
+        Path::new(&executable),
+        Path::new(&home),
+        workspace.path(),
+        TransportLimits {
+            timeout: Duration::from_secs(25),
+            ..limits()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!catalog.snapshot().models.is_empty());
+    let effort = catalog
+        .effort(&ModelId("gemini-4-neon-low".into()))
+        .await
+        .unwrap();
+    assert!(matches!(&effort, ModelEffort::Adjustable { current, .. } if current.0 == "low"));
+    assert!(!effort.supports(&ReasoningEffort("max".into())));
+    assert_eq!(
+        catalog
+            .effort(&ModelId("gemini-pro-orchestrator".into()))
+            .await
+            .unwrap(),
+        ModelEffort::Fixed
+    );
+}

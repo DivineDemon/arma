@@ -15,7 +15,11 @@ use crate::transport::{
     ProcessFormat, ProcessTransport, TransportError, TransportLimits, WirePayload,
 };
 
-const SUPPORTED_VERSION: &str = "1.5.20";
+mod catalog;
+pub use catalog::{AntigravityCatalog, CatalogError, ModelEffort};
+
+const NO_CREDITS: &str = r#"{"useG1Credits":false}"#;
+const SUPPORTED_VERSIONS: &[&str] = &["1.5.20", "1.5.22"];
 
 #[derive(Debug, Error)]
 pub enum AntigravityError {
@@ -23,7 +27,7 @@ pub enum AntigravityError {
     InvalidPaths,
     #[error("Antigravity CLI version probe failed")]
     VersionProbe,
-    #[error("unsupported Antigravity CLI release; expected 1.5.20")]
+    #[error("unsupported Antigravity CLI release; expected 1.5.20 or 1.5.22")]
     UnsupportedVersion,
     #[error(
         "Antigravity sign-in failed or timed out; open agy interactively with the same account home, sign in, and reconnect"
@@ -66,23 +70,12 @@ impl AntigravityConnection {
         workspace: &Path,
         limits: TransportLimits,
     ) -> Result<Self, AntigravityError> {
-        if ![executable, account_home, workspace]
-            .into_iter()
-            .all(Path::is_absolute)
-        {
-            return Err(AntigravityError::InvalidPaths);
-        }
-        let command = || {
-            let mut command = Command::new(executable);
-            command
-                .current_dir(workspace)
-                .env_clear()
-                .env("HOME", account_home)
-                .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-            command
-        };
-        probe_version(command(), limits).await?;
-        let mut launch = command();
+        let mut launch = account_command(executable, account_home, workspace)?;
+        probe_version(
+            account_command(executable, account_home, workspace)?,
+            limits,
+        )
+        .await?;
         launch.args([
             "--input-format",
             "stream-json",
@@ -91,7 +84,7 @@ impl AntigravityConnection {
             "--print-timeout",
             &format!("{}ms", limits.timeout.as_millis().max(1)),
             "--settings",
-            r#"{"useG1Credits":false}"#,
+            NO_CREDITS,
         ]);
         let mut transport = ProcessTransport::spawn(launch, ProcessFormat::JsonLines, limits)?;
         let frame = transport
@@ -118,41 +111,73 @@ impl AntigravityConnection {
     }
 }
 
+fn account_command(
+    executable: &Path,
+    account_home: &Path,
+    workspace: &Path,
+) -> Result<Command, AntigravityError> {
+    if ![executable, account_home, workspace]
+        .into_iter()
+        .all(Path::is_absolute)
+    {
+        return Err(AntigravityError::InvalidPaths);
+    }
+    let mut command = Command::new(executable);
+    command
+        .current_dir(workspace)
+        .env_clear()
+        .env("HOME", account_home)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    Ok(command)
+}
+
 async fn probe_version(
     mut command: Command,
     limits: TransportLimits,
 ) -> Result<(), AntigravityError> {
+    command.arg("--version");
+    let (success, bytes) = read_command(command, limits.timeout, 64)
+        .await
+        .map_err(|error| match error {
+            TransportError::FrameLimit => AntigravityError::VersionProbe,
+            _ => error.into(),
+        })?;
+    if !success {
+        return Err(AntigravityError::VersionProbe);
+    }
+    if !str::from_utf8(&bytes).is_ok_and(|version| SUPPORTED_VERSIONS.contains(&version.trim())) {
+        return Err(AntigravityError::UnsupportedVersion);
+    }
+    Ok(())
+}
+
+async fn read_command(
+    mut command: Command,
+    deadline: std::time::Duration,
+    max_bytes: usize,
+) -> Result<(bool, Vec<u8>), TransportError> {
     command
-        .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = tokio::process::Command::from(command)
         .kill_on_drop(true)
-        .spawn()
-        .map_err(TransportError::from)?;
+        .spawn()?;
     let mut output = child
         .stdout
         .take()
-        .ok_or(AntigravityError::VersionProbe)?
-        .take(65);
+        .ok_or(TransportError::Closed)?
+        .take((max_bytes as u64).saturating_add(1));
     let mut bytes = Vec::new();
-    timeout(limits.timeout, async {
-        output
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(TransportError::from)?;
-        if bytes.len() == 65 || !child.wait().await.map_err(TransportError::from)?.success() {
-            return Err(AntigravityError::VersionProbe);
+    timeout(deadline, async {
+        output.read_to_end(&mut bytes).await?;
+        if bytes.len() > max_bytes {
+            return Err(TransportError::FrameLimit);
         }
-        Ok(())
+        Ok((child.wait().await?.success(), bytes))
     })
     .await
-    .map_err(|_| TransportError::Timeout)??;
-    if str::from_utf8(&bytes).map(str::trim) != Ok(SUPPORTED_VERSION) {
-        return Err(AntigravityError::UnsupportedVersion);
-    }
-    Ok(())
+    .map_err(|_| TransportError::Timeout)?
 }
 
 fn read_initialization(message: Value) -> Result<Initialization, AntigravityError> {

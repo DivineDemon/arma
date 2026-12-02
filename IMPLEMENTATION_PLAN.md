@@ -416,8 +416,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.01 — Implement Antigravity CLI version probe, account/auth discovery and supported headless execution transport.** `SM`\
   **Acceptance/proof:** Recorded stream JSON fixture passes; login errors have actionable remediation.
   The [headless transport](crates/providers/src/antigravity.rs) verifies CLI 1.5.20 and opens an account-scoped NDJSON stream. The fixture replay verifies startup, sign-in remediation, unsupported release rejection, and a synthetic turn result. The installed signed-in CLI initialized and closed the stream in a disposable workspace without inference. The offline workspace check passed all 156 Rust tests.
-- [ ] **P06.02 — Implement Antigravity model catalog and per-model native thought/effort discovery using installed supported commands.** `SM`  
+- [x] **P06.02 — Implement Antigravity model catalog and per-model native thought/effort discovery using installed supported commands.** `SM`\
   **Acceptance/proof:** Model aliases/variants normalized; unavailable effort marked unsupported, not silently substituted.
+  The [Antigravity catalog](crates/providers/src/antigravity/catalog.rs) preserves account-visible aliases and verifies effort on the exact selector, distinguishing fixed models from adjustable tiers. The 1.5.20 fixture verifies variant readback and rejection of unavailable or conflicting effort. The installed CLI updated to 1.5.22, which passed signed-in startup and live catalog and effort discovery without inference. Offline workspace checks passed all 157 Rust tests.
 - [ ] **P06.03 — Implement headless Antigravity task run, structured results, cancellation and supported session resume where available.** `SH`  
   **Acceptance/proof:** Fixtures cover final events, timeout/partial output and handoff when resume unsupported.
 - [ ] **P06.04 — Implement Antigravity token/credit/quota observations via documented output and safe usage query.** `SM`  
