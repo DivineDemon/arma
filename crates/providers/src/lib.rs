@@ -10,5 +10,7 @@ pub mod failure;
 pub mod fake;
 #[cfg(feature = "opencode")]
 pub mod opencode;
+#[cfg(feature = "openrouter")]
+pub mod openrouter;
 pub mod registry;
 pub mod transport;

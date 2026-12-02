@@ -1,0 +1,367 @@
+//! OpenRouter REST discovery. Account-scoped observations do not authorize inference.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+};
+
+use arma_domain::{
+    AdapterKind, Capability, CatalogSnapshot, ModelDescriptor, ModelId, ModelRoute, PriceQuote,
+    PriceUnit, ProviderAccount, Secret,
+};
+use reqwest::{
+    Method, Request, Url,
+    header::{AUTHORIZATION, HeaderValue},
+};
+use serde::Deserialize;
+use serde_json::{Number, Value};
+use thiserror::Error;
+
+use crate::transport::{HttpTransport, TransportError, TransportLimits, WirePayload};
+
+const BASE: &str = "https://openrouter.ai/api/v1/";
+
+#[derive(Debug, Error)]
+pub enum OpenRouterError {
+    #[error("expected an OpenRouter direct-model account")]
+    WrongAccount,
+    #[error("OpenRouter requires an authorized API key")]
+    AuthenticationRequired,
+    #[error("invalid OpenRouter credential")]
+    InvalidCredential,
+    #[error("OpenRouter credits require an authorized management key")]
+    ManagementKeyRequired,
+    #[error("OpenRouter returned HTTP {0}")]
+    Http(u16),
+    #[error("invalid OpenRouter discovery response")]
+    InvalidResponse,
+    #[error("OpenRouter catalog exceeded its page limit")]
+    PageLimit,
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+}
+
+/// Key observations are in USD unless otherwise specified. The creator and
+/// workspace identify observed scope and cannot establish the upstream payer.
+#[derive(Deserialize)]
+pub struct KeyObservation {
+    pub creator_user_id: Option<String>,
+    pub organization_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub is_free_tier: Option<bool>,
+    pub is_management_key: Option<bool>,
+    pub include_byok_in_limit: Option<bool>,
+    pub limit: Option<Number>,
+    pub limit_remaining: Option<Number>,
+    pub limit_reset: Option<String>,
+    pub usage: Option<Number>,
+    pub usage_daily: Option<Number>,
+    pub usage_weekly: Option<Number>,
+    pub usage_monthly: Option<Number>,
+    pub byok_usage: Option<Number>,
+    pub byok_usage_daily: Option<Number>,
+    pub byok_usage_weekly: Option<Number>,
+    pub byok_usage_monthly: Option<Number>,
+    pub free_model_daily_requests: Option<FreeRequests>,
+}
+
+#[derive(Deserialize)]
+pub struct FreeRequests {
+    pub limit: Option<u64>,
+    pub remaining: Option<u64>,
+    pub used: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct CreditObservation {
+    pub total_credits: Option<Number>,
+    pub total_usage: Option<Number>,
+}
+
+#[derive(Debug)]
+pub struct ModelMetadata {
+    pub canonical_slug: Option<String>,
+    pub supported_parameters: Option<Vec<String>>,
+}
+
+pub struct OpenRouterCatalog {
+    pub snapshot: CatalogSnapshot,
+    pub metadata: BTreeMap<String, ModelMetadata>,
+    /// True when the provider filtered the catalog using the authorized key.
+    pub account_filtered: bool,
+}
+
+pub struct OpenRouterClient {
+    account: ProviderAccount,
+    authorization: Option<HeaderValue>,
+    transport: HttpTransport,
+    limits: TransportLimits,
+    base: Url,
+}
+
+impl OpenRouterClient {
+    /// Supply the independently authorized credential for this local account.
+    /// Omitting it permits public discovery and does not establish entitlement.
+    pub fn new(
+        account: ProviderAccount,
+        credential: Option<&Secret>,
+        limits: TransportLimits,
+    ) -> Result<Self, OpenRouterError> {
+        if account.provider_id.0 != "openrouter" || account.adapter_kind != AdapterKind::DirectModel
+        {
+            return Err(OpenRouterError::WrongAccount);
+        }
+        let authorization = credential.map(bearer).transpose()?;
+        Ok(Self {
+            account,
+            authorization,
+            transport: HttpTransport::new()?,
+            limits,
+            base: Url::parse(BASE).expect("fixed OpenRouter origin"),
+        })
+    }
+
+    pub async fn current_key(&self) -> Result<KeyObservation, OpenRouterError> {
+        if self.authorization.is_none() {
+            return Err(OpenRouterError::AuthenticationRequired);
+        }
+        Ok(self.get::<Envelope<KeyObservation>>("key", &[]).await?.data)
+    }
+
+    pub async fn credits(&self) -> Result<CreditObservation, OpenRouterError> {
+        if self.current_key().await?.is_management_key != Some(true) {
+            return Err(OpenRouterError::ManagementKeyRequired);
+        }
+        Ok(self
+            .get::<Envelope<CreditObservation>>("credits", &[])
+            .await?
+            .data)
+    }
+
+    pub async fn catalog(&self) -> Result<OpenRouterCatalog, OpenRouterError> {
+        let account_filtered = self.authorization.is_some();
+        let endpoint = if account_filtered {
+            "models/user"
+        } else {
+            "models"
+        };
+        let mut models = Vec::new();
+        let mut metadata = BTreeMap::new();
+        let mut expected_total = None;
+        for _ in 0..32 {
+            let page: ModelPage = self
+                .get(
+                    endpoint,
+                    &[("limit", "100"), ("offset", &models.len().to_string())],
+                )
+                .await?;
+            let more = page
+                .links
+                .as_ref()
+                .is_some_and(|links| links.next.is_some());
+            if let Some(total) = page.total_count
+                && expected_total
+                    .replace(total)
+                    .is_some_and(|previous| previous != total)
+            {
+                return Err(OpenRouterError::InvalidResponse);
+            }
+            if page.data.is_empty()
+                && (more || expected_total.is_some_and(|total| models.len() < total))
+            {
+                return Err(OpenRouterError::InvalidResponse);
+            }
+            for model in page.data {
+                let (descriptor, details) = model.normalize(&self.account)?;
+                if metadata
+                    .insert(descriptor.route.model_id.0.clone(), details)
+                    .is_some()
+                {
+                    return Err(OpenRouterError::InvalidResponse);
+                }
+                models.push(descriptor);
+            }
+            if expected_total
+                .is_some_and(|total| models.len() > total || (more && models.len() == total))
+            {
+                return Err(OpenRouterError::InvalidResponse);
+            }
+            if !more && expected_total.is_none_or(|total| models.len() >= total) {
+                return Ok(OpenRouterCatalog {
+                    snapshot: CatalogSnapshot {
+                        account_id: self.account.id,
+                        provider_id: self.account.provider_id.clone(),
+                        models,
+                    },
+                    metadata,
+                    account_filtered,
+                });
+            }
+        }
+        Err(OpenRouterError::PageLimit)
+    }
+
+    async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, OpenRouterError> {
+        let mut url = self
+            .base
+            .join(path)
+            .map_err(|_| OpenRouterError::InvalidResponse)?;
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query.iter().copied());
+        }
+        let mut request = Request::new(Method::GET, url);
+        if let Some(header) = &self.authorization {
+            request.headers_mut().insert(AUTHORIZATION, header.clone());
+        }
+        let response = self.transport.open(request, self.limits).await?;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(OpenRouterError::AuthenticationRequired),
+            status => return Err(OpenRouterError::Http(status)),
+        }
+        let WirePayload::Json(body) = response.json().await?.payload else {
+            return Err(OpenRouterError::InvalidResponse);
+        };
+        serde_json::from_value(body).map_err(|_| OpenRouterError::InvalidResponse)
+    }
+}
+
+fn bearer(credential: &Secret) -> Result<HeaderValue, OpenRouterError> {
+    let value = credential.expose();
+    if value.is_empty() || value.bytes().any(|byte| !byte.is_ascii_graphic()) {
+        return Err(OpenRouterError::InvalidCredential);
+    }
+    let mut header = HeaderValue::from_str(&format!("Bearer {value}"))
+        .map_err(|_| OpenRouterError::InvalidCredential)?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    data: T,
+}
+
+#[derive(Deserialize)]
+struct ModelPage {
+    data: Vec<NativeModel>,
+    total_count: Option<usize>,
+    links: Option<PageLinks>,
+}
+
+#[derive(Deserialize)]
+struct PageLinks {
+    // Use only presence. Requests are rebuilt against the fixed origin.
+    next: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NativeModel {
+    id: String,
+    name: Option<String>,
+    canonical_slug: Option<String>,
+    context_length: Option<NonZeroU64>,
+    top_provider: Option<TopProvider>,
+    supported_parameters: Option<Vec<String>>,
+    pricing: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct TopProvider {
+    max_completion_tokens: Option<NonZeroU64>,
+}
+
+impl NativeModel {
+    fn normalize(
+        self,
+        account: &ProviderAccount,
+    ) -> Result<(ModelDescriptor, ModelMetadata), OpenRouterError> {
+        if !self
+            .id
+            .split_once('/')
+            .is_some_and(|(author, slug)| !author.is_empty() && !slug.is_empty())
+            || self.id.chars().any(char::is_whitespace)
+        {
+            return Err(OpenRouterError::InvalidResponse);
+        }
+        let capabilities = self.supported_parameters.as_ref().map(|parameters| {
+            let parameters: HashSet<_> = parameters.iter().map(String::as_str).collect();
+            [
+                ("tools", Capability::ToolCalls),
+                ("structured_outputs", Capability::StructuredOutput),
+            ]
+            .into_iter()
+            .filter_map(|(parameter, capability)| {
+                parameters.contains(parameter).then_some(capability)
+            })
+            .collect()
+        });
+        let prices = self
+            .pricing
+            .as_ref()
+            .filter(|value| value.is_object())
+            .map(|prices| {
+                [
+                    ("prompt", PriceUnit::InputToken),
+                    ("completion", PriceUnit::OutputToken),
+                    ("request", PriceUnit::Request),
+                    ("image", PriceUnit::Image),
+                ]
+                .into_iter()
+                .filter_map(|(key, unit)| {
+                    let pico_usd = decimal_pico(prices[key].as_str()?)?;
+                    Some(PriceQuote { unit, pico_usd })
+                })
+                .collect()
+            });
+        Ok((
+            ModelDescriptor {
+                route: ModelRoute {
+                    account_id: account.id,
+                    provider_id: account.provider_id.clone(),
+                    model_id: ModelId(self.id),
+                },
+                display_name: self.name,
+                context_window_tokens: self.context_length,
+                max_output_tokens: self
+                    .top_provider
+                    .and_then(|provider| provider.max_completion_tokens),
+                capabilities,
+                reasoning: None,
+                prices,
+            },
+            ModelMetadata {
+                canonical_slug: self.canonical_slug,
+                supported_parameters: self.supported_parameters,
+            },
+        ))
+    }
+}
+
+fn decimal_pico(value: &str) -> Option<u64> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let fraction = fraction.trim_end_matches('0');
+    if whole.is_empty()
+        || fraction.len() > 12
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole.parse::<u64>().ok()?.checked_mul(1_000_000_000_000)?;
+    let subunit = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u64>().ok()? * 10_u64.pow(12 - fraction.len() as u32)
+    };
+    whole.checked_add(subunit)
+}
+
+#[cfg(test)]
+mod tests;
