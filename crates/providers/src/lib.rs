@@ -1,6 +1,8 @@
 //! Provider adapter contracts and native and direct inference transports.
 
 pub mod adapter;
+#[cfg(feature = "antigravity")]
+pub mod antigravity;
 #[cfg(feature = "codex")]
 pub mod codex;
 pub mod event;

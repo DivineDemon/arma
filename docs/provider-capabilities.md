@@ -150,3 +150,14 @@ Turn streams report Codex's cumulative thread token snapshots before terminal ev
 With `ARMA_CODEX_PROBE_BIN` and `ARMA_CODEX_PROBE_VERSION` set as above, run `cargo test -p arma-providers --features codex --test codex live_permission_profile_probe -- --ignored`. The probe creates its own temporary account home and Git worktree. It submits local `command/exec` requests against synthetic files and verifies that the profile permits reads and writes in the worktree and denies both in the account home. It also verifies that a sandboxed command cannot reach a local TCP listener that accepts the same command outside the sandbox. The probe uses no login or inference. The native turn gate also requires verification of the other tool surfaces and the account's additional-spend bound.
 
 The native loopback fixture runs with `python3 tests/fixtures/providers/codex/native_loopback.py`. It uses Codex CLI 0.173.0, a disposable Git worktree, an empty account home, and a scripted local Responses endpoint. The fixture checks the advertised tools, one approved command and its worktree edit, streamed text, and completion. It does not use a billed route or verify an authenticated provider turn.
+
+### Antigravity headless startup
+
+`AntigravityConnection::connect` checks the authorized executable's version, starts paired NDJSON input and output, and waits for the initial conversation ID and effective permission mode. Supply the absolute executable, account home, and workspace paths. The child receives an explicit account home and has CLI auto-update disabled. Arma associates startup with its local provider account ID. The init event carries a conversation ID and does not verify upstream billing identity. On a sign-in failure, open the same CLI interactively with the same account home, sign in, and reconnect. [Headless protocol](https://antigravity.google/docs/cli/headless/)
+
+Run the opt-in startup check with an authorized signed-in account home. This checks the installed release and closes stdin without submitting a prompt.
+
+```sh
+ARMA_AGY_BIN="$(command -v agy)" ARMA_AGY_ACCOUNT_HOME=/absolute/account/home \
+  cargo test --locked -p arma-providers --features antigravity --test antigravity -- --ignored
+```

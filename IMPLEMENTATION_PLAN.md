@@ -413,8 +413,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 **Prerequisite gates:** P04.  
 **Exit condition:** Antigravity native execution and OpenRouter direct inference work with structured streams, safe settings and accurate known/unknown accounting.
 
-- [ ] **P06.01 — Implement Antigravity CLI version probe, account/auth discovery and supported headless execution transport.** `SM`  
+- [x] **P06.01 — Implement Antigravity CLI version probe, account/auth discovery and supported headless execution transport.** `SM`\
   **Acceptance/proof:** Recorded stream JSON fixture passes; login errors have actionable remediation.
+  The [headless transport](crates/providers/src/antigravity.rs) verifies CLI 1.5.20 and opens an account-scoped NDJSON stream. The fixture replay verifies startup, sign-in remediation, unsupported release rejection, and a synthetic turn result. The installed signed-in CLI initialized and closed the stream in a disposable workspace without inference. The offline workspace check passed all 156 Rust tests.
 - [ ] **P06.02 — Implement Antigravity model catalog and per-model native thought/effort discovery using installed supported commands.** `SM`  
   **Acceptance/proof:** Model aliases/variants normalized; unavailable effort marked unsupported, not silently substituted.
 - [ ] **P06.03 — Implement headless Antigravity task run, structured results, cancellation and supported session resume where available.** `SH`  
