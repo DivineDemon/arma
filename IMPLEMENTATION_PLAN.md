@@ -422,8 +422,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.03 — Implement headless Antigravity task run, structured results, cancellation and supported session resume where available.** `SH`\
   **Acceptance/proof:** Fixtures cover final events, timeout/partial output and handoff when resume unsupported.
   The [managed turn driver](crates/providers/src/antigravity/turn.rs) correlates steps and terminal results with the conversation, detaches after uncertain outcomes, and checks runtime containment before dispatch. Fixtures cover structured success and failure, cumulative result validation, cancellation, partial output on timeout or truncation, and exact-ID resume or handoff. The signed-in 1.5.22 CLI rejected a missing conversation without inference. Offline workspace checks passed all 160 Rust tests.
-- [ ] **P06.04 — Implement Antigravity token/credit/quota observations via documented output and safe usage query.** `SM`  
+- [x] **P06.04 — Implement Antigravity token/credit/quota observations via documented output and safe usage query.** `SM`\
   **Acceptance/proof:** Parse structured usage where possible; preserve absent units and parsing version.
+  The [telemetry parser](crates/providers/src/antigravity/telemetry.rs) reads cumulative token counters and account quota windows with versioned provenance. Fixtures preserve unknown counts and resets and prevent disabled meters from supplying capacity. The signed-in 1.5.22 CLI returned quota groups with zero turns. Credit balance remains unknown on the headless surface. Offline checks passed all 162 Rust tests and seven Python tests.
 - [ ] **P06.05 — Enforce Antigravity no-credit-overage configuration and constrained execution policy.** `SH`  
   **Acceptance/proof:** Fixture confirms paid credits disabled; deny route if safe spending or sandbox constraints cannot be verified.
 - [ ] **P06.06 — Implement OpenRouter REST authentication, account identity, catalog and key/credits observation endpoints as authorized.** `SM`  

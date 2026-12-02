@@ -194,3 +194,35 @@ async fn installed_antigravity_requires_handoff_for_missing_conversation() {
     .await;
     assert!(matches!(result, Err(AntigravityError::HandoffRequired)));
 }
+
+#[tokio::test]
+#[ignore = "requires an authorized Antigravity CLI account, sends no model prompt"]
+async fn installed_antigravity_reads_quota_without_inference() {
+    use arma_domain::Measurement;
+    use arma_providers::antigravity::read_usage;
+
+    let executable = std::env::var_os("ARMA_AGY_BIN").expect("absolute agy executable");
+    let home = std::env::var_os("ARMA_AGY_ACCOUNT_HOME").expect("Antigravity account home");
+    let workspace = tempfile::tempdir().unwrap();
+    let account = ProviderAccountId::generate();
+    let snapshot = read_usage(
+        account,
+        Path::new(&executable),
+        Path::new(&home),
+        workspace.path(),
+        TransportLimits {
+            timeout: Duration::from_secs(25),
+            ..limits()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(snapshot.account_id, account);
+    assert!(
+        snapshot
+            .groups
+            .iter()
+            .any(|group| !group.windows.is_empty())
+    );
+    assert_eq!(snapshot.credit_balance.measurement, Measurement::Unknown);
+}

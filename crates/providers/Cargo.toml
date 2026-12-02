@@ -10,7 +10,7 @@ publish = false
 default = []
 codex = []
 opencode = ["dep:time"]
-antigravity = []
+antigravity = ["dep:time"]
 openrouter = []
 
 [dependencies]

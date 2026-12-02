@@ -16,8 +16,12 @@ use crate::transport::{
 };
 
 mod catalog;
+mod telemetry;
 mod turn;
 pub use catalog::{AntigravityCatalog, CatalogError, ModelEffort};
+pub use telemetry::{
+    QuotaGroup, QuotaSnapshot, QuotaWindow, SessionTokenUsage, UsageQueryError, read_usage,
+};
 pub use turn::{AntigravityTurnSession, StepUpdate, TurnError, TurnResult, TurnStatus};
 
 const PROVIDER: &str = "antigravity";
