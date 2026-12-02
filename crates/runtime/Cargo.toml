@@ -8,3 +8,25 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+arma-domain = { path = "../domain", version = "0.1.0" }
+ignore = "0.4.35"
+jsonschema = { version = "0.63.2", default-features = false }
+rustix = { version = "1.1.6", features = ["event", "fs", "process"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.2", default-features = false }
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+tempfile = "3.27.0"
+
+[dev-dependencies]
+arma-store = { path = "../store", version = "0.1.0" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["linux-native"] }

@@ -1,0 +1,11 @@
+[
+  {"case":"missing credentials","status":401,"kind":"auth_required","retry":"after_remediation"},
+  {"case":"exhausted quota over HTTP 429","reported":"quota_exhausted","status":429,"reset":{"at":120000},"kind":"quota_exhausted","retry":"after_quota_refresh"},
+  {"case":"request rate exceeded","status":429,"reset":{"after_seconds":5},"kind":"rate_limited","retry":"after_backoff"},
+  {"case":"specific missing model","reported":"model_removed","status":404,"kind":"model_removed","retry":"after_remediation"},
+  {"case":"documented context overflow","reported":"context_limit","status":400,"kind":"context_limit","retry":"after_remediation"},
+  {"case":"service unavailable before acceptance","status":503,"kind":"transient","retry":"after_backoff"},
+  {"case":"ambiguous forbidden response","status":403,"kind":"permanent","retry":"never"},
+  {"case":"explicit policy rejection","reported":"policy_denied","status":403,"kind":"policy_denied","retry":"never"},
+  {"case":"lost response after possible acceptance","uncertain":true,"status":503,"kind":"uncertain_outcome","retry":"reconcile_first"}
+]

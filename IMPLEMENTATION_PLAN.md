@@ -112,7 +112,7 @@ Choose the exact model and reasoning effort for **each atomic todo** in T3 Code'
 | AH | GPT-6.2 Astra | High | critical design, audits, security, cross-system reasoning | GPT-6.2 Sol XHigh |
 | AX | GPT-6.2 Astra | XHigh | highest-risk invariants, adversarial audits, major architecture decisions | GPT-6.2 Sol Max or strongest available equivalent |
 
-If 6.2 is not offered, GPT-6.1 Sol is a practical default; do not assume API catalog availability implies ChatGPT-plan/T3 Code availability. Luna is for scoped mechanical work, not broad architectural changes. Start with assignment; escalate only after a concrete failed test, unresolved uncertainty, or complexity finding. Use Max manually only when a bounded critical task demonstrably needs it. Premium phase-gate reviews use a fresh thread, even when a cheaper model implemented the preceding work. Reuse the same thread for closely related tasks of the same profile only while relevant context remains healthy; start fresh after a gate or profile transition. Do not send all of this document to the model repeatedly.
+If 6.2 is not offered, GPT-6.1 Sol is a practical default; do not assume API catalog availability implies ChatGPT-plan/T3 Code availability. Luna is for scoped mechanical work, not broad architectural changes. Start with assignment; escalate only after a concrete failed test, unresolved uncertainty, or complexity finding. Use Max manually only when a bounded critical task demonstrably needs it. Premium phase-gate reviews use a fresh thread, even when a cheaper model implemented the preceding work. Reuse the same thread for related tasks while relevant context remains healthy, including when the model or reasoning profile changes. Start fresh when context pressure or stale history makes continuity unreliable. Do not send all of this document to the model repeatedly.
 
 ### Copy-paste execution prompt
 
@@ -243,118 +243,170 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 **Prerequisite gates:** P01.  
 **Exit condition:** Crash/replay tests prove every root task, native thread reference, attempt, decision and evidence link survives restarts without duplicate actions.
 
-- [ ] **P02.01 — Select project/user state directories and initialize isolated SQLite database with file permissions, WAL, foreign keys and migrations.** `SM`  
+- [x] **P02.01 — Select project/user state directories and initialize isolated SQLite database with file permissions, WAL, foreign keys and migrations.** `SM`\
   **Acceptance/proof:** Temporary test roots never touch user state; permissions, schema version and migration recorded.
-- [ ] **P02.02 — Implement transaction-safe append-only event table with stream sequence, idempotency uniqueness and correlation indexing.** `SH`  
+  [SQLite state tests](crates/store/tests/state.rs) · `cargo test --locked --offline -p arma-store` · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.02 — Implement transaction-safe append-only event table with stream sequence, idempotency uniqueness and correlation indexing.** `SH`\
   **Acceptance/proof:** Concurrent duplicate inserts settle once; events remain ordered and replayable.
-- [ ] **P02.03 — Create projections for projects, root tasks, work units, attempts and native sessions.** `SL`  
+  [Journal tests](crates/store/tests/journal.rs) · `cargo test --locked --offline -p arma-store --test journal` and `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.03 — Create projections for projects, root tasks, work units, attempts and native sessions.** `SL`\
   **Acceptance/proof:** Replay identical event streams rebuilds identical state; invalid foreign keys fail.
-- [ ] **P02.04 — Create projections for model/account/usage/reservations and catalog snapshots.** `SL`  
+  [Projection replay and rollback test](crates/store/tests/projections.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.04 — Create projections for model/account/usage/reservations and catalog snapshots.** `SL`\
   **Acceptance/proof:** Migrations and replay fixtures restore account-scoped observations accurately.
-- [ ] **P02.05 — Create projections for decisions, acceptance criteria, outcomes, skills, memory and policy versions.** `SL`  
+  [Account projection tests](crates/store/tests/account_projections.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.05 — Create projections for decisions, acceptance criteria, outcomes, skills, memory and policy versions.** `SL`\
   **Acceptance/proof:** Audit queries trace criterion → verifier run → artifact; policy version survives rollback.
-- [ ] **P02.06 — Build content-addressed artifact store with atomic writes, integrity hashing and metadata.** `SH`  
+  [Audit projection and rollback test](crates/store/tests/audit_projections.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.06 — Build content-addressed artifact store with atomic writes, integrity hashing and metadata.** `SH`\
   **Acceptance/proof:** Interrupted writes never expose malformed object; duplicate content deduplicates; corruption detected.
-- [ ] **P02.07 — Implement transactional outbox and lease/heartbeat tables with idempotent event consumption.** `SH`  
+  [Artifact store tests](crates/store/tests/artifacts.rs) · `cargo test --locked --offline -p arma-store --test artifacts` and `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.07 — Implement transactional outbox and lease/heartbeat tables with idempotent event consumption.** `SH`\
   **Acceptance/proof:** Crash between event append and processing resumes without duplicate side effects.
-- [ ] **P02.08 — Implement checkpoint and restore API with task-state cursor, artifact locations and native session refs.** `SH`  
+  [Outbox recovery tests](crates/store/tests/outbox.rs) · [Lease recovery test](crates/store/tests/leases.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.08 — Implement checkpoint and restore API with task-state cursor, artifact locations and native session refs.** `SH`\
   **Acceptance/proof:** Fault injection across checkpoint writes proves last committed state is restored.
-- [ ] **P02.09 — Implement single-writer serialization, concurrency control and DB contention/backoff.** `SH`  
+  [Checkpoint recovery test](crates/store/tests/checkpoints.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.09 — Implement single-writer serialization, concurrency control and DB contention/backoff.** `SH`\
   **Acceptance/proof:** Stress test concurrent readers/writers without lost updates, deadlocks or duplicate sequences.
-- [ ] **P02.10 — Add local backup, verify, restore and schema migration dry-run commands.** `SM`  
+  [Contention tests](crates/store/tests/contention.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.10 — Add local backup, verify, restore and schema migration dry-run commands.** `SM`\
   **Acceptance/proof:** Restore from backup verifies hashes and project state; incompatible migration fails before mutation.
-- [ ] **P02.11 — Implement retention controls and explicit purge with tombstones; preserve originals until authorized retention policy applies.** `SM`  
+  [Maintenance CLI tests](crates/cli/tests/maintenance.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.11 — Implement retention controls and explicit purge with tombstones; preserve originals until authorized retention policy applies.** `SM`\
   **Acceptance/proof:** Purge test deletes only selected artifacts, records deletion and cannot imply missing evidence still exists.
-- [ ] **P02.12 — GATE P02: durability, migration and crash audit.** `AH`  
+  [Retention and purge tests](crates/store/tests/retention.rs) · [Checkpoint recovery test](crates/store/tests/checkpoints.rs) · `CARGO_NET_OFFLINE=true just check` passed on macOS with Rust 1.89.0.
+- [x] **P02.12 — GATE P02: durability, migration and crash audit.** `AH`\
   **Acceptance/proof:** Replay after forced termination, corruption and duplicate events; verify restore, no orphan projections and no unsafe retry claims.
+  **Gate verified locally (2026-11-30).** On macOS with Rust 1.89.0, `CARGO_NET_OFFLINE=true just check` passed all 57 Rust tests. The [migration and corruption regressions](crates/store/tests/journal.rs) exercise a populated v2 journal through dry-run, upgrade, duplicate submission and reopen. Task and account migrations now backfill their projections, and backup verification decodes each journal record before publication. [Outbox interruption](crates/store/tests/outbox.rs) and [artifact interruption](crates/store/tests/artifacts.rs) exercise child-process exits without cleanup. [Checkpoint](crates/store/tests/checkpoints.rs), [audit projection](crates/store/tests/audit_projections.rs) and [CLI restore](crates/cli/tests/maintenance.rs) tests cover recovered state and evidence. Exactly-once processing covers effects in the consumer transaction. External effects require independent idempotency, and the [attempt lifecycle](crates/domain/tests/lifecycle.rs) rejects retry after loss of contact.
 
 ### Phase P03 — Runtime supervision, sandbox, tools and workspace isolation
 
 **Prerequisite gates:** P01,P02.  
 **Exit condition:** Commands/tools run only in authorized scopes; parallel workers cannot silently overwrite one another or leak secrets; destructive operations are blocked by policy.
 
-- [ ] **P03.01 — Implement structured permission policy for read/write/execute/network/tool/spend/publish, assessed independently of LLM prompts.** `SH`  
-  **Acceptance/proof:** Negative tests cover denied paths, network hosts and shell actions; full autonomy cannot bypass grants.
-- [ ] **P03.02 — Implement project root resolution and path confinement, including symlinks, traversal, nested repos and excluded secrets.** `SH`  
-  **Acceptance/proof:** Adversarial path tests prove writes outside allowed roots fail.
-- [ ] **P03.03 — Create subprocess supervisor with bounded stdout/stderr, timeout, cancellation, child process-group termination and exit evidence.** `SH`  
-  **Acceptance/proof:** Timeout/cancel fixture leaves no orphan process; output is preserved as bounded artifact with truncation marker.
-- [ ] **P03.04 — Implement validated tool registry with typed request/response schema and immutable call IDs.** `SM`  
-  **Acceptance/proof:** Unknown tool, malformed arguments and duplicate call IDs fail before effects.
-- [ ] **P03.05 — Implement read/search/list tools using ignore-aware traversal and chunk/line references; no large unbounded reads.** `SM`  
-  **Acceptance/proof:** Fixtures verify excluded paths, binary handling, output cap and stable evidence references.
-- [ ] **P03.06 — Implement bounded file writes and patch application with base hashes and atomic replacement.** `SM`  
-  **Acceptance/proof:** Detect stale base/conflict and never partially apply malformed patch.
-- [ ] **P03.07 — Implement enforceable execution sandbox selection and capability checks for local shell/native agent isolation.** `AH`  
-  **Acceptance/proof:** Verify selected sandbox blocks out-of-scope writes; if OS cannot enforce required scope, disable that route rather than claim isolation.
-- [ ] **P03.08 — Implement Git status/diff/base snapshot, repository cleanliness policy and no automatic publication.** `SM`  
-  **Acceptance/proof:** Preserve existing dirty changes; initialize baseline fingerprint; write operations stay in owned work area.
-- [ ] **P03.09 — Implement per-agent Git worktree allocation, unique branch/lease ownership and isolated environment.** `SH`  
-  **Acceptance/proof:** Two concurrent edits never modify shared working tree; cleanup leaves original repo untouched.
-- [ ] **P03.10 — Implement patch/commit-result collection and deterministic conflict detection before coordinator-controlled integration.** `SH`  
-  **Acceptance/proof:** Conflicting changes block/assign resolution; no silent last-write-wins.
-- [ ] **P03.11 — Implement OS keyring/credential references, redaction filters and scoped process environment construction.** `SM`  
-  **Acceptance/proof:** Tests verify secrets never enter journal, CLI log, prompt, fixture or unrelated child process.
-- [ ] **P03.12 — Implement documented MCP client lifecycle, tool schema discovery, allowlists, timeout and cancellation.** `SH`  
-  **Acceptance/proof:** Fake MCP server test covers initialization, list/call, errors, cancellation and unauthorized capabilities.
-- [ ] **P03.13 — GATE P03: threat-driven sandbox and isolation audit.** `AX`  
-  **Acceptance/proof:** Attempt traversal, symlink escape, command overrun, concurrent edit, secret injection and unauthorized push; confirm fail-closed or clearly unsupported.
+- [x] **P03.01 — Implement structured permission policy for read/write/execute/network/tool/spend/publish, assessed independently of LLM prompts.** `SH`\
+  **Acceptance/proof:** Negative tests cover denied paths, network hosts and shell actions; full autonomy cannot bypass grants.\
+  [Permission policy tests](crates/runtime/tests/permissions.rs) cover all seven operations, grant intersection, stale lease rejection and compound actions. `CARGO_NET_OFFLINE=true just check` passed all 65 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.02 — Implement project root resolution and path confinement, including symlinks, traversal, nested repos and excluded secrets.** `SH`\
+  **Acceptance/proof:** Adversarial path tests prove writes outside allowed roots fail.\
+  [Path confinement tests](crates/runtime/tests/paths.rs) and the [post-validation symlink swap test](crates/runtime/src/paths.rs) cover kernel-anchored reads and exclusive file creation under the active grant. `CARGO_NET_OFFLINE=true just check` passed all 71 Rust tests on macOS with Rust 1.89.0. Linux execution remains unverified locally.
+- [x] **P03.03 — Create subprocess supervisor with bounded stdout/stderr, timeout, cancellation, child process-group termination and exit evidence.** `SH`\
+  **Acceptance/proof:** Timeout/cancel fixture leaves no orphan process; output is preserved as bounded artifact with truncation marker.\
+  [Subprocess tests](crates/runtime/src/subprocess/tests.rs) verify that descendants in the group stop on timeout, cancellation and leader exit. Both bounded streams retain truncation markers through an artifact-store round-trip. `CARGO_NET_OFFLINE=true just check` passed all 78 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.04 — Implement validated tool registry with typed request/response schema and immutable call IDs.** `SM`\
+  **Acceptance/proof:** Unknown tool, malformed arguments and duplicate call IDs fail before effects.\
+  [Tool registry tests](crates/runtime/tests/tools.rs) verify typed dispatch, permission and schema checks, and rejection of concurrent duplicate calls before effects. `CARGO_NET_OFFLINE=true just check` passed all 80 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.05 — Implement read/search/list tools using ignore-aware traversal and chunk/line references; no large unbounded reads.** `SM`\
+  **Acceptance/proof:** Fixtures verify excluded paths, binary handling, output cap and stable evidence references.\
+  [Project tool fixtures](crates/runtime/tests/project_tools.rs) exercise nested ignore rules, path confinement, binary filtering, bounded scans and serialized results, and matching line references across tools. After `cargo fetch --locked`, `CARGO_NET_OFFLINE=true just check` passed all 84 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.06 — Implement bounded file writes and patch application with base hashes and atomic replacement.** `SM`\
+  **Acceptance/proof:** Detect stale base/conflict and never partially apply malformed patch.\
+  [Edit fixtures](crates/runtime/tests/edits.rs) verify atomic single-file writes, malformed and stale patch rejection, confinement, and concurrent writers. `CARGO_NET_OFFLINE=true just check` passed all 87 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.07 — Implement enforceable execution sandbox selection and capability checks for local shell/native agent isolation.** `AH`\
+  **Acceptance/proof:** Verify selected sandbox blocks out-of-scope writes; if OS cannot enforce required scope, disable that route rather than claim isolation.\
+  [Sandbox tests](crates/runtime/tests/sandbox.rs) exercise a real offline Bash process and its descendants on macOS, including permitted and denied writes. Native agents, network-dependent requests and hosts without a verified backend are disabled before dispatch. `CARGO_NET_OFFLINE=true just check` passed all 89 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.08 — Implement Git status/diff/base snapshot, repository cleanliness policy and no automatic publication.** `SM`\
+  **Acceptance/proof:** Preserve existing dirty changes; initialize baseline fingerprint; write operations stay in owned work area.\
+  The [Git fixture](crates/runtime/tests/git.rs) verifies clean and dirty baselines, staged and unstaged diffs, untracked content fingerprints, and byte-for-byte preservation of the index and worktree. `CARGO_NET_OFFLINE=true just check` passed all 90 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.09 — Implement per-agent Git worktree allocation, unique branch/lease ownership and isolated environment.** `SH`\
+  **Acceptance/proof:** Two concurrent edits never modify shared working tree; cleanup leaves original repo untouched.\
+  The [worktree fixture](crates/runtime/tests/worktrees.rs) verifies concurrent allocation and edits, lease enforcement, private process environments, dirty checkout preservation, and cleanup with an unchanged source fingerprint. `CARGO_NET_OFFLINE=true just check` passed all 91 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.10 — Implement patch/commit-result collection and deterministic conflict detection before coordinator-controlled integration.** `SH`\
+  **Acceptance/proof:** Conflicting changes block/assign resolution; no silent last-write-wins.\
+  The [worktree fixtures](crates/runtime/tests/worktrees.rs) verify committed, staged, unstaged, untracked, and retained-branch results, order-independent path conflicts, and stale destination rejection. `CARGO_NET_OFFLINE=true just check` passed all 92 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.11 — Implement OS keyring/credential references, redaction filters and scoped process environment construction.** `SM`\
+  **Acceptance/proof:** Tests verify secrets never enter journal, CLI log, prompt, fixture or unrelated child process.\
+  The [credential fixtures](crates/runtime/src/credentials/tests.rs) use synthetic credentials and real child processes to verify scope checks, output suppression, redaction, and reference-only journal replay. `CARGO_NET_OFFLINE=true just check` passed all 95 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.12 — Implement documented MCP client lifecycle, tool schema discovery, allowlists, timeout and cancellation.** `SH`\
+  **Acceptance/proof:** Fake MCP server test covers initialization, list/call, errors, cancellation and unauthorized capabilities.\
+  The [stdio fixtures](crates/runtime/tests/mcp.rs) verify MCP 2025-11-25 initialization, paginated and changing catalogs, schema validation, denied calls and capabilities, request correlation, and timeout and cancellation. `CARGO_NET_OFFLINE=true just check` passed all 100 Rust tests on macOS with Rust 1.89.0.
+- [x] **P03.13 — GATE P03: threat-driven sandbox and isolation audit.** `AX`\
+  **Acceptance/proof:** Attempt traversal, symlink escape, command overrun, concurrent edit, secret injection and unauthorized push; confirm fail-closed or clearly unsupported.\
+  **Gate verified locally (2026-11-30).** On Apple Silicon macOS with Rust 1.89.0, `CARGO_NET_OFFLINE=true just check` passed all 102 tests. [Path confinement](crates/runtime/tests/paths.rs), [process deadlines and descendant cleanup](crates/runtime/src/subprocess/tests.rs), [competing edits](crates/runtime/tests/edits.rs) and [credential injection](crates/runtime/src/credentials/tests.rs) passed. [Git snapshot checks](crates/runtime/tests/git.rs) reject protected files and hard links before capturing diffs. The [offline shell push](crates/runtime/tests/worktrees.rs) preserved the local commit and bare remote ref. The [recording MCP server](crates/runtime/tests/mcp.rs) received zero publication calls even with a pinned tool and tool grant. The trusted coordinator classifies MCP effects. Tools requiring additional grants, native agents and networked shell execution remain unsupported on their respective routes. Linux shell execution has no verified backend.
 
 ### Phase P04 — Provider abstraction and uniform adapter harness
 
 **Prerequisite gates:** P01,P02,P03.  
 **Exit condition:** Fake native/direct adapters pass a versioned contract suite; provider failures and missing capabilities are normalized without losing raw evidence.
 
-- [ ] **P04.01 — Define ProviderAdapter traits for account/auth status, capabilities, catalog, quota, open/resume/close session, stream turn, cancel, usage and health.** `AH`  
+- [x] **P04.01 — Define ProviderAdapter traits for account/auth status, capabilities, catalog, quota, open/resume/close session, stream turn, cancel, usage and health.** `AH`\
   **Acceptance/proof:** Separate optional capabilities from required behavior; unsupported operations produce typed results, not fabricated defaults.
-- [ ] **P04.02 — Design normalized provider event stream with transport sequence, tool events, text deltas, usage, errors, finish reasons and native identifiers.** `SM`  
+  The [account-bound adapter contract](crates/providers/src/adapter.rs) requires session and turn lifecycle methods. The [offline adapter test](crates/providers/tests/adapter.rs) distinguishes an available empty catalog from four typed unsupported operations through a trait object.
+- [x] **P04.02 — Design normalized provider event stream with transport sequence, tool events, text deltas, usage, errors, finish reasons and native identifiers.** `SM`\
   **Acceptance/proof:** Fixture proves order, terminal event semantics and artifact references across both native and direct routes.
-- [ ] **P04.03 — Implement generic transport abstraction for HTTP/SSE, stdio JSON-RPC and JSONL subprocess adapters.** `SH`  
+  The [versioned turn stream](crates/providers/src/event.rs) validates event order and terminal outcomes. [Native and direct fixture replays](crates/providers/tests/event.rs) preserve artifact references, native IDs, tool events and usage. `CARGO_NET_OFFLINE=true just check` passed all 105 Rust tests.
+- [x] **P04.03 — Implement generic transport abstraction for HTTP/SSE, stdio JSON-RPC and JSONL subprocess adapters.** `SH`\
   **Acceptance/proof:** Mock server/process tests include partial lines, invalid JSON, duplicate events, EOF and transport timeout.
-- [ ] **P04.04 — Implement adapter registry and factory with version/capability negotiation; reject incompatible protocols explicitly.** `SL`  
+  The [transport API](crates/providers/src/transport.rs) assigns each decoded frame a sequence and preserves repeated frames for adapter-level handling. [Loopback and subprocess tests](crates/providers/tests/transport.rs) cover fragmentation, malformed input, duplicate frames, frame limits, clean and truncated EOF, and timeouts. `CARGO_NET_OFFLINE=true just check` passed all 112 Rust tests on macOS.
+- [x] **P04.04 — Implement adapter registry and factory with version/capability negotiation; reject incompatible protocols explicitly.** `SL`\
   **Acceptance/proof:** Register fake adapters and select by stable provider/account ID; unrelated adapter errors do not poison registry.
-- [ ] **P04.05 — Implement credential/account isolation and upstream billing identity mapping for indirect routes.** `SH`  
+  The [adapter registry](crates/providers/src/registry.rs) validates the factory account, negotiated protocol version and required operations. The [fixture test](crates/providers/tests/adapter.rs) verifies that unrelated accounts remain selectable after failures. The offline workspace check passed.
+- [x] **P04.05 — Implement credential/account isolation and upstream billing identity mapping for indirect routes.** `SH`\
   **Acceptance/proof:** Tests prevent counting OpenRouter accessed through OpenCode as independent quota from the same account.
-- [ ] **P04.06 — Normalize auth-required, quota-exhausted, rate-limited, model-removed, context-limit, transient, permanent, policy-denied and uncertain-outcome errors.** `SL`  
+  The [registry](crates/providers/src/registry.rs) scopes credential lookup to the registered authentication account and maps routes to explicitly configured upstream billing identities. The [fixture](crates/providers/tests/adapter.rs) debits one quota bucket through both routes and rejects unresolved billing. `CARGO_NET_OFFLINE=true just check` passed all 114 Rust tests.
+- [x] **P04.06 — Normalize auth-required, quota-exhausted, rate-limited, model-removed, context-limit, transient, permanent, policy-denied and uncertain-outcome errors.** `SL`\
   **Acceptance/proof:** Fixture maps each error with retryability, reset hint and raw redacted evidence.
-- [ ] **P04.07 — Implement turn execution lifecycle with cancel, checkpoint, timeout, idempotency and terminal event handling.** `SH`  
+  The [failure contract](crates/domain/src/provider_failure.rs) normalizes documented signals and HTTP status fallbacks. The [fixture test](crates/providers/tests/failure.rs) verifies all nine classes and requires reconciliation before retrying an uncertain outcome. The offline workspace check passed.
+- [x] **P04.07 — Implement turn execution lifecycle with cancel, checkpoint, timeout, idempotency and terminal event handling.** `SH`\
   **Acceptance/proof:** On timeout with uncertain side effects, reconcile state before retry; duplicate completion does not produce double settlement.
-- [ ] **P04.08 — Implement capabilities and transport diagnostics in machine-readable form.** `LL`  
+  The [turn executor](crates/engine/src/turn.rs) claims a turn before dispatch and checkpoints native IDs, usage and evidence. The [store](crates/store/src/turns.rs) holds the work-unit dispatch slot until definitive completion or reconciliation backed by retained evidence. [Offline lifecycle tests](crates/engine/tests/turn.rs) cover timeout, cancellation, reopening, concurrent dispatch exclusion and duplicate completion. `CARGO_NET_OFFLINE=true just check` passed all 119 Rust tests.
+- [x] **P04.08 — Implement capabilities and transport diagnostics in machine-readable form.** `LL`\
   **Acceptance/proof:** Diagnostics report version, auth state, feature and exact source; unavailable features remain explicit.
-- [ ] **P04.09 — Build reusable adapter contract tests and redacted fixture loader.** `SM`  
+  The [adapter registry](crates/providers/src/registry.rs) reports account, observed protocol, authentication, health and per-feature outcomes with source metadata. [Transport diagnostics](crates/providers/src/transport.rs) report supported framing and reconnect status. Offline tests confirm stable serialization and that diagnostics omit secret-shaped errors. The workspace check passed all 121 Rust tests.
+- [x] **P04.09 — Build reusable adapter contract tests and redacted fixture loader.** `SM`\
   **Acceptance/proof:** Each adapter can run offline against identical lifecycle assertions, then opt-in live test.
-- [ ] **P04.10 — GATE P04: protocol and capability contract review.** `AH`  
+  The [shared harness](crates/providers/tests/support/mod.rs) loads reviewed normalized fixtures and supplies the same lifecycle assertions for offline replay and opt-in live setup. [Offline contract tests](crates/providers/tests/contract.rs) cover native and direct replay, malformed fixtures and the disabled live path. The offline workspace check passed.
+- [x] **P04.10 — GATE P04: protocol and capability contract review.** `AH`  
   **Acceptance/proof:** Fake native/direct providers pass scripted success, missing metadata, rate limit, invalid model, cancellation and restart.
+  The [engine gate tests](crates/engine/tests/turn.rs) exercise both adapter kinds through durable dispatch. Missing usage stays absent, provider rejections retain their retry policies, active cancellation requires reconciliation, and reopening the store preserves completed outcomes without redispatch. The offline workspace check passed all 125 Rust tests.
 
 ### Phase P05 — Codex and OpenCode integrations
 
 **Prerequisite gates:** P04.  
 **Exit condition:** Both native providers perform bounded real work using available authenticated accounts and report all supported telemetry; mock and live findings are distinct.
 
-- [ ] **P05.01 — Implement Codex app-server process handshake, version negotiation and JSON-RPC request correlation using documented schema.** `SH`  
+- [x] **P05.01 — Implement Codex app-server process handshake, version negotiation and JSON-RPC request correlation using documented schema.** `SH`\
   **Acceptance/proof:** Recorded handshake, process restart, malformed message and concurrent request fixtures pass.
-- [ ] **P05.02 — Implement supported Codex authentication/credential lifecycle and account identity without copying private tokens.** `SH`  
+  The [stdio client](crates/providers/src/codex.rs) checks the release reported by `initialize` against the caller’s allowlist before sending `initialized`. The [subprocess fixtures](crates/providers/tests/codex.rs) replay the recorded 0.172.0 handshake and cover release rejection, process restart, malformed frames and out-of-order replies with multiple outstanding requests. `CARGO_NET_OFFLINE=true just check` passed all 130 Rust tests.
+- [x] **P05.02 — Implement supported Codex authentication/credential lifecycle and account identity without copying private tokens.** `SH`\
   **Acceptance/proof:** Account status/login prompts documented; no secret logging; explicit unsupported account state handled.
-- [ ] **P05.03 — Implement Codex catalog/model-option discovery, context metadata and account-specific filtering.** `SM`  
+  The [account-scoped client](crates/providers/src/codex/auth.rs) checks the child’s Codex home and implements managed credential refresh, login, cancellation and logout. The [authentication guide](docs/provider-capabilities.md#codex-authentication) documents prompts and identity handling. Offline fixtures cover supported and unsupported account states, login events, isolation and redaction. An isolated Codex CLI 0.173.0 probe confirmed the unauthenticated read without refresh. The offline workspace check passed all 134 Rust tests.
+- [x] **P05.03 — Implement Codex catalog/model-option discovery, context metadata and account-specific filtering.** `SM`\
   **Acceptance/proof:** Fixture and opt-in probe identify offered models/effort and distinguish cached catalog from authorized catalog.
-- [ ] **P05.04 — Implement Codex thread start/resume, turn start, event stream, completion and cancellation mapped to immutable native session refs.** `SH`  
+  The [catalog client](crates/providers/src/codex/catalog.rs) paginates visible models, preserves native reasoning options, and leaves unreported context limits unknown. The account filter requires explicit route authorization. The isolated 0.173.0 probe found 11 offers and zero independently authorized routes. The offline workspace check passed all 135 tests.
+- [x] **P05.04 — Implement Codex thread start/resume, turn start, event stream, completion and cancellation mapped to immutable native session refs.** `SH`\
   **Acceptance/proof:** Tests preserve root/task IDs through resume and provider restart.
-- [ ] **P05.05 — Implement Codex rate-limit read/update and usage events including cache/reasoning fields when exposed.** `SM`  
+  The [Codex adapter](crates/providers/src/codex/lifecycle.rs) binds sessions to immutable account/thread references. The [turn driver](crates/providers/src/codex/turn.rs) checkpoints native turn IDs, streams text, and observes terminal outcomes after interrupt requests. Subprocess fixtures preserve root, work-unit and session IDs across process restart and cover interruption during fragmented I/O and uncertain transport loss. The offline workspace check passed all 138 tests.
+- [x] **P05.05 — Implement Codex rate-limit read/update and usage events including cache/reasoning fields when exposed.** `SM`\
   **Acceptance/proof:** Reconcile sparse updates; test missing buckets, rounded percentages and stale timestamps.
-- [ ] **P05.06 — Implement Codex permission/config profiles, account-dependent model/effort selection and bounded workspace execution.** `SH`  
+  The [telemetry adapter](crates/providers/src/codex/telemetry.rs) merges sparse rate-limit reads and notifications, rejects older reset windows, and reports rounded percentages as estimates. Turn fixtures verify cumulative usage, including cached input and reasoning output, before completion. The offline workspace check passed all 140 tests.
+- [x] **P05.06 — Implement Codex permission/config profiles, account-dependent model/effort selection and bounded workspace execution.** `SH`\
   **Acceptance/proof:** Live smoke task confined to disposable worktree; no unapproved tool or billed route.
-- [ ] **P05.07 — Implement OpenCode native integration using supported server/API or ACP for installed version, with documented CLI JSON fallback.** `SH`  
+  The [execution profile](crates/providers/src/codex/profile.rs) checks account-scoped model and effort authorization and projects workspace settings. Offline workspace checks passed all 142 tests. The installed Codex 0.173.0 command probe verified filesystem and loopback restrictions. The [native loopback fixture](tests/fixtures/providers/codex/native_loopback.py) verified worktree writes, rejection of an account-home write, and streamed completion. Its restricted variant confirmed that only `request_user_input` was advertised with shell and optional tools disabled.
+  The authenticated smoke used the dedicated Codex home and disposable worktree. The browser showed remaining Plus usage, zero credits, and automatic reload off. App-server confirmed ChatGPT Plus, ordinary usage allowed, the exact model and supported effort, and the read-only sandbox with networking disabled. One ephemeral standard-tier GPT-6.2 Sol Low turn returned the exact marker. The client provided no tool approvals, observed only user and assistant messages, and verified the worktree remained clean. This evidence covers the restricted smoke profile. The general-purpose Arma native dispatcher retains its independent containment gate.
+
+- [x] **P05.07 — Implement OpenCode native integration using supported server/API or ACP for installed version, with documented CLI JSON fallback.** `SH`\
   **Acceptance/proof:** Fixture proves transport/auth/session initialization and version-specific behavior; no private DB dependence.
-- [ ] **P05.08 — Implement OpenCode model discovery across configured providers, account-aware model availability, model variants and explicit refresh path.** `SM`  
+  The [ACP client](crates/providers/src/opencode.rs) verifies ACP v1 and the observed OpenCode release before opening a workspace session. Offline tests replay 2.4.2 and [2.4.3](tests/fixtures/providers/opencode/2.4.3/protocol.json), reject unsupported versions and mismatched responses, and surface authentication-required errors without provider error data. The [operator guide](docs/provider-capabilities.md#opencode-initialization-and-cli-json-fallback) documents terminal login and CLI JSON fallback. The installed 2.4.3 probe passed with an empty home and no inference. The offline workspace check passed all 147 Rust tests.
+- [x] **P05.08 — Implement OpenCode model discovery across configured providers, account-aware model availability, model variants and explicit refresh path.** `SM`\
   **Acceptance/proof:** Model-added/removed and variant changes pass; distinguish Zen/gateway from downstream accounts.
-- [ ] **P05.09 — Implement OpenCode native session prompt/stream/resume/cancel and tool event normalization.** `SH`  
+  The [catalog refresh](crates/providers/src/opencode/catalog.rs) reads the account and workspace's ACP picker, collects per-model variants, and distinguishes Zen, Go, Console connections, and independent provider IDs. The [fixture test](crates/providers/tests/opencode.rs) covers added and removed models, changed variants, account-scoped authorization, and catalog changes during a read. The installed OpenCode 2.4.3 discovery probe passed in an empty home with no inference. The offline workspace check passed all 148 Rust tests.
+- [x] **P05.09 — Implement OpenCode native session prompt/stream/resume/cancel and tool event normalization.** `SH`\
   **Acceptance/proof:** Fixture and bounded live worktree smoke prove task edit, test execution and result capture.
-- [ ] **P05.10 — Implement OpenCode usage/cost parsing and public quota signals, per underlying billing identity.** `SM`  
+  The [OpenCode adapter](crates/providers/src/opencode/lifecycle.rs) binds account-scoped sessions, checks the effective model and variant, handles cancellation, and retains tool results through a redaction boundary. Offline fixtures cover fragmented ACP frames during cancellation, permission rejection, resume, sparse tool updates, and uncertain stream loss. The [installed 2.4.3 smoke](tests/fixtures/providers/opencode/2.4.3/native_loopback.py) used a disposable macOS worktree, Seatbelt, and a scripted loopback model. It verified the scoped edit, native shell test, retained result, session detach and resume, and independent Git and shell checks. The offline workspace check passed all 151 Rust tests. Authenticated execution remains part of the phase gate.
+- [x] **P05.10 — Implement OpenCode usage/cost parsing and public quota signals, per underlying billing identity.** `SM`\
   **Acceptance/proof:** Unknown quotas remain unknown; downstream aliases are deduplicated in tests.
-- [ ] **P05.11 — Add native model/effort switch capability probe and adapter-specific session continuity rules for Codex/OpenCode.** `SM`  
+  The [telemetry reader](crates/providers/src/opencode/telemetry.rs) publishes attempt token counts and separate cumulative session cost, and queries the documented Go allowance endpoint. Tests verify sparse meters, cost scope, cancellation telemetry, and shared bucket keys for Go model aliases and OpenRouter routes reached directly or through OpenCode. The installed 2.4.3 local limits endpoint returned null without sign-in. The offline workspace check passed all 153 Rust tests, and the loopback worktree smoke passed.
+- [x] **P05.11 — Add native model/effort switch capability probe and adapter-specific session continuity rules for Codex/OpenCode.** `SM`\
   **Acceptance/proof:** Prove safe native selection or return handoff-required; no inferred portability of opaque state.
+  The [selection contract](crates/providers/src/adapter.rs) reports handoff required for model, account, or provider changes. The Codex fixture validates a fresh picker lookup and the explicit next-turn effort on the original thread. It verifies that resume sends no model override. The OpenCode fixtures cover same-session variant selection and disable dispatch after ambiguous readback. The installed 2.4.3 effort probe and worktree smoke passed, together with 155 offline Rust tests.
 - [ ] **P05.12 — GATE P05: Codex/OpenCode compatibility and real-smoke review.** `AH`  
   **Acceptance/proof:** Both offline suites pass; authenticated low-impact smoke and model discovery verified or gate explicitly blocked by missing auth/access.
+
+  **Gate review (2026-12-03): blocked on OpenCode authenticated execution.** Offline `just check` passed all 155 Rust tests, including both adapter suites. Both installed native loopback smokes passed. Codex 0.173.0 passed the live permission and dedicated-account catalog probes (authenticated, eight offered models). P05.06 supplies the authenticated restricted-turn proof.
+
+  OpenCode 2.4.3 passed installed ACP initialization, catalog refresh and effort selection. The configured standalone CLI listed models and the auth inventory showed stored entries. The loopback smoke verified an edit and test independently. The available account evidence did not establish a zero-additional-spend bound for the upstream billing identity across all calls in an authenticated native turn. No authenticated OpenCode prompt was submitted. To clear the gate, verify that bound, claim the billing bucket and run the single scoped edit/test with independent verification under the [S06 envelope](docs/benchmark-budgets.md#authenticated-s06-envelope).
 
 ### Phase P06 — Antigravity and OpenRouter integrations
 

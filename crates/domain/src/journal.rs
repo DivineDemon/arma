@@ -1,15 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
 };
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AcceptanceCriterionId, AttemptId, AttemptState, CorrelationId, DecisionId, EvaluationCaseId,
-    EventId, IdempotencyKey, ProjectId, Provenance, RootTaskId, SchemaVersion, TaskState,
-    UtcTimestamp, VerificationId, WorkUnitId,
+    AcceptanceCriterionId, Attempt, AttemptId, AttemptState, CorrelationId, DecisionId,
+    EvaluationCaseId, EventId, IdempotencyKey, Project, ProjectId, Provenance, ProviderAccountId,
+    ProviderId, RootTask, RootTaskId, SchemaVersion, Session, TaskState, UtcTimestamp,
+    VerificationId, WorkUnit, WorkUnitId,
 };
 
 /// Positive position within a journal stream.
@@ -62,6 +63,21 @@ pub struct DecisionRecord {
     pub supersedes: Option<DecisionId>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptanceCriterion {
+    pub id: AcceptanceCriterionId,
+    pub root_task_id: RootTaskId,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOutcomeRecord {
+    pub root_task_id: RootTaskId,
+    pub verdict: VerificationVerdict,
+    pub summary: String,
+    pub evidence: Vec<ArtifactRef>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationVerdict {
@@ -91,12 +107,86 @@ pub struct VerificationResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeSessionRef {
+    pub provider_id: ProviderId,
+    pub account_id: ProviderAccountId,
+    pub native_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogSnapshot {
+    pub account_id: ProviderAccountId,
+    pub provider_id: ProviderId,
+    pub models: Vec<crate::ModelDescriptor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReservationState {
+    Held,
+    Released,
+    Settled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reservation {
+    pub id: crate::ReservationId,
+    pub account_id: ProviderAccountId,
+    pub bucket: String,
+    pub amount: crate::Quantity,
+    pub state: ReservationState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum EventPayload {
-    RootTaskState { state: TaskState },
-    WorkUnitState { id: WorkUnitId, state: TaskState },
-    AttemptState { id: AttemptId, state: AttemptState },
+    AccountRecorded(crate::ProviderAccount),
+    ModelRecorded(crate::ModelDescriptor),
+    UsageObserved(crate::UsageEvidence),
+    QuotaObserved(crate::QuotaEvidence),
+    ReservationRecorded(Reservation),
+    CatalogRecorded(CatalogSnapshot),
+    ProjectRecorded(Project),
+    RootTaskRecorded(RootTask),
+    WorkUnitRecorded(WorkUnit),
+    AttemptRecorded {
+        root_task_id: RootTaskId,
+        attempt: Attempt,
+    },
+    SessionRecorded {
+        root_task_id: RootTaskId,
+        session: Session,
+        native: Option<NativeSessionRef>,
+    },
+    RootTaskState {
+        state: TaskState,
+    },
+    WorkUnitState {
+        id: WorkUnitId,
+        state: TaskState,
+    },
+    AttemptState {
+        id: AttemptId,
+        state: AttemptState,
+    },
     DecisionRecorded(DecisionRecord),
+    CriterionRecorded(AcceptanceCriterion),
+    OutcomeRecorded(TaskOutcomeRecord),
+    SkillRecorded {
+        name: String,
+        artifact: ArtifactRef,
+    },
+    MemoryRecorded {
+        key: String,
+        artifact: ArtifactRef,
+    },
+    PolicyVersionRecorded {
+        version: NonZeroU32,
+        artifact: ArtifactRef,
+    },
+    PolicyVersionActivated {
+        version: NonZeroU32,
+    },
     EvaluationCaseRecorded(EvaluationCase),
     VerificationRecorded(VerificationResult),
 }
@@ -130,6 +220,64 @@ pub enum EventAdmissionError {
     },
 }
 
+impl RunEvent {
+    /// Check the schema version and whether the payload belongs to this stream.
+    pub fn validate_for_journal(&self) -> Result<(), EventAdmissionError> {
+        if self.schema_version != SchemaVersion::V1 {
+            return Err(EventAdmissionError::UnsupportedSchema(self.schema_version));
+        }
+        let stream_matches = match &self.payload {
+            EventPayload::ProjectRecorded(project) => {
+                self.stream_id == EventStreamId::Project(project.id)
+            }
+            EventPayload::RootTaskRecorded(task) => {
+                self.stream_id == EventStreamId::RootTask(task.id)
+            }
+            EventPayload::WorkUnitRecorded(unit) => {
+                self.stream_id == EventStreamId::RootTask(unit.root_task_id)
+            }
+            EventPayload::AttemptRecorded { root_task_id, .. }
+            | EventPayload::SessionRecorded { root_task_id, .. } => {
+                self.stream_id == EventStreamId::RootTask(*root_task_id)
+            }
+            EventPayload::DecisionRecorded(record) => {
+                self.stream_id == EventStreamId::RootTask(record.root_task_id)
+            }
+            EventPayload::CriterionRecorded(criterion) => {
+                self.stream_id == EventStreamId::RootTask(criterion.root_task_id)
+            }
+            EventPayload::OutcomeRecorded(outcome) => {
+                self.stream_id == EventStreamId::RootTask(outcome.root_task_id)
+            }
+            EventPayload::SkillRecorded { .. }
+            | EventPayload::MemoryRecorded { .. }
+            | EventPayload::PolicyVersionRecorded { .. }
+            | EventPayload::PolicyVersionActivated { .. } => {
+                matches!(self.stream_id, EventStreamId::Project(_))
+            }
+            EventPayload::VerificationRecorded(result) => {
+                self.stream_id == EventStreamId::RootTask(result.root_task_id)
+            }
+            EventPayload::RootTaskState { .. }
+            | EventPayload::WorkUnitState { .. }
+            | EventPayload::AttemptState { .. } => {
+                matches!(self.stream_id, EventStreamId::RootTask(_))
+            }
+            EventPayload::EvaluationCaseRecorded(_)
+            | EventPayload::AccountRecorded(_)
+            | EventPayload::ModelRecorded(_)
+            | EventPayload::UsageObserved(_)
+            | EventPayload::QuotaObserved(_)
+            | EventPayload::ReservationRecorded(_)
+            | EventPayload::CatalogRecorded(_) => true,
+        };
+        if !stream_matches {
+            return Err(EventAdmissionError::StreamMismatch(self.stream_id));
+        }
+        Ok(())
+    }
+}
+
 /// Checks journal admission in replay order. A durable writer enforces the same
 /// uniqueness and ordering rules in its append transaction.
 #[derive(Debug, Default)]
@@ -143,26 +291,7 @@ impl EventIndex {
     /// Admit an event once. Idempotency keys and sequence positions are scoped
     /// to a stream. Gaps are allowed. Rejection leaves every index intact.
     pub fn admit(&mut self, event: &RunEvent) -> Result<(), EventAdmissionError> {
-        if event.schema_version != SchemaVersion::V1 {
-            return Err(EventAdmissionError::UnsupportedSchema(event.schema_version));
-        }
-        let stream_matches = match &event.payload {
-            EventPayload::DecisionRecorded(record) => {
-                event.stream_id == EventStreamId::RootTask(record.root_task_id)
-            }
-            EventPayload::VerificationRecorded(result) => {
-                event.stream_id == EventStreamId::RootTask(result.root_task_id)
-            }
-            EventPayload::RootTaskState { .. }
-            | EventPayload::WorkUnitState { .. }
-            | EventPayload::AttemptState { .. } => {
-                matches!(event.stream_id, EventStreamId::RootTask(_))
-            }
-            EventPayload::EvaluationCaseRecorded(_) => true,
-        };
-        if !stream_matches {
-            return Err(EventAdmissionError::StreamMismatch(event.stream_id));
-        }
+        event.validate_for_journal()?;
         if self.event_ids.contains(&event.id) {
             return Err(EventAdmissionError::DuplicateEvent(event.id));
         }

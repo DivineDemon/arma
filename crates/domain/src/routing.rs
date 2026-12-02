@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CredentialRefId, ProviderAccountId, RootTaskId};
+use crate::{BillingAccountId, CredentialRefId, ProviderAccountId, RootTaskId};
 
 /// Opaque adapter key, including keys registered by extensions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +39,22 @@ pub struct ModelRoute {
     pub provider_id: ProviderId,
     pub account_id: ProviderAccountId,
     pub model_id: ModelId,
+}
+
+/// Canonical billing scope assigned by the trusted coordinator after identifying
+/// the upstream payer. Reuse the same ID for aliases and across key rotation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BillingIdentity {
+    pub provider_id: ProviderId,
+    pub account_id: BillingAccountId,
+}
+
+/// Key for quota shared across all routes to this upstream bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct QuotaBucketKey {
+    pub billing: BillingIdentity,
+    /// Canonical upstream bucket ID supplied by the adapter or policy.
+    pub bucket: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

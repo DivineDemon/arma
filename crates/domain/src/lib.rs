@@ -3,9 +3,10 @@
 mod identity;
 
 pub use identity::{
-    AcceptanceCriterionId, AttemptId, CommandId, CorrelationId, CredentialRefId, DecisionId,
-    EvaluationCaseId, EventId, IdempotencyKey, ProjectId, ProviderAccountId, RootTaskId,
-    SchemaVersion, SessionId, UtcTimestamp, VerificationId, WorkUnitId,
+    AcceptanceCriterionId, AttemptId, BillingAccountId, CommandId, CorrelationId, CredentialRefId,
+    DecisionId, EvaluationCaseId, EventId, IdempotencyKey, LeaseId, ProjectId, ProviderAccountId,
+    ReservationId, RootTaskId, SchemaVersion, SessionId, ToolCallId, UtcTimestamp, VerificationId,
+    WorkUnitId,
 };
 
 mod task;
@@ -24,9 +25,9 @@ pub use lifecycle::{
 mod routing;
 
 pub use routing::{
-    AdapterKind, Capability, ModelDescriptor, ModelId, ModelRoute, PriceQuote, PriceUnit,
-    ProviderAccount, ProviderId, ReasoningEffort, ReasoningOptions, Role, RolePolicy, StrategyKind,
-    StrategyPlan,
+    AdapterKind, BillingIdentity, Capability, ModelDescriptor, ModelId, ModelRoute, PriceQuote,
+    PriceUnit, ProviderAccount, ProviderId, QuotaBucketKey, ReasoningEffort, ReasoningOptions,
+    Role, RolePolicy, StrategyKind, StrategyPlan,
 };
 
 mod evidence;
@@ -39,10 +40,21 @@ pub use evidence::{
 mod journal;
 
 pub use journal::{
-    ArtifactRef, DecisionRecord, EvaluationCase, EventAdmissionError, EventIndex, EventPayload,
-    EventSequence, EventStreamId, RunEvent, Sha256Digest, VerificationResult, VerificationVerdict,
+    AcceptanceCriterion, ArtifactRef, CatalogSnapshot, DecisionRecord, EvaluationCase,
+    EventAdmissionError, EventIndex, EventPayload, EventSequence, EventStreamId, NativeSessionRef,
+    Reservation, ReservationState, RunEvent, Sha256Digest, TaskOutcomeRecord, VerificationResult,
+    VerificationVerdict,
 };
 
 mod config;
 
 pub use config::{Config, ConfigError, ConfigLayer, EnvironmentRef, Secret, SpendLimit};
+
+mod provider_failure;
+pub use provider_failure::{FailureKind, ProviderFailure, ResetHint, RetryPolicy};
+
+mod turn;
+pub use turn::{
+    FinishReason, TurnCheckpoint, TurnIdentity, TurnInterruption, TurnOutcome, TurnProgress,
+    TurnState,
+};

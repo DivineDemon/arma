@@ -1,3 +1,12 @@
 //! Provider adapter contracts and native and direct inference transports.
 
+pub mod adapter;
+#[cfg(feature = "codex")]
+pub mod codex;
+pub mod event;
+pub mod failure;
 pub mod fake;
+#[cfg(feature = "opencode")]
+pub mod opencode;
+pub mod registry;
+pub mod transport;

@@ -17,6 +17,12 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+exceptions = [
+    # URI resolution for MCP schema validation.
+    { allow = ["MIT-0"], crate = "borrow-or-share@0.2.4" },
+    # ADR 0002 records CDLA-Permissive-2.0 for this certificate data.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs@1.0.12" },
+]
 
 [bans]
 multiple-versions = "warn"

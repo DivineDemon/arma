@@ -146,15 +146,21 @@ impl EnvironmentRef {
         lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<Secret, ConfigError> {
         lookup(&self.0)
-            .filter(|value| !value.is_empty())
-            .map(Secret)
             .ok_or(ConfigError::UnavailableCredential)
+            .and_then(Secret::from_value)
     }
 }
 
 pub struct Secret(String);
 
 impl Secret {
+    pub fn from_value(value: String) -> Result<Self, ConfigError> {
+        if value.is_empty() || value.contains('\0') {
+            return Err(ConfigError::UnavailableCredential);
+        }
+        Ok(Self(value))
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
     }
