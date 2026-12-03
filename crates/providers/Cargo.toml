@@ -11,7 +11,7 @@ default = []
 codex = []
 opencode = ["dep:time"]
 antigravity = ["dep:time"]
-openrouter = ["dep:time"]
+openrouter = ["dep:time", "serde_json/arbitrary_precision"]
 
 [dependencies]
 arma-domain = { path = "../domain", version = "0.1.0" }

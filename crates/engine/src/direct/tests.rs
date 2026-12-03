@@ -358,6 +358,7 @@ async fn public_entry_rejects_unknown_spend_before_admission_or_network() {
                 OpenRouterRoute {
                     route: &route,
                     endpoint: "example",
+                    workspace: None,
                     max_output_tokens: NonZeroU64::MIN,
                     upper_bound_pico_usd: None,
                 },

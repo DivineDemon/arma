@@ -197,6 +197,60 @@ async fn live_authorized_key_and_catalog() {
     assert!(client.catalog().await.unwrap().account_filtered);
 }
 
+const ENDPOINT_PATH: &str = "models/google/gemma-4-26b-a4b-it:free/endpoints";
+const WORKSPACE_ID: &str = "fixture-workspace";
+
+fn endpoint_fixture() -> Value {
+    fixture()["observed"]["endpoints"]["body"].clone()
+}
+
+fn workspace_key_fixture() -> Value {
+    serde_json::json!({"data":{"workspace_id":WORKSPACE_ID,"is_management_key":false}})
+}
+
+fn public_workspace(client: &OpenRouterClient) -> PublicRoutingEvidence {
+    PublicRoutingEvidence {
+        account_id: client.account.id,
+        workspace_id: WORKSPACE_ID.into(),
+        valid_until: tokio::time::Instant::now() + Duration::from_secs(15),
+    }
+}
+
+fn respond_preflight(listener: &TcpListener) {
+    for (path, body) in [
+        ("key", workspace_key_fixture()),
+        (ENDPOINT_PATH, endpoint_fixture()),
+    ] {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, format!("GET /api/v1/{path} HTTP/1.1\r\n"));
+        let mut headers = String::new();
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.contains("authorization: bearer synthetic\r\n"));
+        assert!(headers.contains("cache-control: no-cache\r\n"));
+        let body = body.to_string();
+        write!(
+            reader.into_inner(),
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+}
+
 fn mock_chat(
     client: &mut OpenRouterClient,
     status: u16,
@@ -212,6 +266,7 @@ fn mock_chat(
     ))
     .unwrap();
     thread::spawn(move || {
+        respond_preflight(&listener);
         let (socket, _) = listener.accept().unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(3)))
@@ -268,6 +323,13 @@ fn mock_chat(
 const STREAM: &str = include_str!("../../../../tests/fixtures/providers/openrouter/v1/stream.sse");
 
 async fn begin_chat(client: &OpenRouterClient) -> Result<ChatStream, ChatError> {
+    begin_chat_with_workspace(client, Some(&public_workspace(client))).await
+}
+
+async fn begin_chat_with_workspace(
+    client: &OpenRouterClient,
+    workspace: Option<&PublicRoutingEvidence>,
+) -> Result<ChatStream, ChatError> {
     let route = ModelRoute {
         account_id: client.account.id,
         provider_id: client.account.provider_id.clone(),
@@ -277,6 +339,7 @@ async fn begin_chat(client: &OpenRouterClient) -> Result<ChatStream, ChatError> 
         .stream_chat(ChatRequest {
             route: &route,
             endpoint: "google-ai-studio",
+            workspace,
             max_output_tokens: NonZeroU64::new(64).unwrap(),
             messages: &[ChatMessage::User("Check the fixture".into())],
             tools: &[
@@ -364,7 +427,7 @@ async fn chat_stream_buffers_tool_arguments_and_final_usage() {
         &mut client,
         200,
         concat!(
-            "data: {\"id\":\"gen-next\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"gen-next\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\n",
             "data: [DONE]\n\n",
         ),
         |request| {
@@ -384,6 +447,7 @@ async fn chat_stream_buffers_tool_arguments_and_final_usage() {
         .stream_chat(ChatRequest {
             route: &route,
             endpoint: "google-ai-studio",
+            workspace: Some(&public_workspace(&client)),
             max_output_tokens: NonZeroU64::new(64).unwrap(),
             messages: &tool_messages,
             tools: &[],
@@ -448,7 +512,7 @@ async fn chat_stream_reports_http_and_midstream_errors_without_error_text() {
         &mut client,
         200,
         concat!(
-            "data: {\"id\":\"gen-error\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial\"}}]}\n\n",
+            "data: {\"id\":\"gen-error\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial\"}}]}\n\n",
             "data: {\"id\":\"gen-error\",\"error\":{\"code\":429,\"message\":\"synthetic\",\"metadata\":{\"limit_source\":\"upstream_provider_shared_pool\"}},\"choices\":[{\"index\":0,\"finish_reason\":\"error\"}]}\n\n",
         ),
         |_| {},
@@ -651,4 +715,144 @@ fn shared_free_quota_follows_billing_identity_across_aliases() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn zero_cost_preflight_rejects_unverified_workspace_and_ineligible_catalog() {
+    use serde_json::json;
+
+    let mut client = client(Some("synthetic"));
+    assert!(matches!(
+        begin_chat_with_workspace(&client, None).await,
+        Err(ChatError::Ineligible(EligibilityError::WorkspaceUnverified))
+    ));
+    let mut workspace = public_workspace(&client);
+    workspace.valid_until = tokio::time::Instant::now();
+    assert!(matches!(
+        begin_chat_with_workspace(&client, Some(&workspace)).await,
+        Err(ChatError::Ineligible(EligibilityError::WorkspaceUnverified))
+    ));
+    workspace = public_workspace(&client);
+    let mut other_key = workspace_key_fixture();
+    other_key["data"]["workspace_id"] = json!("wrong-workspace");
+    let server = mock(&mut client, vec![("key", 200, other_key)]);
+    assert!(matches!(
+        begin_chat_with_workspace(&client, Some(&workspace)).await,
+        Err(ChatError::Ineligible(EligibilityError::WorkspaceUnverified))
+    ));
+    server.join().unwrap();
+
+    for (field, value) in [
+        ("prompt", json!("0.0000000000000000001")),
+        ("completion", json!("not-price")),
+        ("request", Value::Null),
+        ("input_cache_read", json!("0.000001")),
+    ] {
+        let mut endpoint = endpoint_fixture();
+        endpoint["data"]["endpoints"][0]["pricing"][field] = value;
+        let server = mock(
+            &mut client,
+            vec![
+                ("key", 200, workspace_key_fixture()),
+                (ENDPOINT_PATH, 200, endpoint),
+            ],
+        );
+        assert!(matches!(
+            begin_chat(&client).await,
+            Err(ChatError::Ineligible(EligibilityError::PriceUnverified))
+        ));
+        server.join().unwrap();
+    }
+
+    let mut endpoint = endpoint_fixture();
+    let mut extra = endpoint["data"]["endpoints"][0].clone();
+    extra["tag"] = json!("google-ai-studio/turbo");
+    endpoint["data"]["endpoints"]
+        .as_array_mut()
+        .unwrap()
+        .push(extra);
+    let server = mock(
+        &mut client,
+        vec![
+            ("key", 200, workspace_key_fixture()),
+            (ENDPOINT_PATH, 200, endpoint),
+        ],
+    );
+    assert!(matches!(
+        begin_chat(&client).await,
+        Err(ChatError::Ineligible(EligibilityError::EndpointUnverified))
+    ));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn refreshes_endpoint_price_before_every_dispatch() {
+    let mut client = client(Some("synthetic"));
+    let server = mock_chat(&mut client, 200, STREAM, |_| {});
+    let workspace = public_workspace(&client);
+    assert!(
+        begin_chat_with_workspace(&client, Some(&workspace))
+            .await
+            .is_ok()
+    );
+    server.join().unwrap();
+
+    let mut endpoint = endpoint_fixture();
+    endpoint["data"]["endpoints"][0]["pricing"]["request"] = serde_json::json!("1");
+    let server = mock(
+        &mut client,
+        vec![
+            ("key", 200, workspace_key_fixture()),
+            (ENDPOINT_PATH, 200, endpoint),
+        ],
+    );
+    assert!(matches!(
+        begin_chat_with_workspace(&client, Some(&workspace)).await,
+        Err(ChatError::Ineligible(EligibilityError::PriceUnverified))
+    ));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_unexpected_or_unverified_route_and_nonzero_cost() {
+    let cases = [
+        (
+            "data: {\"id\":\"gen-mismatch\",\"model\":\"google/gemma-4-26b-a4b-it\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"wrong\"}}]}\n\n",
+            false,
+        ),
+        (
+            "data: {\"id\":\"gen-mismatch\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Wrong provider\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"wrong\"}}]}\n\n",
+            false,
+        ),
+        (
+            "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            false,
+        ),
+        (
+            "data: {\"id\":\"gen-cost\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"cost\":1e-500}}\n\ndata: [DONE]\n\n",
+            true,
+        ),
+        (
+            "data: {\"id\":\"gen-byok\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"cost\":0,\"is_byok\":true}}\n\ndata: [DONE]\n\n",
+            true,
+        ),
+    ];
+    for (input, charge) in cases {
+        let mut client = client(Some("synthetic"));
+        let server = mock_chat(&mut client, 200, input, |_| {});
+        let mut stream = begin_chat(&client).await.unwrap();
+        if charge {
+            assert!(matches!(
+                stream.receive().await,
+                Err(ChatError::UnexpectedCharge)
+            ));
+        } else {
+            assert!(matches!(
+                stream.receive().await,
+                Err(ChatError::RouteMismatch)
+            ));
+        }
+        assert!(stream.receive().await.unwrap().is_none());
+        server.join().unwrap();
+    }
 }

@@ -11,7 +11,7 @@ use arma_domain::{
 };
 use reqwest::{
     Method, Request, Url,
-    header::{AUTHORIZATION, HeaderValue},
+    header::{AUTHORIZATION, CACHE_CONTROL, HeaderValue},
 };
 use serde::Deserialize;
 use serde_json::{Number, Value};
@@ -20,12 +20,14 @@ use thiserror::Error;
 use crate::transport::{HttpTransport, TransportError, TransportLimits, WirePayload};
 
 mod chat;
+mod eligibility;
 mod telemetry;
 pub use chat::{
     ChatCompletion, ChatError, ChatEvent, ChatMessage, ChatMetadata, ChatRequest, ChatStream,
     ChatTool, ChatToolCall, ChatUsage, CompletionTokenDetails, PromptTokenDetails,
 };
 
+pub use eligibility::{EligibilityError, PublicRoutingEvidence};
 pub use telemetry::{GenerationUsage, LimitSource, RateSignal, ReconciledUsage, RetryAfter};
 
 const BASE: &str = "https://openrouter.ai/api/v1/";
@@ -218,6 +220,9 @@ impl OpenRouterClient {
         query: &[(&str, &str)],
     ) -> Result<T, OpenRouterError> {
         let mut request = self.request(Method::GET, path)?;
+        request
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         if !query.is_empty() {
             request
                 .url_mut()
@@ -371,6 +376,9 @@ fn valid_model_id(id: &str) -> bool {
 }
 
 fn decimal_pico(value: &str) -> Option<u64> {
+    if value.ends_with('.') {
+        return None;
+    }
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     let fraction = fraction.trim_end_matches('0');
     if whole.is_empty()

@@ -9,7 +9,7 @@ use std::{
 use arma_domain::{AttemptId, FinishReason, ModelRoute, SchemaVersion, ToolCallId};
 use arma_providers::openrouter::{
     ChatCompletion, ChatError, ChatEvent, ChatMessage, ChatMetadata, ChatRequest, ChatTool,
-    ChatUsage, OpenRouterClient,
+    ChatUsage, OpenRouterClient, PublicRoutingEvidence,
 };
 use arma_runtime::{
     permissions::{DataClass, Denial, Effect, NetworkAccess, NetworkOperation, NetworkProtocol},
@@ -39,6 +39,7 @@ pub struct ToolLoop<'a> {
 pub struct OpenRouterRoute<'a> {
     pub route: &'a ModelRoute,
     pub endpoint: &'a str,
+    pub workspace: Option<&'a PublicRoutingEvidence>,
     pub max_output_tokens: NonZeroU64,
     /// Supplied from current, independently verified billing evidence.
     pub upper_bound_pico_usd: Option<u64>,
@@ -305,6 +306,7 @@ impl RoundModel for OpenRouterModel<'_> {
             .stream_chat(ChatRequest {
                 route: self.route.route,
                 endpoint: self.route.endpoint,
+                workspace: self.route.workspace,
                 max_output_tokens: self.route.max_output_tokens,
                 messages,
                 tools: self.tools,

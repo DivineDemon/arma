@@ -16,13 +16,17 @@ use serde_json::{Map, Number, Value, json};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
-use super::{OpenRouterClient, RateSignal, valid_model_id};
+use super::{
+    EligibilityError, OpenRouterClient, PublicRoutingEvidence, RateSignal,
+    eligibility::EligibleEndpoint, valid_model_id,
+};
 use crate::transport::{FrameReader, TransportError, WirePayload};
 
 pub struct ChatRequest<'a> {
     pub route: &'a ModelRoute,
     /// OpenRouter endpoint selector independently authorized for this model.
     pub endpoint: &'a str,
+    pub workspace: Option<&'a PublicRoutingEvidence>,
     pub max_output_tokens: NonZeroU64,
     pub messages: &'a [ChatMessage],
     pub tools: &'a [ChatTool],
@@ -125,6 +129,12 @@ pub enum ChatError {
         code: Option<u16>,
         limits: RateSignal,
     },
+    #[error(transparent)]
+    Ineligible(#[from] EligibilityError),
+    #[error("OpenRouter chat did not verify the selected model and provider")]
+    RouteMismatch,
+    #[error("OpenRouter chat reported a BYOK route or a nonzero cost")]
+    UnexpectedCharge,
     #[error("OpenRouter chat stream contained invalid or inconsistent data")]
     InvalidStream,
     #[error("OpenRouter chat stream ended before a verified finish marker")]
@@ -186,14 +196,15 @@ pub struct ChatStream {
     deadline: Instant,
     tool_bytes_left: usize,
     metadata: ChatMetadata,
+    expected: EligibleEndpoint,
     finish: Option<(FinishReason, Option<String>)>,
     usage: Option<ChatUsage>,
     tools: BTreeMap<usize, PartialCall>,
 }
 
 impl OpenRouterClient {
-    /// Submit an independently authorized text-chat request with no provider
-    /// fallback. The coordinator owns pricing eligibility and reservations.
+    /// Submit an admitted zero-cost text request after a fresh endpoint check.
+    /// The coordinator owns workspace policy evidence and reservations.
     pub async fn stream_chat(&self, chat: ChatRequest<'_>) -> Result<ChatStream, ChatError> {
         if self.authorization.is_none() {
             return Err(ChatError::AuthenticationRequired);
@@ -210,6 +221,15 @@ impl OpenRouterClient {
         let deadline = Instant::now()
             .checked_add(chat.deadline)
             .ok_or(ChatError::InvalidRequest)?;
+        let workspace = chat
+            .workspace
+            .ok_or(EligibilityError::WorkspaceUnverified)?;
+        let uses_tools = !chat.tools.is_empty()
+            || chat.messages.iter().any(|message| match message {
+                ChatMessage::Tool { .. } => true,
+                ChatMessage::Assistant { tool_calls, .. } => !tool_calls.is_empty(),
+                _ => false,
+            });
         let messages = chat
             .messages
             .iter()
@@ -256,6 +276,22 @@ impl OpenRouterClient {
         if Instant::now() >= deadline {
             return Err(ChatError::Deadline);
         }
+        let expected = timeout_at(
+            deadline,
+            self.verify_zero_cost(
+                chat.route,
+                chat.endpoint,
+                chat.max_output_tokens,
+                uses_tools,
+                workspace,
+            ),
+        )
+        .await
+        .map_err(|_| ChatError::Deadline)??;
+        workspace.check(self.account.id)?;
+        if Instant::now() >= deadline {
+            return Err(ChatError::Deadline);
+        }
         let response = timeout_at(deadline, self.transport.open(request, self.limits))
             .await
             .map_err(|_| ChatError::Deadline)??;
@@ -279,6 +315,7 @@ impl OpenRouterClient {
             deadline,
             tool_bytes_left: self.limits.frame_bytes.get(),
             metadata: ChatMetadata::default(),
+            expected,
             finish: None,
             usage: None,
             tools: BTreeMap::new(),
@@ -340,7 +377,25 @@ impl ChatStream {
         if let Some(error) = chunk.error {
             return Err(error.into_chat(self.limits));
         }
+        if self
+            .metadata
+            .model
+            .as_ref()
+            .is_some_and(|model| model != &self.expected.model)
+            || self
+                .metadata
+                .provider
+                .as_ref()
+                .is_some_and(|provider| provider != &self.expected.provider)
+        {
+            return Err(ChatError::RouteMismatch);
+        }
         if let Some(usage) = chunk.usage {
+            if usage.is_byok == Some(true)
+                || usage.cost.as_ref().is_some_and(|cost| !reported_zero(cost))
+            {
+                return Err(ChatError::UnexpectedCharge);
+            }
             self.usage = Some(usage);
         }
         let mut choices = chunk.choices.into_iter();
@@ -383,7 +438,20 @@ impl ChatStream {
             };
             self.finish = Some((finish, choice.native_finish_reason));
         }
-        Ok(delta.content.filter(|text| !text.is_empty()))
+        let text = delta.content.filter(|text| !text.is_empty());
+        if text.is_some() {
+            self.verify_observed_route()?;
+        }
+        Ok(text)
+    }
+
+    fn verify_observed_route(&self) -> Result<(), ChatError> {
+        if self.metadata.model.as_deref() != Some(self.expected.model.as_str())
+            || self.metadata.provider.as_deref() != Some(self.expected.provider.as_str())
+        {
+            return Err(ChatError::RouteMismatch);
+        }
+        Ok(())
     }
 
     fn complete(&mut self) -> Result<ChatEvent, ChatError> {
@@ -406,6 +474,7 @@ impl ChatStream {
         } else if finish_reason == FinishReason::Stop && !self.tools.is_empty() {
             return Err(ChatError::InvalidStream);
         }
+        self.verify_observed_route()?;
         self.tools.clear();
         Ok(ChatEvent::Finished(Box::new(ChatCompletion {
             finish_reason,
@@ -414,6 +483,17 @@ impl ChatStream {
             usage: self.usage.take(),
         })))
     }
+}
+
+fn reported_zero(cost: &Number) -> bool {
+    cost.as_str()
+        .split(['e', 'E'])
+        .next()
+        .is_some_and(|mantissa| {
+            mantissa
+                .bytes()
+                .all(|byte| matches!(byte, b'-' | b'.' | b'0'))
+        })
 }
 
 #[derive(Deserialize)]
