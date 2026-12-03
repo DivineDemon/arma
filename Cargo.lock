@@ -71,6 +71,12 @@ dependencies = [
 [[package]]
 name = "arma-intelligence"
 version = "0.1.0"
+dependencies = [
+ "arma-domain",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "arma-providers"

@@ -455,8 +455,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 **Prerequisite gates:** P05,P06.  
 **Exit condition:** Registry adapts to changing free-model catalogs and unavailable routes automatically with trustworthy source/provenance and no stale paid routing.
 
-- [ ] **P07.01 — Implement composite identity provider/account/upstream/model/revision and canonical metadata merge precedence.** `SM`  
+- [x] **P07.01 — Implement composite identity provider/account/upstream/model/revision and canonical metadata merge precedence.** `SM`  
   **Acceptance/proof:** Same model through different routes retains distinct latency/pricing/eligibility; aliases sharing billing identity group correctly.
+  The [route identity registry](crates/intelligence/src/identity.rs) keys latency, pricing, and eligibility by provider, account, upstream, model, and revision. Provider-reported price and eligibility outrank local measurements and derivations, and an explicit unknown from a stronger source clears a weaker price. Measured latency stays on its own route and outranks advertised or derived latency. Aliases join a billing group only when the current revision resolves to the same billing identity; unresolved routes stay out of every group. A newer revision does not inherit the previous revision's price, eligibility, or latency. Codex quota was exhausted, so Grok 4.7 with reasoning effort medium substituted for the assigned SM profile (GPT-6.2 Sol Medium). `CARGO_NET_OFFLINE=true just check` passed: fmt, clippy, 190 Rust tests, dependency and license checks.
 - [ ] **P07.02 — Implement normalized model descriptor: context window, max output, input/output modalities, tool calling, schemas, reasoning variants, pricing, availability, source, freshness.** `SL`  
   **Acceptance/proof:** Missing data is explicit and model validation rejects incompatible tasks.
 - [ ] **P07.03 — Implement catalog refresh scheduler with startup/on-demand/TTL/jitter, conditional caching and exponential backoff.** `SH`  
