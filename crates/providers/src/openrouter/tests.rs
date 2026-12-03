@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use arma_domain::{ProviderAccountId, ProviderId};
+use arma_domain::{FinishReason, ProviderAccountId, ProviderId};
+use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName};
 
 use super::*;
 
@@ -189,4 +190,270 @@ async fn live_authorized_key_and_catalog() {
     let client = client(Some(&key));
     assert!(client.current_key().await.is_ok());
     assert!(client.catalog().await.unwrap().account_filtered);
+}
+
+fn mock_chat(
+    client: &mut OpenRouterClient,
+    status: u16,
+    body: &'static str,
+    inspect: impl FnOnce(Value) + Send + 'static,
+) -> thread::JoinHandle<()> {
+    use std::io::Read;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    client.base = Url::parse(&format!(
+        "http://{}/api/v1/",
+        listener.local_addr().unwrap()
+    ))
+    .unwrap();
+    thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "POST /api/v1/chat/completions HTTP/1.1\r\n");
+        let mut headers = HeaderMap::new();
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.split_once(':').unwrap();
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                HeaderValue::from_str(value.trim()).unwrap(),
+            );
+        }
+        assert_eq!(headers[AUTHORIZATION], "Bearer synthetic");
+        assert_eq!(headers[ACCEPT], "text/event-stream");
+        assert_eq!(headers[CONTENT_TYPE], "application/json");
+        let mut request = vec![0; headers[CONTENT_LENGTH].to_str().unwrap().parse().unwrap()];
+        reader.read_exact(&mut request).unwrap();
+        inspect(serde_json::from_slice(&request).unwrap());
+
+        let mut socket = reader.into_inner();
+        let content_type = if status == 200 {
+            "text/event-stream"
+        } else {
+            "application/json"
+        };
+        write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+        for data in body.as_bytes().chunks(17) {
+            // The client is allowed to drop the connection on the first error.
+            if write!(socket, "{:x}\r\n", data.len()).is_err()
+                || socket.write_all(data).is_err()
+                || socket.write_all(b"\r\n").is_err()
+            {
+                return;
+            }
+        }
+        let _ = socket.write_all(b"0\r\n\r\n");
+    })
+}
+
+const STREAM: &str = include_str!("../../../../tests/fixtures/providers/openrouter/v1/stream.sse");
+
+async fn begin_chat(client: &OpenRouterClient) -> Result<ChatStream, ChatError> {
+    let route = ModelRoute {
+        account_id: client.account.id,
+        provider_id: client.account.provider_id.clone(),
+        model_id: ModelId("google/gemma-4-26b-a4b-it:free".into()),
+    };
+    client
+        .stream_chat(ChatRequest {
+            route: &route,
+            endpoint: "google-ai-studio",
+            max_output_tokens: NonZeroU64::new(64).unwrap(),
+            messages: &[ChatMessage::User("Check the fixture".into())],
+            tools: &[
+                ChatTool {
+                    name: "search".into(),
+                    description: None,
+                    parameters: Default::default(),
+                },
+                ChatTool {
+                    name: "read".into(),
+                    description: None,
+                    parameters: Default::default(),
+                },
+            ],
+            deadline: Duration::from_secs(5),
+        })
+        .await
+}
+
+#[tokio::test]
+async fn chat_stream_buffers_tool_arguments_and_final_usage() {
+    let mut client = client(Some("synthetic"));
+    let server = mock_chat(&mut client, 200, STREAM, |request| {
+        assert_eq!(request["model"], "google/gemma-4-26b-a4b-it:free");
+        assert_eq!(request["max_completion_tokens"], 64);
+        assert_eq!(request["messages"][0]["role"], "user");
+        assert_eq!(request["tools"][1]["function"]["name"], "read");
+        assert_eq!(request["stream"], true);
+        assert_eq!(request["stream_options"]["include_usage"], true);
+        assert_eq!(
+            request["provider"]["only"],
+            serde_json::json!(["google-ai-studio"])
+        );
+        assert_eq!(request["provider"]["allow_fallbacks"], false);
+        assert_eq!(request["provider"]["require_parameters"], true);
+        assert_eq!(
+            request["provider"]["max_price"],
+            serde_json::json!({
+                "prompt":"0", "completion":"0", "request":"0", "image":"0"
+            })
+        );
+    });
+    let mut stream = begin_chat(&client).await.unwrap();
+    assert!(
+        matches!(stream.receive().await.unwrap(), Some(ChatEvent::TextDelta(text)) if text == "Checking ")
+    );
+    let Some(ChatEvent::Finished(completion)) = stream.receive().await.unwrap() else {
+        panic!("expected verified completion");
+    };
+    assert_eq!(completion.finish_reason, FinishReason::ToolCalls);
+    assert_eq!(completion.native_finish_reason.as_deref(), Some("TOOL_USE"));
+    assert_eq!(
+        stream.metadata().provider.as_deref(),
+        Some("Google AI Studio")
+    );
+    assert_eq!(
+        stream.metadata().model.as_deref(),
+        Some("google/gemma-4-26b-a4b-it:free")
+    );
+    assert_eq!(
+        stream.metadata().generation_id.as_deref(),
+        Some("gen-fixture")
+    );
+    let usage = completion.usage.unwrap();
+    assert_eq!(usage.total_tokens, Some(20));
+    assert_eq!(usage.cost.unwrap().as_u64(), Some(0));
+    assert!(usage.prompt_tokens_details.is_none());
+    let calls = completion.tool_calls;
+    assert_eq!(calls[0].id, "call-first");
+    assert_eq!(calls[0].name, "search");
+    assert_eq!(calls[0].arguments["query"], "marker");
+    assert_eq!(calls[1].arguments["path"], "README.md");
+    let tool_messages = [
+        ChatMessage::Assistant {
+            content: Some("Checking ".into()),
+            tool_calls: calls,
+        },
+        ChatMessage::Tool {
+            call_id: "call-first".into(),
+            content: "Found".into(),
+        },
+    ];
+    let mut client = client;
+    let server2 = mock_chat(
+        &mut client,
+        200,
+        concat!(
+            "data: {\"id\":\"gen-next\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+        |request| {
+            let call = &request["messages"][0]["tool_calls"][0];
+            assert_eq!(call["function"]["arguments"], "{\"query\":\"marker\"}");
+            assert_eq!(call["id"], request["messages"][1]["tool_call_id"]);
+        },
+    );
+    assert!(stream.receive().await.unwrap().is_none());
+    server.join().unwrap();
+    let route = ModelRoute {
+        account_id: client.account.id,
+        provider_id: client.account.provider_id.clone(),
+        model_id: ModelId("google/gemma-4-26b-a4b-it:free".into()),
+    };
+    let mut next = client
+        .stream_chat(ChatRequest {
+            route: &route,
+            endpoint: "google-ai-studio",
+            max_output_tokens: NonZeroU64::new(64).unwrap(),
+            messages: &tool_messages,
+            tools: &[],
+            deadline: Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(next.receive().await.unwrap(), Some(ChatEvent::TextDelta(text)) if text == "Done")
+    );
+    assert!(
+        matches!(next.receive().await.unwrap(), Some(ChatEvent::Finished(result))
+        if result.finish_reason == FinishReason::Stop && result.usage.is_none())
+    );
+    server2.join().unwrap();
+}
+
+#[tokio::test]
+async fn chat_stream_rejects_malformed_and_truncated_tool_calls() {
+    for input in [
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":{}}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\"}]}\n\n",
+    ] {
+        let mut client = client(Some("synthetic"));
+        let server = mock_chat(&mut client, 200, input, |_| {});
+        let mut stream = begin_chat(&client).await.unwrap();
+        assert!(matches!(
+            stream.receive().await,
+            Err(ChatError::InvalidStream | ChatError::Incomplete)
+        ));
+        assert!(stream.receive().await.unwrap().is_none());
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn chat_stream_reports_http_and_midstream_errors_without_error_text() {
+    assert!(matches!(
+        begin_chat(&client(None)).await,
+        Err(ChatError::AuthenticationRequired)
+    ));
+    let mut client = client(Some("synthetic"));
+    let server = mock_chat(
+        &mut client,
+        402,
+        r#"{"error":{"message":"synthetic"}}"#,
+        |_| {},
+    );
+    assert!(matches!(
+        begin_chat(&client).await,
+        Err(ChatError::Http(402))
+    ));
+    server.join().unwrap();
+
+    let server = mock_chat(
+        &mut client,
+        200,
+        concat!(
+            "data: {\"id\":\"gen-error\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial\"}}]}\n\n",
+            "data: {\"id\":\"gen-error\",\"error\":{\"code\":429,\"message\":\"synthetic\"},\"choices\":[{\"index\":0,\"finish_reason\":\"error\"}]}\n\n",
+        ),
+        |_| {},
+    );
+    let mut stream = begin_chat(&client).await.unwrap();
+    assert!(
+        matches!(stream.receive().await.unwrap(), Some(ChatEvent::TextDelta(text)) if text == "Partial")
+    );
+    let Err(error) = stream.receive().await else {
+        panic!("expected provider failure")
+    };
+    assert!(matches!(error, ChatError::Provider { code: Some(429) }));
+    assert!(!format!("{error:?} {error}").contains("synthetic"));
+    assert_eq!(
+        stream.metadata().generation_id.as_deref(),
+        Some("gen-error")
+    );
+    assert!(stream.receive().await.unwrap().is_none());
+    server.join().unwrap();
 }

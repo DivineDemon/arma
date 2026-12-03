@@ -1,0 +1,478 @@
+//! One authorized streaming chat request and its correlated SSE response.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+    time::Duration,
+};
+
+use arma_domain::{FinishReason, ModelRoute};
+use reqwest::{
+    Method,
+    header::{ACCEPT, CONTENT_TYPE, HeaderValue},
+};
+use serde::Deserialize;
+use serde_json::{Map, Number, Value, json};
+use thiserror::Error;
+use tokio::time::{Instant, timeout_at};
+
+use super::{OpenRouterClient, valid_model_id};
+use crate::transport::{FrameReader, TransportError, WirePayload};
+
+pub struct ChatRequest<'a> {
+    pub route: &'a ModelRoute,
+    /// OpenRouter endpoint selector independently authorized for this model.
+    pub endpoint: &'a str,
+    pub max_output_tokens: NonZeroU64,
+    pub messages: &'a [ChatMessage],
+    pub tools: &'a [ChatTool],
+    pub deadline: Duration,
+}
+
+pub enum ChatMessage {
+    System(String),
+    User(String),
+    Assistant {
+        content: Option<String>,
+        tool_calls: Vec<ChatToolCall>,
+    },
+    Tool {
+        call_id: String,
+        content: String,
+    },
+}
+
+pub struct ChatTool {
+    pub name: String,
+    pub description: Option<String>,
+    pub parameters: Map<String, Value>,
+}
+
+pub struct ChatToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Map<String, Value>,
+    arguments_json: String,
+}
+
+impl ChatMessage {
+    fn to_wire(&self) -> Value {
+        match self {
+            Self::System(content) => json!({"role":"system", "content":content}),
+            Self::User(content) => json!({"role":"user", "content":content}),
+            Self::Assistant {
+                content,
+                tool_calls,
+            } => {
+                let mut message = json!({"role":"assistant", "content":content});
+                if !tool_calls.is_empty() {
+                    message["tool_calls"] = json!(
+                        tool_calls
+                            .iter()
+                            .map(|call| json!({
+                                "id":call.id, "type":"function",
+                                "function":{"name":call.name, "arguments":call.arguments_json},
+                            }))
+                            .collect::<Vec<_>>()
+                    );
+                }
+                message
+            }
+            Self::Tool { call_id, content } => {
+                json!({"role":"tool", "tool_call_id":call_id, "content":content})
+            }
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ChatError {
+    #[error("OpenRouter chat requires an authorized API key")]
+    AuthenticationRequired,
+    #[error("invalid OpenRouter chat route, prompt, or deadline")]
+    InvalidRequest,
+    #[error("OpenRouter chat request exceeds the configured byte limit")]
+    RequestLimit,
+    #[error("OpenRouter chat returned HTTP {0}")]
+    Http(u16),
+    #[error("OpenRouter reported a streaming provider error (code {code:?})")]
+    Provider { code: Option<u16> },
+    #[error("OpenRouter chat stream contained invalid or inconsistent data")]
+    InvalidStream,
+    #[error("OpenRouter chat stream ended before a verified finish marker")]
+    Incomplete,
+    #[error("OpenRouter chat exceeded the configured tool-call buffer")]
+    ToolLimit,
+    #[error("OpenRouter chat deadline expired")]
+    Deadline,
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+}
+
+#[derive(Default)]
+pub struct ChatMetadata {
+    pub generation_id: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ChatUsage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cost: Option<Number>,
+    pub prompt_tokens_details: Option<PromptTokenDetails>,
+    pub completion_tokens_details: Option<CompletionTokenDetails>,
+    pub cost_details: Option<Value>,
+    pub is_byok: Option<bool>,
+}
+
+#[derive(Deserialize)]
+pub struct PromptTokenDetails {
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct CompletionTokenDetails {
+    pub reasoning_tokens: Option<u64>,
+}
+
+pub enum ChatEvent {
+    TextDelta(String),
+    Finished(Box<ChatCompletion>),
+}
+
+pub struct ChatCompletion {
+    pub finish_reason: FinishReason,
+    pub native_finish_reason: Option<String>,
+    pub tool_calls: Vec<ChatToolCall>,
+    pub usage: Option<ChatUsage>,
+}
+
+pub struct ChatStream {
+    reader: Option<FrameReader>,
+    done: bool,
+    deadline: Instant,
+    tool_bytes_left: usize,
+    metadata: ChatMetadata,
+    finish: Option<(FinishReason, Option<String>)>,
+    usage: Option<ChatUsage>,
+    tools: BTreeMap<usize, PartialCall>,
+}
+
+impl OpenRouterClient {
+    /// Submit an independently authorized text-chat request with no provider
+    /// fallback. The coordinator owns pricing eligibility and reservations.
+    pub async fn stream_chat(&self, chat: ChatRequest<'_>) -> Result<ChatStream, ChatError> {
+        if self.authorization.is_none() {
+            return Err(ChatError::AuthenticationRequired);
+        }
+        if chat.route.provider_id != self.account.provider_id
+            || chat.route.account_id != self.account.id
+            || !valid_model_id(&chat.route.model_id.0)
+            || chat.endpoint.trim().is_empty()
+            || chat.messages.is_empty()
+            || chat.deadline.is_zero()
+        {
+            return Err(ChatError::InvalidRequest);
+        }
+        let deadline = Instant::now()
+            .checked_add(chat.deadline)
+            .ok_or(ChatError::InvalidRequest)?;
+        let messages = chat
+            .messages
+            .iter()
+            .map(ChatMessage::to_wire)
+            .collect::<Vec<_>>();
+        let mut body = json!({
+            "model":chat.route.model_id.0, "messages":messages,
+            "max_completion_tokens":chat.max_output_tokens,
+            "stream":true, "stream_options":{"include_usage":true},
+            "provider":{
+                "only":[chat.endpoint], "allow_fallbacks":false, "require_parameters":true,
+                "max_price":{"prompt":"0","completion":"0","request":"0","image":"0"}
+            },
+        });
+        if !chat.tools.is_empty() {
+            body["tools"] = json!(
+                chat.tools
+                    .iter()
+                    .map(|tool| {
+                        let mut function = json!({"name":tool.name, "parameters":tool.parameters});
+                        if let Some(description) = &tool.description {
+                            function["description"] = json!(description);
+                        }
+                        json!({"type":"function", "function":function})
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+        let body = serde_json::to_vec(&body).map_err(|_| ChatError::InvalidRequest)?;
+        if body.len() > self.limits.frame_bytes.get() {
+            return Err(ChatError::RequestLimit);
+        }
+        let mut request = self
+            .request(Method::POST, "chat/completions")
+            .map_err(|_| ChatError::InvalidRequest)?;
+        request
+            .headers_mut()
+            .insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        request
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        *request.body_mut() = Some(body.into());
+
+        if Instant::now() >= deadline {
+            return Err(ChatError::Deadline);
+        }
+        let response = timeout_at(deadline, self.transport.open(request, self.limits))
+            .await
+            .map_err(|_| ChatError::Deadline)??;
+        match response.status().as_u16() {
+            200 => {}
+            401 => return Err(ChatError::AuthenticationRequired),
+            status => return Err(ChatError::Http(status)),
+        }
+        Ok(ChatStream {
+            reader: Some(response.events()?),
+            done: false,
+            deadline,
+            tool_bytes_left: self.limits.frame_bytes.get(),
+            metadata: ChatMetadata::default(),
+            finish: None,
+            usage: None,
+            tools: BTreeMap::new(),
+        })
+    }
+}
+
+impl ChatStream {
+    /// Observed routing and generation identity remain available after a stream error.
+    pub fn metadata(&self) -> &ChatMetadata {
+        &self.metadata
+    }
+
+    /// Tool calls surface only after a correlated tool-call finish and [DONE].
+    /// A dropped or failed stream leaves provider settlement to reconciliation.
+    pub async fn receive(&mut self) -> Result<Option<ChatEvent>, ChatError> {
+        if self.done {
+            return Ok(None);
+        }
+        // Drop the reader on error or if the caller abandons this receive.
+        // An abandoned receive cannot be mistaken for a verified finish.
+        let mut reader = self.reader.take().ok_or(ChatError::Incomplete)?;
+        let event = self.next_event(&mut reader).await;
+        if matches!(event, Ok(ChatEvent::TextDelta(_))) {
+            self.reader = Some(reader);
+        } else {
+            self.done = true;
+        }
+        event.map(Some)
+    }
+
+    async fn next_event(&mut self, reader: &mut FrameReader) -> Result<ChatEvent, ChatError> {
+        loop {
+            if Instant::now() >= self.deadline {
+                return Err(ChatError::Deadline);
+            }
+            let frame = timeout_at(self.deadline, reader.receive())
+                .await
+                .map_err(|_| ChatError::Deadline)??
+                .ok_or(ChatError::Incomplete)?;
+            let WirePayload::Sse(frame) = frame.payload else {
+                return Err(ChatError::InvalidStream);
+            };
+            if frame.data.trim() == "[DONE]" {
+                return self.complete();
+            }
+            let chunk: Chunk =
+                serde_json::from_str(&frame.data).map_err(|_| ChatError::InvalidStream)?;
+            if let Some(text) = self.observe(chunk, frame.data.len())? {
+                return Ok(ChatEvent::TextDelta(text));
+            }
+        }
+    }
+
+    fn observe(&mut self, chunk: Chunk, bytes: usize) -> Result<Option<String>, ChatError> {
+        set_once(&mut self.metadata.generation_id, chunk.id)?;
+        set_once(&mut self.metadata.model, chunk.model)?;
+        set_once(&mut self.metadata.provider, chunk.provider)?;
+        if let Some(error) = chunk.error {
+            return Err(error.into());
+        }
+        if let Some(usage) = chunk.usage {
+            self.usage = Some(usage);
+        }
+        let mut choices = chunk.choices.into_iter();
+        let Some(choice) = choices.next() else {
+            return Ok(None);
+        };
+        if choices.next().is_some() || choice.index != 0 || self.finish.is_some() {
+            return Err(ChatError::InvalidStream);
+        }
+        if choice.finish_reason.as_deref() == Some("error") {
+            return Err(ChatError::Provider { code: None });
+        }
+        let delta = choice.delta.unwrap_or_default();
+        if let Some(calls) = delta.tool_calls.filter(|calls| !calls.is_empty()) {
+            self.tool_bytes_left = self
+                .tool_bytes_left
+                .checked_sub(bytes)
+                .ok_or(ChatError::ToolLimit)?;
+            let mut indices = HashSet::new();
+            for delta in calls {
+                if !indices.insert(delta.index) {
+                    return Err(ChatError::InvalidStream);
+                }
+                self.tools.entry(delta.index).or_default().append(delta)?;
+            }
+        }
+        if let Some(reason) = choice.finish_reason {
+            let finish = match reason.as_str() {
+                "stop" => FinishReason::Stop,
+                "length" => FinishReason::OutputLimit,
+                "tool_calls" => FinishReason::ToolCalls,
+                "content_filter" => FinishReason::ContentFiltered,
+                "cancelled" | "canceled" => FinishReason::Cancelled,
+                _ => FinishReason::Unknown {
+                    native_reason: Some(reason),
+                },
+            };
+            self.finish = Some((finish, choice.native_finish_reason));
+        }
+        Ok(delta.content.filter(|text| !text.is_empty()))
+    }
+
+    fn complete(&mut self) -> Result<ChatEvent, ChatError> {
+        let (finish_reason, native_finish_reason) =
+            self.finish.take().ok_or(ChatError::Incomplete)?;
+        let mut tool_calls = Vec::new();
+        if finish_reason == FinishReason::ToolCalls {
+            if self.tools.is_empty() {
+                return Err(ChatError::InvalidStream);
+            }
+            let mut ids = HashSet::new();
+            for (expected, (index, call)) in std::mem::take(&mut self.tools).into_iter().enumerate()
+            {
+                let call = call.finish()?;
+                if index != expected || !ids.insert(call.id.clone()) {
+                    return Err(ChatError::InvalidStream);
+                }
+                tool_calls.push(call);
+            }
+        } else if finish_reason == FinishReason::Stop && !self.tools.is_empty() {
+            return Err(ChatError::InvalidStream);
+        }
+        self.tools.clear();
+        Ok(ChatEvent::Finished(Box::new(ChatCompletion {
+            finish_reason,
+            native_finish_reason,
+            tool_calls,
+            usage: self.usage.take(),
+        })))
+    }
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    id: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    error: Option<ProviderError>,
+    usage: Option<ChatUsage>,
+    #[serde(default)]
+    choices: Vec<Choice>,
+}
+
+#[derive(Deserialize)]
+struct ProviderError {
+    code: Option<Value>,
+}
+
+impl From<ProviderError> for ChatError {
+    fn from(error: ProviderError) -> Self {
+        let code = error.code.and_then(|code| {
+            code.as_u64()
+                .and_then(|number| u16::try_from(number).ok())
+                .or_else(|| code.as_str()?.parse().ok())
+                .filter(|number| (100..=599).contains(number))
+        });
+        Self::Provider { code }
+    }
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    index: usize,
+    delta: Option<Delta>,
+    finish_reason: Option<String>,
+    native_finish_reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Delta {
+    content: Option<String>,
+    tool_calls: Option<Vec<CallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct CallDelta {
+    index: usize,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct PartialCall {
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+}
+
+impl PartialCall {
+    fn append(&mut self, delta: CallDelta) -> Result<(), ChatError> {
+        if delta.kind.as_deref().is_some_and(|kind| kind != "function") {
+            return Err(ChatError::InvalidStream);
+        }
+        set_once(&mut self.id, delta.id)?;
+        if let Some(function) = delta.function {
+            set_once(&mut self.name, function.name)?;
+            if let Some(arguments) = function.arguments {
+                self.arguments.push_str(&arguments);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<ChatToolCall, ChatError> {
+        Ok(ChatToolCall {
+            id: self.id.ok_or(ChatError::InvalidStream)?,
+            name: self.name.ok_or(ChatError::InvalidStream)?,
+            arguments: serde_json::from_str(&self.arguments)
+                .map_err(|_| ChatError::InvalidStream)?,
+            arguments_json: self.arguments,
+        })
+    }
+}
+
+fn set_once(slot: &mut Option<String>, value: Option<String>) -> Result<(), ChatError> {
+    if let Some(value) = value {
+        if value.trim().is_empty() || slot.as_ref().is_some_and(|current| *current != value) {
+            return Err(ChatError::InvalidStream);
+        }
+        if slot.is_none() {
+            *slot = Some(value);
+        }
+    }
+    Ok(())
+}

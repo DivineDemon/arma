@@ -19,6 +19,12 @@ use thiserror::Error;
 
 use crate::transport::{HttpTransport, TransportError, TransportLimits, WirePayload};
 
+mod chat;
+pub use chat::{
+    ChatCompletion, ChatError, ChatEvent, ChatMessage, ChatMetadata, ChatRequest, ChatStream,
+    ChatTool, ChatToolCall, ChatUsage, CompletionTokenDetails, PromptTokenDetails,
+};
+
 const BASE: &str = "https://openrouter.ai/api/v1/";
 
 #[derive(Debug, Error)]
@@ -206,16 +212,12 @@ impl OpenRouterClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, OpenRouterError> {
-        let mut url = self
-            .base
-            .join(path)
-            .map_err(|_| OpenRouterError::InvalidResponse)?;
+        let mut request = self.request(Method::GET, path)?;
         if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query.iter().copied());
-        }
-        let mut request = Request::new(Method::GET, url);
-        if let Some(header) = &self.authorization {
-            request.headers_mut().insert(AUTHORIZATION, header.clone());
+            request
+                .url_mut()
+                .query_pairs_mut()
+                .extend_pairs(query.iter().copied());
         }
         let response = self.transport.open(request, self.limits).await?;
         match response.status().as_u16() {
@@ -227,6 +229,17 @@ impl OpenRouterClient {
             return Err(OpenRouterError::InvalidResponse);
         };
         serde_json::from_value(body).map_err(|_| OpenRouterError::InvalidResponse)
+    }
+    fn request(&self, method: Method, path: &str) -> Result<Request, OpenRouterError> {
+        let url = self
+            .base
+            .join(path)
+            .map_err(|_| OpenRouterError::InvalidResponse)?;
+        let mut request = Request::new(method, url);
+        if let Some(header) = &self.authorization {
+            request.headers_mut().insert(AUTHORIZATION, header.clone());
+        }
+        Ok(request)
     }
 }
 
@@ -280,12 +293,7 @@ impl NativeModel {
         self,
         account: &ProviderAccount,
     ) -> Result<(ModelDescriptor, ModelMetadata), OpenRouterError> {
-        if !self
-            .id
-            .split_once('/')
-            .is_some_and(|(author, slug)| !author.is_empty() && !slug.is_empty())
-            || self.id.chars().any(char::is_whitespace)
-        {
+        if !valid_model_id(&self.id) {
             return Err(OpenRouterError::InvalidResponse);
         }
         let capabilities = self.supported_parameters.as_ref().map(|parameters| {
@@ -340,6 +348,12 @@ impl NativeModel {
             },
         ))
     }
+}
+
+fn valid_model_id(id: &str) -> bool {
+    id.split_once('/')
+        .is_some_and(|(author, model)| !author.is_empty() && !model.is_empty())
+        && !id.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
 fn decimal_pico(value: &str) -> Option<u64> {

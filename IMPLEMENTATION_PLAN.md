@@ -431,8 +431,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.06 — Implement OpenRouter REST authentication, account identity, catalog and key/credits observation endpoints as authorized.** `SM`\
   **Acceptance/proof:** Mock endpoints and bounded live GET prove model metadata, key scope and redaction.
   The [OpenRouter client](crates/providers/src/openrouter.rs) reads account-aware model metadata, key scope and management-only credits. Mocks verified key authorization, redaction, pagination and exact paid/free variant prices. Live public catalog and unauthorized key GETs passed. An independently authorized credential was unavailable for the opt-in authenticated GET probe. Offline checks passed all 165 Rust and seven Python tests.
-- [ ] **P06.07 — Implement OpenRouter streaming chat/inference transport with finish reasons, usage, tool calls and provider metadata.** `SH`  
+- [x] **P06.07 — Implement OpenRouter streaming chat/inference transport with finish reasons, usage, tool calls and provider metadata.** `SH`\
   **Acceptance/proof:** SSE fixture covers chunked arguments, malformed deltas, provider errors and missing usage.
+  The [OpenRouter chat transport](crates/providers/src/openrouter/chat.rs) streams text, retains provider and generation metadata, and validates tool arguments before returning them at completion. Loopback SSE fixtures cover interleaved calls, late and absent usage, malformed and truncated frames, and redacted HTTP and mid-stream failures. Offline checks passed all 168 Rust and seven Python tests. The live spend-safety proof remains part of the later gate.
 - [ ] **P06.08 — Implement direct model tool-call loop against typed tool runtime including multi-tool dispatch, result encoding and iterative continuation.** `SH`  
   **Acceptance/proof:** Fake test executes search/edit/verify with call correlation and bounded loop; duplicate tool call never reruns effect.
 - [ ] **P06.09 — Implement OpenRouter generation usage reconciliation and documented rate-limit/Retry-After signal parsing.** `SM`  

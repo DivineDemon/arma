@@ -21,3 +21,7 @@ For a later live probe, require fresh zero prices for every billable dimension r
 1. Fetch the three `observed` request paths under `https://openrouter.ai/api/v1` without credentials. Expect catalog and endpoint success and a 401 on the key request. Record any catalog rotation.
 2. Parse the OpenAPI 3.1 YAML in each linked API reference's Markdown version. With a validator that resolves local component references, check the observed and synthetic response bodies against their status schemas and check `unsentChatRequest` against the chat request body schema. Keep the request offline.
 3. Compare prices as decimals. Check the positive case against the selected model and endpoint snapshot, then substitute the paid model, omit a token price, set a nonzero price, and substitute an endpoint outside the allowlist. Each substitution should fail eligibility.
+
+## Streaming replay
+
+[stream.sse](stream.sse) is a synthetic Chat Completions stream with a keepalive, partial text, interleaved fragments for two function calls, a tool finish, and a trailing usage frame. The loopback test splits it across HTTP transfer chunks and checks that the tool calls are released in index order after the end marker.
