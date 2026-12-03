@@ -310,6 +310,7 @@ impl RoundModel for OpenRouterModel<'_> {
                 max_output_tokens: self.route.max_output_tokens,
                 messages,
                 tools: self.tools,
+                reasoning_effort: None,
                 deadline,
             })
             .await?;

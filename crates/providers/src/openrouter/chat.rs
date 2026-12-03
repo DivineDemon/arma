@@ -30,6 +30,9 @@ pub struct ChatRequest<'a> {
     pub max_output_tokens: NonZeroU64,
     pub messages: &'a [ChatMessage],
     pub tools: &'a [ChatTool],
+    /// Optional native reasoning effort (`none`, `low`, …) when the endpoint
+    /// advertises reasoning controls. Omitted from the wire body when unset.
+    pub reasoning_effort: Option<&'a str>,
     pub deadline: Duration,
 }
 
@@ -244,6 +247,12 @@ impl OpenRouterClient {
                 "max_price":{"prompt":"0","completion":"0","request":"0","image":"0"}
             },
         });
+        if let Some(effort) = chat
+            .reasoning_effort
+            .filter(|effort| !effort.trim().is_empty())
+        {
+            body["reasoning"] = json!({"effort": effort});
+        }
         if !chat.tools.is_empty() {
             body["tools"] = json!(
                 chat.tools
@@ -402,7 +411,7 @@ impl ChatStream {
         let Some(choice) = choices.next() else {
             return Ok(None);
         };
-        if choices.next().is_some() || choice.index != 0 || self.finish.is_some() {
+        if choices.next().is_some() || choice.index != 0 {
             return Err(ChatError::InvalidStream);
         }
         if choice.finish_reason.as_deref() == Some("error") {
@@ -412,7 +421,17 @@ impl ChatStream {
             });
         }
         let delta = choice.delta.unwrap_or_default();
-        if let Some(calls) = delta.tool_calls.filter(|calls| !calls.is_empty()) {
+        let text = delta.content.filter(|text| !text.is_empty());
+        let calls = delta.tool_calls.filter(|calls| !calls.is_empty());
+        // OpenRouter may repeat finish_reason on a trailing usage chunk. Accept
+        // that trailer only when it carries no new text or tool-call deltas.
+        if self.finish.is_some() {
+            if text.is_some() || calls.is_some() {
+                return Err(ChatError::InvalidStream);
+            }
+            return Ok(None);
+        }
+        if let Some(calls) = calls {
             self.tool_bytes_left = self
                 .tool_bytes_left
                 .checked_sub(bytes)
@@ -438,7 +457,6 @@ impl ChatStream {
             };
             self.finish = Some((finish, choice.native_finish_reason));
         }
-        let text = delta.content.filter(|text| !text.is_empty());
         if text.is_some() {
             self.verify_observed_route()?;
         }

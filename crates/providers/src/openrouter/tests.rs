@@ -354,6 +354,7 @@ async fn begin_chat_with_workspace(
                     parameters: Default::default(),
                 },
             ],
+            reasoning_effort: None,
             deadline: Duration::from_secs(5),
         })
         .await
@@ -451,6 +452,7 @@ async fn chat_stream_buffers_tool_arguments_and_final_usage() {
             max_output_tokens: NonZeroU64::new(64).unwrap(),
             messages: &tool_messages,
             tools: &[],
+            reasoning_effort: None,
             deadline: Duration::from_secs(5),
         })
         .await
@@ -892,6 +894,7 @@ async fn bounded_zero_cost_chat_follows_s06_envelope() {
             max_output_tokens: NonZeroU64::new(8).unwrap(),
             messages: &[ChatMessage::User("Reply with OK.".into())],
             tools: &[],
+            reasoning_effort: None,
             deadline: Duration::from_secs(5),
         })
         .await
@@ -917,6 +920,53 @@ async fn bounded_zero_cost_chat_follows_s06_envelope() {
 }
 
 #[tokio::test]
+async fn chat_stream_accepts_usage_trailer_with_repeated_finish() {
+    let mut client = client(Some("synthetic"));
+    let body = concat!(
+        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\n",
+        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5,\"cost\":0,\"is_byok\":false}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = mock_chat(&mut client, 200, body, |_| {});
+    let route = ModelRoute {
+        account_id: client.account.id,
+        provider_id: client.account.provider_id.clone(),
+        model_id: ModelId("google/gemma-4-26b-a4b-it:free".into()),
+    };
+    let workspace = public_workspace(&client);
+    let mut stream = client
+        .stream_chat(ChatRequest {
+            route: &route,
+            endpoint: "google-ai-studio",
+            workspace: Some(&workspace),
+            max_output_tokens: NonZeroU64::new(8).unwrap(),
+            messages: &[ChatMessage::User("Reply with OK.".into())],
+            tools: &[],
+            reasoning_effort: None,
+            deadline: Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+    let mut text = String::new();
+    let mut finished = None;
+    while let Some(event) = stream.receive().await.unwrap() {
+        match event {
+            ChatEvent::TextDelta(delta) => text.push_str(&delta),
+            ChatEvent::Finished(done) => finished = Some(done),
+        }
+    }
+    assert_eq!(text, "OK");
+    let done = finished.expect("finished");
+    assert_eq!(done.finish_reason, FinishReason::Stop);
+    assert_eq!(
+        done.usage.as_ref().unwrap().cost.as_ref().unwrap().as_str(),
+        "0"
+    );
+    server.join().unwrap();
+}
+
+#[tokio::test]
 #[ignore = "opt-in zero-cost OpenRouter chat; set ARMA_OPENROUTER_SMOKE=1 and OPENROUTER_API_KEY"]
 async fn live_zero_cost_chat_smoke() {
     assert_eq!(
@@ -936,6 +986,9 @@ async fn live_zero_cost_chat_smoke() {
         .unwrap_or_else(|_| "google/gemma-4-26b-a4b-it:free".into());
     let endpoint =
         std::env::var("ARMA_OPENROUTER_ENDPOINT").unwrap_or_else(|_| "google-ai-studio".into());
+    // Free reasoning models often burn the 8-token S06 cap on hidden
+    // reasoning; opt into a native "none" effort when the endpoint allows it.
+    let reasoning_effort = std::env::var("ARMA_OPENROUTER_REASONING_EFFORT").ok();
     let workspace = PublicRoutingEvidence {
         account_id: client.account.id,
         workspace_id,
@@ -954,6 +1007,7 @@ async fn live_zero_cost_chat_smoke() {
             max_output_tokens: NonZeroU64::new(8).unwrap(),
             messages: &[ChatMessage::User("Reply with OK.".into())],
             tools: &[],
+            reasoning_effort: reasoning_effort.as_deref(),
             deadline: Duration::from_secs(90),
         })
         .await

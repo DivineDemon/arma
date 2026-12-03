@@ -202,7 +202,7 @@ Run the bounded public GET probe with `cargo test --locked -p arma-providers --f
 
 The driver yields text deltas as they arrive and retains the observed generation ID, model, and serving provider. It releases complete tool calls only after a compatible finish and `[DONE]`. It accepts trailing usage before that marker and preserves missing counters as unknown. HTTP rejections and SSE provider failures expose status codes without provider error prose. An interrupted or incomplete stream requires reconciliation. [Streaming protocol](https://openrouter.ai/docs/api_reference/streaming)
 
-Offline S06-shaped chat coverage uses the pinned free request with an eight-token cap and no tools. For the opt-in live zero-cost smoke, set `ARMA_OPENROUTER_SMOKE=1` and `OPENROUTER_API_KEY`, optionally pin `ARMA_OPENROUTER_MODEL` and `ARMA_OPENROUTER_ENDPOINT`, then run `cargo test --locked -p arma-providers --features openrouter --lib live_zero_cost_chat_smoke -- --ignored`.
+Offline S06-shaped chat coverage uses the pinned free request with an eight-token cap and no tools. For the opt-in live zero-cost smoke, set `ARMA_OPENROUTER_SMOKE=1` and `OPENROUTER_API_KEY`, optionally pin `ARMA_OPENROUTER_MODEL`, `ARMA_OPENROUTER_ENDPOINT`, and `ARMA_OPENROUTER_REASONING_EFFORT` (for example `none` when a free reasoning endpoint would otherwise burn the eight-token cap), then run `cargo test --locked -p arma-providers --features openrouter --lib live_zero_cost_chat_smoke -- --ignored`. The stream parser accepts a trailing usage chunk that repeats `finish_reason`.
 
 ### Provider conformance diagnostics
 
