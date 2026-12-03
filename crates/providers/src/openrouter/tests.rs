@@ -1,12 +1,12 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    num::NonZeroUsize,
+    num::{NonZeroU64, NonZeroUsize},
     thread,
     time::Duration,
 };
 
-use arma_domain::{FinishReason, ProviderAccountId, ProviderId};
+use arma_domain::{FinishReason, ModelId, ProviderAccountId, ProviderId};
 use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName};
 
 use super::*;
@@ -855,4 +855,138 @@ async fn rejects_unexpected_or_unverified_route_and_nonzero_cost() {
         assert!(stream.receive().await.unwrap().is_none());
         server.join().unwrap();
     }
+}
+
+#[tokio::test]
+async fn bounded_zero_cost_chat_follows_s06_envelope() {
+    let fixture = fixture();
+    let expected = &fixture["unsentChatRequest"];
+    let mut client = client(Some("synthetic"));
+    let body = concat!(
+        "data: {\"id\":\"gen-s06\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\n",
+        "data: {\"id\":\"gen-s06\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5,\"cost\":0}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let model = expected["model"].clone();
+    let messages = expected["messages"].clone();
+    let provider = expected["provider"].clone();
+    let server = mock_chat(&mut client, 200, body, move |request| {
+        assert_eq!(request["model"], model);
+        assert_eq!(request["messages"], messages);
+        assert_eq!(request["max_completion_tokens"], 8);
+        assert_eq!(request["stream"], true);
+        assert_eq!(request["provider"], provider);
+        assert!(request.get("tools").is_none());
+    });
+    let route = ModelRoute {
+        account_id: client.account.id,
+        provider_id: client.account.provider_id.clone(),
+        model_id: ModelId(expected["model"].as_str().unwrap().into()),
+    };
+    let workspace = public_workspace(&client);
+    let mut stream = client
+        .stream_chat(ChatRequest {
+            route: &route,
+            endpoint: "google-ai-studio",
+            workspace: Some(&workspace),
+            max_output_tokens: NonZeroU64::new(8).unwrap(),
+            messages: &[ChatMessage::User("Reply with OK.".into())],
+            tools: &[],
+            deadline: Duration::from_secs(5),
+        })
+        .await
+        .unwrap();
+    let mut text = String::new();
+    let mut finished = None;
+    while let Some(event) = stream.receive().await.unwrap() {
+        match event {
+            ChatEvent::TextDelta(delta) => text.push_str(&delta),
+            ChatEvent::Finished(done) => finished = Some(done),
+        }
+    }
+    assert_eq!(text, "OK");
+    let done = finished.expect("finished");
+    assert_eq!(done.finish_reason, FinishReason::Stop);
+    assert!(done.tool_calls.is_empty());
+    assert_eq!(
+        done.usage.as_ref().unwrap().cost.as_ref().unwrap().as_str(),
+        "0"
+    );
+    assert_eq!(stream.metadata().generation_id.as_deref(), Some("gen-s06"));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "opt-in zero-cost OpenRouter chat; set ARMA_OPENROUTER_SMOKE=1 and OPENROUTER_API_KEY"]
+async fn live_zero_cost_chat_smoke() {
+    assert_eq!(
+        std::env::var("ARMA_OPENROUTER_SMOKE").ok().as_deref(),
+        Some("1"),
+        "explicit ARMA_OPENROUTER_SMOKE=1 required"
+    );
+    let key = std::env::var("OPENROUTER_API_KEY").expect("OPENROUTER_API_KEY");
+    let client = client(Some(&key));
+    let key = client.current_key().await.unwrap();
+    let workspace_id = key
+        .workspace_id
+        .filter(|id| !id.trim().is_empty())
+        .expect("authorized key must report a workspace");
+    assert_eq!(key.is_management_key, Some(false));
+    let model = std::env::var("ARMA_OPENROUTER_MODEL")
+        .unwrap_or_else(|_| "google/gemma-4-26b-a4b-it:free".into());
+    let endpoint =
+        std::env::var("ARMA_OPENROUTER_ENDPOINT").unwrap_or_else(|_| "google-ai-studio".into());
+    let workspace = PublicRoutingEvidence {
+        account_id: client.account.id,
+        workspace_id,
+        valid_until: tokio::time::Instant::now() + Duration::from_secs(90),
+    };
+    let route = ModelRoute {
+        account_id: client.account.id,
+        provider_id: client.account.provider_id.clone(),
+        model_id: ModelId(model),
+    };
+    let mut stream = client
+        .stream_chat(ChatRequest {
+            route: &route,
+            endpoint: &endpoint,
+            workspace: Some(&workspace),
+            max_output_tokens: NonZeroU64::new(8).unwrap(),
+            messages: &[ChatMessage::User("Reply with OK.".into())],
+            tools: &[],
+            deadline: Duration::from_secs(90),
+        })
+        .await
+        .unwrap();
+    let mut text = String::new();
+    let mut finished = None;
+    while let Some(event) = stream.receive().await.unwrap() {
+        match event {
+            ChatEvent::TextDelta(delta) => text.push_str(&delta),
+            ChatEvent::Finished(done) => finished = Some(done),
+        }
+    }
+    assert!(!text.trim().is_empty());
+    let done = finished.expect("finished");
+    assert_eq!(done.finish_reason, FinishReason::Stop);
+    assert!(done.tool_calls.is_empty());
+    if let Some(usage) = &done.usage {
+        assert_ne!(usage.is_byok, Some(true));
+        if let Some(cost) = &usage.cost {
+            assert!(
+                cost.as_str()
+                    .split(['e', 'E'])
+                    .next()
+                    .is_some_and(|mantissa| {
+                        mantissa
+                            .bytes()
+                            .all(|byte| matches!(byte, b'-' | b'.' | b'0'))
+                    })
+            );
+        }
+    }
+    assert_eq!(
+        stream.metadata().model.as_deref(),
+        Some(route.model_id.0.as_str())
+    );
 }

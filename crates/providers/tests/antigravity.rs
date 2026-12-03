@@ -185,6 +185,64 @@ async fn installed_antigravity_requires_handoff_for_missing_conversation() {
 }
 
 #[tokio::test]
+#[ignore = "opt-in Antigravity disposable turn; set ARMA_AGY_SMOKE=1 plus authorized CLI home"]
+async fn installed_antigravity_disposable_project_smoke() {
+    use arma_providers::antigravity::{NativeExecutionEvidence, TurnStatus};
+    use tokio::time::Instant;
+    use tokio_util::sync::CancellationToken;
+
+    assert_eq!(
+        std::env::var("ARMA_AGY_SMOKE").ok().as_deref(),
+        Some("1"),
+        "explicit ARMA_AGY_SMOKE=1 required"
+    );
+    let executable = std::env::var_os("ARMA_AGY_BIN").expect("absolute agy executable");
+    let home = std::env::var_os("ARMA_AGY_ACCOUNT_HOME").expect("Antigravity account home");
+    let workspace = tempfile::tempdir().unwrap();
+    fs::write(workspace.path().join("verify.txt"), "pending\n").unwrap();
+    let account = ProviderAccountId::generate();
+    let connection = AntigravityConnection::connect(
+        account,
+        Path::new(&executable),
+        Path::new(&home),
+        workspace.path(),
+        TransportLimits {
+            timeout: Duration::from_secs(90),
+            ..limits()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(connection.initialization.init.permission_mode, "strict");
+    let conversation = connection.initialization.conversation_id.clone();
+    let mut session = connection.into_turn_session();
+    let evidence = NativeExecutionEvidence {
+        account_id: account,
+        workspace: session.workspace().to_path_buf(),
+        // Live admission still requires independently verified no-overage.
+        // This opt-in smoke is blocked unless the operator has attested that.
+        valid_until: Instant::now() + Duration::from_secs(90),
+    };
+    let result = session
+        .run_turn(
+            "Reply with exactly: arma-antigravity-ok",
+            Duration::from_secs(90),
+            &CancellationToken::new(),
+            &evidence,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.conversation_id, conversation);
+    assert_eq!(result.status, TurnStatus::Success);
+    assert!(result.response.contains("arma-antigravity-ok"));
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("verify.txt")).unwrap(),
+        "pending\n"
+    );
+}
+
+#[tokio::test]
 #[ignore = "requires an authorized Antigravity CLI account, sends no model prompt"]
 async fn installed_antigravity_reads_quota_without_inference() {
     use arma_domain::Measurement;

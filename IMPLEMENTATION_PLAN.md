@@ -443,8 +443,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.10 — Implement OpenRouter strict zero-cost eligible endpoint filtering and disable paid fallback unless explicitly authorized.** `SH`\
   **Acceptance/proof:** Adversarial catalog/response and price-change tests demonstrate no dispatch on unknown/nonzero price policy.
   The [OpenRouter eligibility](crates/providers/src/openrouter/eligibility.rs) gate requires public workspace evidence, refreshes endpoint prices before every chat dispatch, and rejects unknown or nonzero prices, ambiguous endpoint tags, and unpaid-parameter mismatches. Chat streaming disables provider fallbacks, binds one selector, and aborts on route mismatch, BYOK, or nonzero reported cost. Offline checks passed all 178 Rust and seven Python tests.
-- [ ] **P06.11 — Implement generic provider conformance diagnostics and one bounded opt-in smoke per newly added adapter.** `SM`  
+- [x] **P06.11 — Implement generic provider conformance diagnostics and one bounded opt-in smoke per newly added adapter.** `SM`\
   **Acceptance/proof:** Antigravity disposable project and OpenRouter zero-cost request prove expected execution path; caps enforced.
+  [Conformance diagnostics](crates/providers/src/conformance.rs) report expected path and spend caps without inference. Antigravity `NativeExecutionEvidence` gates disposable turns; the offline disposable-project smoke proves capped execution and independent workspace verification. OpenRouter offline S06 chat proves the eight-token zero-cost envelope. Opt-in live smokes remain ignored without `ARMA_AGY_SMOKE` / `ARMA_OPENROUTER_SMOKE` and authorized credentials. Offline checks passed all 181 Rust and seven Python tests.
 - [ ] **P06.12 — GATE P06: integration and spend-safety review.** `AH`  
   **Acceptance/proof:** Both contract suites pass; verified native task and direct free route smoke, or explicit blocker; no unapproved billable request.
 

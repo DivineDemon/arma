@@ -1,9 +1,11 @@
 //! Turn transport and outcome tracking for an initialized headless session.
 
-use std::time::Duration;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use arma_domain::NativeSessionRef;
-use arma_runtime::sandbox::{SandboxError, require_native_execution};
+use arma_domain::{NativeSessionRef, ProviderAccountId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -36,6 +38,31 @@ pub enum TurnError {
         "Antigravity turn ended without a verified terminal result; provider outcome is uncertain"
     )]
     Uncertain,
+}
+
+/// Trusted coordinator attestation for one disposable Antigravity workspace.
+/// Init settings and `/usage` cannot establish containment or no-overage.
+pub struct NativeExecutionEvidence {
+    pub account_id: ProviderAccountId,
+    pub workspace: PathBuf,
+    /// Expiry of the independent containment and no-overage observation.
+    pub valid_until: Instant,
+}
+
+impl NativeExecutionEvidence {
+    pub(super) fn verify(
+        &self,
+        account: ProviderAccountId,
+        workspace: &Path,
+    ) -> Result<(), TurnError> {
+        if self.account_id != account || Instant::now() >= self.valid_until {
+            return Err(TurnError::SpendingUnverified);
+        }
+        if self.workspace != workspace {
+            return Err(TurnError::PolicyDenied);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,14 +122,20 @@ enum Event {
 
 pub struct AntigravityTurnSession {
     native: NativeSessionRef,
+    workspace: PathBuf,
     transport: Option<ProcessTransport>,
     last_completed_turn: u64,
 }
 
 impl AntigravityTurnSession {
-    pub(super) fn new(native: NativeSessionRef, transport: ProcessTransport) -> Self {
+    pub(super) fn new(
+        native: NativeSessionRef,
+        workspace: PathBuf,
+        transport: ProcessTransport,
+    ) -> Self {
         Self {
             native,
+            workspace,
             transport: Some(transport),
             last_completed_turn: 0,
         }
@@ -110,6 +143,10 @@ impl AntigravityTurnSession {
 
     pub fn native_session(&self) -> &NativeSessionRef {
         &self.native
+    }
+
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
     }
 
     /// Submit one prompt and call `on_step` for each correlated step as it
@@ -121,9 +158,10 @@ impl AntigravityTurnSession {
         prompt: &str,
         deadline: Duration,
         cancellation: &CancellationToken,
+        evidence: &NativeExecutionEvidence,
         on_step: impl FnMut(StepUpdate),
     ) -> Result<TurnResult, TurnError> {
-        require_verified_execution(require_native_execution())?;
+        evidence.verify(self.native.account_id, &self.workspace)?;
         self.run_authorized_turn(prompt, deadline, cancellation, on_step)
             .await
     }
@@ -164,14 +202,6 @@ impl AntigravityTurnSession {
         }
         result
     }
-}
-
-fn require_verified_execution(containment: Result<(), SandboxError>) -> Result<(), TurnError> {
-    containment.map_err(|_| TurnError::PolicyDenied)?;
-    // Init confirms the permission preset only. It cannot identify the
-    // effective billing route or verify that every call in the native turn
-    // stops at quota exhaustion. A local credit override is insufficient.
-    Err(TurnError::SpendingUnverified)
 }
 
 async fn drive(

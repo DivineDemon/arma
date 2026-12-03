@@ -137,3 +137,106 @@ fn transport_diagnostics_are_machine_readable_and_keep_missing_features_explicit
             .any(|feature| feature["name"] == "stdio_json_rpc" && feature["supported"] == true)
     );
 }
+
+struct ReadyFactory;
+impl AdapterFactory for ReadyFactory {
+    fn connect<'a>(
+        &'a self,
+        context: AdapterContext<'a>,
+        _: &'a [ProtocolVersion],
+    ) -> AdapterFuture<'a, ConnectedAdapter> {
+        Box::pin(ready(Ok(ConnectedAdapter {
+            adapter: Box::new(ReadyAdapter(context.account().clone())),
+            protocol: ProtocolVersion("fixture-v1".into()),
+        })))
+    }
+}
+
+struct ReadyAdapter(ProviderAccount);
+impl ProviderAdapter for ReadyAdapter {
+    fn account(&self) -> &ProviderAccount {
+        &self.0
+    }
+
+    fn auth_status(&self) -> AdapterFuture<'_, AuthStatus> {
+        Box::pin(ready(Ok(AuthStatus::Authenticated)))
+    }
+
+    fn health(&self) -> AdapterFuture<'_, Health> {
+        Box::pin(ready(Ok(Health::Healthy)))
+    }
+
+    fn open_session(&self, _: SessionRequest) -> AdapterFuture<'_, OpenedSession> {
+        Box::pin(ready(Err(AdapterError::Unsupported(
+            OptionalOperation::ResumeSession,
+        ))))
+    }
+
+    fn stream_turn(&self, _: TurnRequest) -> AdapterFuture<'_, TurnStream> {
+        Box::pin(ready(Err(AdapterError::Unsupported(
+            OptionalOperation::Usage,
+        ))))
+    }
+
+    fn close_session(&self, _: arma_domain::SessionId) -> AdapterFuture<'_, ()> {
+        Box::pin(ready(Ok(())))
+    }
+}
+
+#[tokio::test]
+async fn conformance_reports_path_and_spend_caps_without_secrets() {
+    use arma_domain::AdapterKind;
+    use arma_providers::conformance::{ExecutionPath, assess};
+
+    for kind in [AdapterKind::NativeAgent, AdapterKind::DirectModel] {
+        let provider = ProviderId(
+            match kind {
+                AdapterKind::NativeAgent => "fixture-native",
+                AdapterKind::DirectModel => "fixture-direct",
+            }
+            .into(),
+        );
+        let account = ProviderAccount {
+            id: ProviderAccountId::generate(),
+            provider_id: provider.clone(),
+            adapter_kind: kind,
+            credential_ref: Some(CredentialRefId::generate()),
+        };
+        let id = account.id;
+        let mut registry = AdapterRegistry::new(NoCredentials);
+        registry
+            .register(account, BillingBinding::Unresolved, ReadyFactory)
+            .unwrap();
+        let report = registry
+            .conformance(&provider, id, &[ProtocolVersion("fixture-v1".into())])
+            .await
+            .unwrap();
+        assert_eq!(
+            report.expected_path,
+            match kind {
+                AdapterKind::NativeAgent => ExecutionPath::NativeAgentTurn,
+                AdapterKind::DirectModel => ExecutionPath::DirectModelChat,
+            }
+        );
+        let DiagnosticValue::Supported { value: path } = &report.path else {
+            panic!("expected path checks");
+        };
+        assert!(path.protocol_compatible && path.authentication_ready && path.health_ready);
+        let DiagnosticValue::Supported { value: spend } = &report.spend else {
+            panic!("expected spend checks");
+        };
+        assert!(spend.zero_additional_spend_required);
+        assert!(spend.coordinator_evidence_required);
+        assert!(spend.output_bound_required);
+        assert_eq!(
+            spend.provider_fallback_disabled,
+            kind == AdapterKind::DirectModel
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("credential"));
+        assert!(!json.contains("private-key"));
+        // assess stays pure for offline snapshots
+        let again = assess(report.adapter.clone(), report.transport.clone());
+        assert_eq!(again.expected_path, report.expected_path);
+    }
+}

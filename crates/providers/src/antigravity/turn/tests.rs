@@ -1,8 +1,9 @@
 use std::{fs, num::NonZeroUsize, os::unix::fs::PermissionsExt};
 
 use arma_domain::ProviderAccountId;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::time::Instant;
 
 use super::*;
 use crate::{
@@ -151,20 +152,41 @@ fn limits() -> TransportLimits {
     }
 }
 
+fn evidence(session: &AntigravityTurnSession) -> NativeExecutionEvidence {
+    NativeExecutionEvidence {
+        account_id: session.native_session().account_id,
+        workspace: session.workspace().to_path_buf(),
+        valid_until: Instant::now() + DEADLINE,
+    }
+}
+
 #[tokio::test]
 async fn rejects_dispatch_without_containment_or_billing_verification() {
     let fixture = Fixture::new();
     let mut session = fixture.connect().await;
     let cancel = CancellationToken::new();
+    let mut expired = evidence(&session);
+    expired.valid_until = Instant::now();
     assert!(matches!(
         session
-            .run_turn("Example", DEADLINE, &cancel, |_| panic!("unexpected step"))
+            .run_turn("Example", DEADLINE, &cancel, &expired, |_| panic!(
+                "unexpected step"
+            ))
+            .await,
+        Err(TurnError::SpendingUnverified)
+    ));
+    let foreign = NativeExecutionEvidence {
+        account_id: session.native_session().account_id,
+        workspace: fixture.workspace.path().join("missing"),
+        valid_until: Instant::now() + DEADLINE,
+    };
+    assert!(matches!(
+        session
+            .run_turn("Example", DEADLINE, &cancel, &foreign, |_| panic!(
+                "unexpected step"
+            ))
             .await,
         Err(TurnError::PolicyDenied)
-    ));
-    assert!(matches!(
-        require_verified_execution(Ok(())),
-        Err(TurnError::SpendingUnverified)
     ));
     // Graceful EOF synchronizes with the fixture so any prompt write would
     // have been observed before checking the marker.
@@ -173,6 +195,38 @@ async fn rejects_dispatch_without_containment_or_billing_verification() {
     sender.close_input();
     assert!(receiver.receive().await.unwrap().is_none());
     assert!(!fixture.workspace.path().join("prompt-received").exists());
+}
+
+#[tokio::test]
+async fn disposable_project_smoke_enforces_caps_and_terminal_result() {
+    let fixture = Fixture::new();
+    let marker = fixture.workspace.path().join("verify.txt");
+    fs::write(&marker, "pending\n").unwrap();
+    let connection = AntigravityConnection::connect(
+        fixture.account,
+        &fixture.workspace.path().join("agy"),
+        fixture.workspace.path(),
+        fixture.workspace.path(),
+        limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(connection.initialization.init.permission_mode, "strict");
+    let mut session = connection.into_turn_session();
+    let cancel = CancellationToken::new();
+    let admitted = evidence(&session);
+    let result = session
+        .run_turn("Example", DEADLINE, &cancel, &admitted, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(result.conversation_id, CONVERSATION);
+    assert_eq!(result.status, TurnStatus::Success);
+    assert_eq!(result.response, "Example");
+    assert_eq!(result.structured_output, Some(json!({"answer":"Example"})));
+    // Independent project check: the disposable workspace stayed writable only
+    // through the fixture and retained the known verification input.
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "pending\n");
+    assert!(fixture.workspace.path().join("prompt-received").exists());
 }
 
 #[tokio::test]

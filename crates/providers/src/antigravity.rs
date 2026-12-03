@@ -22,7 +22,9 @@ pub use catalog::{AntigravityCatalog, CatalogError, ModelEffort};
 pub use telemetry::{
     QuotaGroup, QuotaSnapshot, QuotaWindow, SessionTokenUsage, UsageQueryError, read_usage,
 };
-pub use turn::{AntigravityTurnSession, StepUpdate, TurnError, TurnResult, TurnStatus};
+pub use turn::{
+    AntigravityTurnSession, NativeExecutionEvidence, StepUpdate, TurnError, TurnResult, TurnStatus,
+};
 
 const PROVIDER: &str = "antigravity";
 const NO_CREDITS: &str = r#"{"useG1Credits":false}"#;
@@ -73,6 +75,7 @@ pub struct AntigravityConnection {
     pub account: ProviderAccountId,
     pub initialization: Initialization,
     native: NativeSessionRef,
+    workspace: std::path::PathBuf,
     transport: ProcessTransport,
 }
 
@@ -188,6 +191,7 @@ impl AntigravityConnection {
             account,
             initialization,
             native,
+            workspace,
             transport,
         })
     }
@@ -196,9 +200,13 @@ impl AntigravityConnection {
         &self.native
     }
 
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
+    }
+
     /// Use the managed turn driver with this verified startup attachment.
     pub fn into_turn_session(self) -> AntigravityTurnSession {
-        AntigravityTurnSession::new(self.native, self.transport)
+        AntigravityTurnSession::new(self.native, self.workspace, self.transport)
     }
 
     /// Close a startup-only probe without opening a prompt-writing path.
