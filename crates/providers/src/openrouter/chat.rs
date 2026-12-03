@@ -16,7 +16,7 @@ use serde_json::{Map, Number, Value, json};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
-use super::{OpenRouterClient, valid_model_id};
+use super::{OpenRouterClient, RateSignal, valid_model_id};
 use crate::transport::{FrameReader, TransportError, WirePayload};
 
 pub struct ChatRequest<'a> {
@@ -118,10 +118,13 @@ pub enum ChatError {
     InvalidRequest,
     #[error("OpenRouter chat request exceeds the configured byte limit")]
     RequestLimit,
-    #[error("OpenRouter chat returned HTTP {0}")]
-    Http(u16),
+    #[error("OpenRouter chat returned HTTP {status}")]
+    Http { status: u16, limits: RateSignal },
     #[error("OpenRouter reported a streaming provider error (code {code:?})")]
-    Provider { code: Option<u16> },
+    Provider {
+        code: Option<u16>,
+        limits: RateSignal,
+    },
     #[error("OpenRouter chat stream contained invalid or inconsistent data")]
     InvalidStream,
     #[error("OpenRouter chat stream ended before a verified finish marker")]
@@ -179,6 +182,7 @@ pub struct ChatCompletion {
 pub struct ChatStream {
     reader: Option<FrameReader>,
     done: bool,
+    limits: RateSignal,
     deadline: Instant,
     tool_bytes_left: usize,
     metadata: ChatMetadata,
@@ -255,14 +259,23 @@ impl OpenRouterClient {
         let response = timeout_at(deadline, self.transport.open(request, self.limits))
             .await
             .map_err(|_| ChatError::Deadline)??;
+        let mut limits = RateSignal::from_headers(response.headers());
         match response.status().as_u16() {
             200 => {}
             401 => return Err(ChatError::AuthenticationRequired),
-            status => return Err(ChatError::Http(status)),
+            status => {
+                if let Ok(Ok(frame)) = timeout_at(deadline, response.json()).await
+                    && let WirePayload::Json(body) = frame.payload
+                {
+                    limits.observe(body.pointer("/error/metadata"));
+                }
+                return Err(ChatError::Http { status, limits });
+            }
         }
         Ok(ChatStream {
             reader: Some(response.events()?),
             done: false,
+            limits,
             deadline,
             tool_bytes_left: self.limits.frame_bytes.get(),
             metadata: ChatMetadata::default(),
@@ -325,7 +338,7 @@ impl ChatStream {
         set_once(&mut self.metadata.model, chunk.model)?;
         set_once(&mut self.metadata.provider, chunk.provider)?;
         if let Some(error) = chunk.error {
-            return Err(error.into());
+            return Err(error.into_chat(self.limits));
         }
         if let Some(usage) = chunk.usage {
             self.usage = Some(usage);
@@ -338,7 +351,10 @@ impl ChatStream {
             return Err(ChatError::InvalidStream);
         }
         if choice.finish_reason.as_deref() == Some("error") {
-            return Err(ChatError::Provider { code: None });
+            return Err(ChatError::Provider {
+                code: None,
+                limits: self.limits,
+            });
         }
         let delta = choice.delta.unwrap_or_default();
         if let Some(calls) = delta.tool_calls.filter(|calls| !calls.is_empty()) {
@@ -414,17 +430,19 @@ struct Chunk {
 #[derive(Deserialize)]
 struct ProviderError {
     code: Option<Value>,
+    metadata: Option<Value>,
 }
 
-impl From<ProviderError> for ChatError {
-    fn from(error: ProviderError) -> Self {
-        let code = error.code.and_then(|code| {
+impl ProviderError {
+    fn into_chat(self, mut limits: RateSignal) -> ChatError {
+        limits.observe(self.metadata.as_ref());
+        let code = self.code.and_then(|code| {
             code.as_u64()
                 .and_then(|number| u16::try_from(number).ok())
                 .or_else(|| code.as_str()?.parse().ok())
                 .filter(|number| (100..=599).contains(number))
         });
-        Self::Provider { code }
+        ChatError::Provider { code, limits }
     }
 }
 

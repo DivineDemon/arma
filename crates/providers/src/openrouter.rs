@@ -20,10 +20,13 @@ use thiserror::Error;
 use crate::transport::{HttpTransport, TransportError, TransportLimits, WirePayload};
 
 mod chat;
+mod telemetry;
 pub use chat::{
     ChatCompletion, ChatError, ChatEvent, ChatMessage, ChatMetadata, ChatRequest, ChatStream,
     ChatTool, ChatToolCall, ChatUsage, CompletionTokenDetails, PromptTokenDetails,
 };
+
+pub use telemetry::{GenerationUsage, LimitSource, RateSignal, ReconciledUsage, RetryAfter};
 
 const BASE: &str = "https://openrouter.ai/api/v1/";
 
@@ -39,6 +42,8 @@ pub enum OpenRouterError {
     ManagementKeyRequired,
     #[error("OpenRouter returned HTTP {0}")]
     Http(u16),
+    #[error("OpenRouter returned HTTP {status}")]
+    Limited { status: u16, limits: RateSignal },
     #[error("invalid OpenRouter discovery response")]
     InvalidResponse,
     #[error("OpenRouter catalog exceeded its page limit")]
@@ -223,6 +228,15 @@ impl OpenRouterClient {
         match response.status().as_u16() {
             200 => {}
             401 => return Err(OpenRouterError::AuthenticationRequired),
+            status @ (402 | 403 | 429) => {
+                let mut limits = RateSignal::from_headers(response.headers());
+                if let Ok(frame) = response.json().await
+                    && let WirePayload::Json(body) = frame.payload
+                {
+                    limits.observe(body.pointer("/error/metadata"));
+                }
+                return Err(OpenRouterError::Limited { status, limits });
+            }
             status => return Err(OpenRouterError::Http(status)),
         }
         let WirePayload::Json(body) = response.json().await?.payload else {

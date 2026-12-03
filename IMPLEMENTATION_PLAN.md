@@ -437,8 +437,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.08 — Implement direct model tool-call loop against typed tool runtime including multi-tool dispatch, result encoding and iterative continuation.** `SH`\
   **Acceptance/proof:** Fake test executes search/edit/verify with call correlation and bounded loop; duplicate tool call never reruns effect.
   The [engine tool loop](crates/engine/src/direct.rs) correlates typed results, requires admission for every model round, and bounds rounds, calls and output. The fake model drove real search, write and read verification in a disposable project. Tests also covered duplicate effects across rounds and invocations sharing a registry, malformed arguments, unknown spend denial and the round limit. Offline checks passed all 172 Rust and seven Python tests.
-- [ ] **P06.09 — Implement OpenRouter generation usage reconciliation and documented rate-limit/Retry-After signal parsing.** `SM`  
+- [x] **P06.09 — Implement OpenRouter generation usage reconciliation and documented rate-limit/Retry-After signal parsing.** `SM`\
   **Acceptance/proof:** Tests distinguish shared free request windows, upstream limits, account credit limits and reported versus estimated token totals.
+  The [OpenRouter telemetry](crates/providers/src/openrouter/telemetry.rs) correlates generation lookups, preserves native usage and cost scopes, and distinguishes reported totals from estimates. Loopback and parser tests cover HTTP and SSE limit sources, Retry-After, and shared free windows across billing aliases. Offline checks passed all 175 Rust and seven Python tests.
 - [ ] **P06.10 — Implement OpenRouter strict zero-cost eligible endpoint filtering and disable paid fallback unless explicitly authorized.** `SH`  
   **Acceptance/proof:** Adversarial catalog/response and price-change tests demonstrate no dispatch on unknown/nonzero price policy.
 - [ ] **P06.11 — Implement generic provider conformance diagnostics and one bounded opt-in smoke per newly added adapter.** `SM`  

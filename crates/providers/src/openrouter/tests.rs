@@ -74,7 +74,12 @@ fn mock(
             assert_eq!(authorized, expect_auth);
             let body = body.to_string();
             let mut socket = reader.into_inner();
-            write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let retry = if status == 429 {
+                "Retry-After: 5\r\n"
+            } else {
+                ""
+            };
+            write!(socket, "HTTP/1.1 {status} Fixture\r\n{retry}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
     })
 }
@@ -241,7 +246,12 @@ fn mock_chat(
         } else {
             "application/json"
         };
-        write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+        let retry = if status == 200 {
+            ""
+        } else {
+            "Retry-After: 2.5\r\n"
+        };
+        write!(socket, "HTTP/1.1 {status} Fixture\r\n{retry}Content-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
         for data in body.as_bytes().chunks(17) {
             // The client is allowed to drop the connection on the first error.
             if write!(socket, "{:x}\r\n", data.len()).is_err()
@@ -423,12 +433,14 @@ async fn chat_stream_reports_http_and_midstream_errors_without_error_text() {
     let server = mock_chat(
         &mut client,
         402,
-        r#"{"error":{"message":"synthetic"}}"#,
+        r#"{"error":{"message":"synthetic","metadata":{"limit_source":"openrouter_credits"}}}"#,
         |_| {},
     );
     assert!(matches!(
         begin_chat(&client).await,
-        Err(ChatError::Http(402))
+        Err(ChatError::Http { status: 402, limits })
+            if limits.source == LimitSource::AccountCredits
+                && limits.retry_after == Some(RetryAfter::Delay(Duration::from_millis(2500)))
     ));
     server.join().unwrap();
 
@@ -437,7 +449,7 @@ async fn chat_stream_reports_http_and_midstream_errors_without_error_text() {
         200,
         concat!(
             "data: {\"id\":\"gen-error\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial\"}}]}\n\n",
-            "data: {\"id\":\"gen-error\",\"error\":{\"code\":429,\"message\":\"synthetic\"},\"choices\":[{\"index\":0,\"finish_reason\":\"error\"}]}\n\n",
+            "data: {\"id\":\"gen-error\",\"error\":{\"code\":429,\"message\":\"synthetic\",\"metadata\":{\"limit_source\":\"upstream_provider_shared_pool\"}},\"choices\":[{\"index\":0,\"finish_reason\":\"error\"}]}\n\n",
         ),
         |_| {},
     );
@@ -448,7 +460,9 @@ async fn chat_stream_reports_http_and_midstream_errors_without_error_text() {
     let Err(error) = stream.receive().await else {
         panic!("expected provider failure")
     };
-    assert!(matches!(error, ChatError::Provider { code: Some(429) }));
+    assert!(
+        matches!(error, ChatError::Provider { code: Some(429), limits } if limits.source == LimitSource::UpstreamProvider)
+    );
     assert!(!format!("{error:?} {error}").contains("synthetic"));
     assert_eq!(
         stream.metadata().generation_id.as_deref(),
@@ -456,4 +470,185 @@ async fn chat_stream_reports_http_and_midstream_errors_without_error_text() {
     );
     assert!(stream.receive().await.unwrap().is_none());
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn reconciles_only_the_requested_generation_and_keeps_cost_scopes() {
+    use arma_domain::Measurement;
+
+    let mut client = client(Some("synthetic"));
+    let body = fixture()["documentationExamples"]["generation"]["body"].clone();
+    let mut wrong = body.clone();
+    wrong["data"]["id"] = serde_json::json!("gen-other");
+    let server = mock(
+        &mut client,
+        vec![
+            ("generation?id=gen-fixture", 200, body.clone()),
+            ("generation?id=gen-fixture", 200, body),
+            ("generation?id=gen-fixture", 200, wrong),
+            (
+                "generation?id=gen-fixture",
+                429,
+                serde_json::json!({"error":{"code":429}}),
+            ),
+        ],
+    );
+    let metadata = ChatMetadata {
+        generation_id: Some("gen-fixture".into()),
+        ..Default::default()
+    };
+    let stream: ChatUsage = serde_json::from_value(serde_json::json!({
+        "prompt_tokens":10, "completion_tokens":25, "total_tokens":36, "cost":9
+    }))
+    .unwrap();
+    let reported = client
+        .reconcile_generation(&metadata, Some(&stream))
+        .await
+        .unwrap();
+    assert_eq!(reported.total_tokens, Measurement::Exact { value: 36 });
+    assert_eq!(reported.generation.native_tokens_cached, Some(3));
+    assert_eq!(reported.generation.native_tokens_reasoning, Some(5));
+    assert_eq!(reported.generation.total_cost.unwrap().as_u64(), Some(0));
+    assert_eq!(
+        reported
+            .generation
+            .upstream_inference_cost
+            .unwrap()
+            .as_u64(),
+        Some(0)
+    );
+    let estimate = client.reconcile_generation(&metadata, None).await.unwrap();
+    assert!(matches!(
+        estimate.total_tokens,
+        Measurement::Estimated { value: 35, .. }
+    ));
+    assert!(matches!(
+        client.reconcile_generation(&metadata, None).await,
+        Err(OpenRouterError::InvalidResponse)
+    ));
+    assert!(matches!(
+        client.reconcile_generation(&metadata, None).await,
+        Err(OpenRouterError::Limited { status: 429, limits })
+            if limits.retry_after == Some(RetryAfter::Delay(Duration::from_secs(5)))
+                && limits.source == LimitSource::Unknown
+    ));
+    server.join().unwrap();
+}
+
+#[test]
+fn rate_signals_distinguish_free_windows_and_keep_unknowns() {
+    use arma_domain::UtcTimestamp;
+    use serde_json::json;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "retry-after",
+        HeaderValue::from_static("Sat, 01 Jan 2000 00:00:00 GMT"),
+    );
+    headers.insert(
+        "x-ratelimit-reset",
+        HeaderValue::from_static("946684801000"),
+    );
+    headers.insert("x-ratelimit-limit", HeaderValue::from_static("50"));
+    headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+    let parsed = RateSignal::from_headers(&headers);
+    assert_eq!(
+        parsed.retry_after,
+        Some(RetryAfter::At(UtcTimestamp::from_unix_millis(946684800000)))
+    );
+    assert_eq!(
+        parsed.resets_at,
+        Some(UtcTimestamp::from_unix_millis(946684801000))
+    );
+    assert_eq!(parsed.limit, Some(50));
+    assert_eq!(parsed.remaining, Some(0));
+    for (wire, expected) in [
+        ("openrouter_free_tier_daily", LimitSource::SharedFreeDaily),
+        (
+            "openrouter_free_tier_per_minute",
+            LimitSource::SharedFreeMinute,
+        ),
+        (
+            "upstream_provider_shared_pool",
+            LimitSource::UpstreamProvider,
+        ),
+        ("openrouter_credits", LimitSource::AccountCredits),
+        ("openrouter_key_limit", LimitSource::KeyBudget),
+        ("openrouter_in_flight_budget", LimitSource::InFlightBudget),
+        ("other", LimitSource::Unknown),
+    ] {
+        let mut signal = parsed;
+        signal.observe(Some(&json!({"limit_source":wire})));
+        assert_eq!(signal.source, expected);
+    }
+    assert_eq!(RateSignal::from_headers(&HeaderMap::new()).remaining, None);
+}
+
+#[test]
+fn shared_free_quota_follows_billing_identity_across_aliases() {
+    use crate::{
+        adapter::AdapterFuture,
+        registry::{
+            AdapterContext, AdapterFactory, AdapterRegistry, BillingBinding, ConnectedAdapter,
+            ProtocolVersion,
+        },
+    };
+    use arma_domain::{BillingAccountId, BillingIdentity};
+
+    struct Offline;
+    impl AdapterFactory for Offline {
+        fn connect<'a>(
+            &'a self,
+            _: AdapterContext<'a>,
+            _: &'a [ProtocolVersion],
+        ) -> AdapterFuture<'a, ConnectedAdapter> {
+            panic!("quota key resolution must not connect")
+        }
+    }
+
+    let mut registry = AdapterRegistry::default();
+    let payer = BillingIdentity {
+        provider_id: ProviderId("openrouter".into()),
+        account_id: BillingAccountId::generate(),
+    };
+    let routes = ["org/model:free", "org/alias:free"].map(|model| {
+        let account = client(None).account;
+        let route = ModelRoute {
+            provider_id: account.provider_id.clone(),
+            account_id: account.id,
+            model_id: ModelId(model.into()),
+        };
+        registry
+            .register(account, BillingBinding::Fixed(payer.clone()), Offline)
+            .unwrap();
+        route
+    });
+    let daily = LimitSource::SharedFreeDaily
+        .shared_bucket(&registry, &routes[0])
+        .unwrap();
+    let key_report = FreeRequests {
+        limit: Some(50),
+        remaining: Some(47),
+        used: Some(3),
+    };
+    assert_eq!(
+        daily,
+        Some(
+            key_report
+                .shared_daily_bucket(&registry, &routes[1])
+                .unwrap()
+        )
+    );
+    assert_ne!(
+        daily,
+        LimitSource::SharedFreeMinute
+            .shared_bucket(&registry, &routes[1])
+            .unwrap()
+    );
+    assert_eq!(
+        LimitSource::UpstreamProvider
+            .shared_bucket(&registry, &routes[0])
+            .unwrap(),
+        None
+    );
 }
