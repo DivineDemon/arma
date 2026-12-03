@@ -41,7 +41,7 @@ class CapabilityMatrixTest(unittest.TestCase):
         links = re.findall(r'\]\(([^)]+)\)', DOC.read_text())
         for target in links:
             if not target.startswith("https://"):
-                self.assertTrue((DOC.parent / target).is_file(), target)
+                self.assertTrue((DOC.parent / target.split("#", 1)[0]).is_file(), target)
 
     def test_account_evidence(self):
         scopes = table("| Scope |")

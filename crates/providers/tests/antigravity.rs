@@ -1,5 +1,8 @@
 #![cfg(feature = "antigravity")]
 
+#[path = "support/s06.rs"]
+mod s06;
+
 use std::{fs, num::NonZeroUsize, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 use arma_domain::ProviderAccountId;
@@ -223,6 +226,7 @@ async fn installed_antigravity_disposable_project_smoke() {
         // This opt-in smoke is blocked unless the operator has attested that.
         valid_until: Instant::now() + Duration::from_secs(90),
     };
+    let claim = s06::SmokeClaim::acquire("antigravity");
     let result = session
         .run_turn(
             "Reply with exactly: arma-antigravity-ok",
@@ -235,11 +239,12 @@ async fn installed_antigravity_disposable_project_smoke() {
         .unwrap();
     assert_eq!(result.conversation_id, conversation);
     assert_eq!(result.status, TurnStatus::Success);
-    assert!(result.response.contains("arma-antigravity-ok"));
+    assert_eq!(result.response.trim(), "arma-antigravity-ok");
     assert_eq!(
         fs::read_to_string(workspace.path().join("verify.txt")).unwrap(),
         "pending\n"
     );
+    claim.verify();
 }
 
 #[tokio::test]

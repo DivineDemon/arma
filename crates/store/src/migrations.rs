@@ -14,6 +14,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("task_checkpoints", include_str!("migrations/0008.sql")),
     ("artifact_retention", include_str!("migrations/0009.sql")),
     ("provider_turns", include_str!("migrations/0010.sql")),
+    ("provider_smoke_claims", include_str!("migrations/0011.sql")),
 ];
 
 pub(crate) fn apply(connection: &mut Connection) -> Result<(), StoreError> {
@@ -59,9 +60,10 @@ fn schema_version(transaction: &Transaction<'_>) -> Result<usize, StoreError> {
         .ok_or(StoreError::UnsupportedVersion(version))
 }
 
-pub(crate) fn check_current(snapshot: &Transaction<'_>) -> Result<(), StoreError> {
+/// Backups use the artifact layout introduced by migration 9.
+pub(crate) fn check_backup(snapshot: &Transaction<'_>) -> Result<(), StoreError> {
     let version = schema_version(snapshot)?;
-    if version != MIGRATIONS.len() {
+    if version < 9 {
         return Err(StoreError::UnsupportedVersion(version as i64));
     }
     validate_history(snapshot, version)

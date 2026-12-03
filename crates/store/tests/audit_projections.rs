@@ -75,7 +75,7 @@ fn traces_verification_evidence_and_preserves_policy_history_through_rollback() 
     store
         .connection()
         .execute_batch(
-            "DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
+            "DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
          DROP TABLE outbox_consumers; DROP TABLE event_outbox; DROP TABLE attempt_leases;
          DROP TABLE artifact_metadata; DROP VIEW criterion_verification_artifacts;
          DROP TABLE active_policies; DROP TABLE policy_versions; DROP TABLE project_memory;

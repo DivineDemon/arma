@@ -19,7 +19,7 @@ use crate::transport::{
 };
 
 const ACP_VERSION: u16 = 1;
-const SUPPORTED_RELEASES: &[&str] = &["2.4.2", "2.4.3"];
+const SUPPORTED_RELEASES: &[&str] = &["2.4.2", "2.4.3", "2.4.4"];
 
 #[derive(Debug, Error)]
 pub enum OpenCodeError {

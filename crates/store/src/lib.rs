@@ -12,6 +12,7 @@ mod migrations;
 mod outbox;
 mod projections;
 mod retention;
+mod smokes;
 mod state;
 mod turns;
 pub use turns::{TurnClaim, TurnUpdate};

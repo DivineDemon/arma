@@ -180,6 +180,37 @@ pub struct CompletionTokenDetails {
     pub reasoning_tokens: Option<u64>,
 }
 
+impl ChatUsage {
+    /// Counters are cumulative. A sparse later trailer fills or updates
+    /// fields it reports and leaves earlier observations for other fields.
+    fn with_previous(mut self, previous: Self) -> Self {
+        self.prompt_tokens = self.prompt_tokens.or(previous.prompt_tokens);
+        self.completion_tokens = self.completion_tokens.or(previous.completion_tokens);
+        self.total_tokens = self.total_tokens.or(previous.total_tokens);
+        self.cost = self.cost.or(previous.cost);
+        self.cost_details = self.cost_details.or(previous.cost_details);
+        self.is_byok = self.is_byok.or(previous.is_byok);
+        self.prompt_tokens_details =
+            match (self.prompt_tokens_details, previous.prompt_tokens_details) {
+                (Some(latest), Some(earlier)) => Some(PromptTokenDetails {
+                    cached_tokens: latest.cached_tokens.or(earlier.cached_tokens),
+                    cache_write_tokens: latest.cache_write_tokens.or(earlier.cache_write_tokens),
+                }),
+                (latest, earlier) => latest.or(earlier),
+            };
+        self.completion_tokens_details = match (
+            self.completion_tokens_details,
+            previous.completion_tokens_details,
+        ) {
+            (Some(latest), Some(earlier)) => Some(CompletionTokenDetails {
+                reasoning_tokens: latest.reasoning_tokens.or(earlier.reasoning_tokens),
+            }),
+            (latest, earlier) => latest.or(earlier),
+        };
+        self
+    }
+}
+
 pub enum ChatEvent {
     TextDelta(String),
     Finished(Box<ChatCompletion>),
@@ -405,7 +436,10 @@ impl ChatStream {
             {
                 return Err(ChatError::UnexpectedCharge);
             }
-            self.usage = Some(usage);
+            self.usage = Some(match self.usage.take() {
+                Some(previous) => usage.with_previous(previous),
+                None => usage,
+            });
         }
         let mut choices = chunk.choices.into_iter();
         let Some(choice) = choices.next() else {
@@ -423,11 +457,20 @@ impl ChatStream {
         let delta = choice.delta.unwrap_or_default();
         let text = delta.content.filter(|text| !text.is_empty());
         let calls = delta.tool_calls.filter(|calls| !calls.is_empty());
-        // OpenRouter may repeat finish_reason on a trailing usage chunk. Accept
-        // that trailer only when it carries no new text or tool-call deltas.
-        if self.finish.is_some() {
-            if text.is_some() || calls.is_some() {
+        let finish = choice.finish_reason.map(finish_reason);
+        // Usage trailers may repeat the confirmed finish without adding deltas.
+        if let Some((confirmed, native)) = &mut self.finish {
+            if text.is_some()
+                || calls.is_some()
+                || finish.is_some_and(|reason| reason != *confirmed)
+            {
                 return Err(ChatError::InvalidStream);
+            }
+            if let Some(reason) = choice.native_finish_reason {
+                if native.as_ref().is_some_and(|reported| reported != &reason) {
+                    return Err(ChatError::InvalidStream);
+                }
+                *native = Some(reason);
             }
             return Ok(None);
         }
@@ -444,19 +487,7 @@ impl ChatStream {
                 self.tools.entry(delta.index).or_default().append(delta)?;
             }
         }
-        if let Some(reason) = choice.finish_reason {
-            let finish = match reason.as_str() {
-                "stop" => FinishReason::Stop,
-                "length" => FinishReason::OutputLimit,
-                "tool_calls" => FinishReason::ToolCalls,
-                "content_filter" => FinishReason::ContentFiltered,
-                "cancelled" | "canceled" => FinishReason::Cancelled,
-                _ => FinishReason::Unknown {
-                    native_reason: Some(reason),
-                },
-            };
-            self.finish = Some((finish, choice.native_finish_reason));
-        }
+        self.finish = finish.map(|reason| (reason, choice.native_finish_reason));
         if text.is_some() {
             self.verify_observed_route()?;
         }
@@ -503,7 +534,20 @@ impl ChatStream {
     }
 }
 
-fn reported_zero(cost: &Number) -> bool {
+fn finish_reason(reason: String) -> FinishReason {
+    match reason.as_str() {
+        "stop" => FinishReason::Stop,
+        "length" => FinishReason::OutputLimit,
+        "tool_calls" => FinishReason::ToolCalls,
+        "content_filter" => FinishReason::ContentFiltered,
+        "cancelled" | "canceled" => FinishReason::Cancelled,
+        _ => FinishReason::Unknown {
+            native_reason: Some(reason),
+        },
+    }
+}
+
+pub(super) fn reported_zero(cost: &Number) -> bool {
     cost.as_str()
         .split(['e', 'E'])
         .next()

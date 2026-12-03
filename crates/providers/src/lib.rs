@@ -15,3 +15,11 @@ pub mod opencode;
 pub mod openrouter;
 pub mod registry;
 pub mod transport;
+
+#[cfg(any(
+    feature = "antigravity",
+    feature = "codex",
+    feature = "opencode",
+    feature = "openrouter"
+))]
+mod catalog;

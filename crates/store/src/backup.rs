@@ -34,7 +34,7 @@ pub fn backup_state(source: &Path, destination: &Path) -> Result<(), StoreError>
     publish(destination, |stage| {
         let mut source_db = open_source(source)?;
         let snapshot = source_db.transaction()?;
-        migrations::check_current(&snapshot)?;
+        migrations::check_backup(&snapshot)?;
         let db = stage.join(DATABASE);
         save_database(&snapshot, &db)?;
         check_database(&snapshot, source)?;
@@ -107,7 +107,7 @@ fn verify_bundle(source: &Path, stage: Option<&Path>) -> Result<(), StoreError> 
     }
     let mut connection = open_source(stage.unwrap_or(source))?;
     let snapshot = connection.transaction()?;
-    migrations::check_current(&snapshot)?;
+    migrations::check_backup(&snapshot)?;
     check_database(&snapshot, source)?;
     transfer_artifacts(&snapshot, source, stage)?;
     snapshot.commit()?;

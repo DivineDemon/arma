@@ -1,8 +1,11 @@
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
-use crate::{BillingAccountId, CredentialRefId, ProviderAccountId, RootTaskId};
+use crate::{
+    BillingAccountId, CredentialRefId, Provenance, ProviderAccountId, RootTaskId, UtcTimestamp,
+};
 
 /// Opaque adapter key, including keys registered by extensions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -92,17 +95,145 @@ pub struct PriceQuote {
     pub pico_usd: u64,
 }
 
+/// Wire names for model inputs and outputs. Preserve unfamiliar provider names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Modality {
+    Text,
+    Image,
+    Audio,
+    Video,
+    File,
+    #[serde(untagged)]
+    Other(String),
+}
+
+/// Availability in the descriptor's catalog scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelAvailability {
+    Listed,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelDescriptor {
     pub route: ModelRoute,
     pub display_name: Option<String>,
     pub context_window_tokens: Option<NonZeroU64>,
     pub max_output_tokens: Option<NonZeroU64>,
+    /// Absent lists are unknown. Empty lists are known to offer no modalities.
+    pub input_modalities: Option<Vec<Modality>>,
+    pub output_modalities: Option<Vec<Modality>>,
     /// Unknown when absent. An empty list reports no supported capabilities in this contract.
     pub capabilities: Option<Vec<Capability>>,
     pub reasoning: Option<ReasoningOptions>,
     /// Missing quotes leave the corresponding price unknown.
     pub prices: Option<Vec<PriceQuote>>,
+    pub availability: Option<ModelAvailability>,
+    /// Source and capture time of the catalog observation.
+    pub provenance: Option<Provenance>,
+}
+
+/// Hard requirements for one task on this model. Token counts include reserved output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelRequirements {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub input_modalities: Vec<Modality>,
+    pub output_modalities: Vec<Modality>,
+    pub capabilities: Vec<Capability>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ModelCompatibilityError {
+    #[error("model is unavailable")]
+    Unavailable,
+    #[error("model metadata is missing for {0}")]
+    Unknown(&'static str),
+    #[error("model does not support the required {0}")]
+    Unsupported(&'static str),
+    #[error("the task exceeds the model's {0}")]
+    TokenLimit(&'static str),
+}
+
+impl ModelDescriptor {
+    /// Age since the observation was captured. A missing or future timestamp
+    /// yields unknown age.
+    pub fn observation_age_ms(&self, now: UtcTimestamp) -> Option<u64> {
+        let observed = self.provenance.as_ref()?.observed_at;
+        (now >= observed).then(|| now.unix_millis().abs_diff(observed.unix_millis()))
+    }
+
+    /// Reject requirements whose support is unknown or contradicted by the catalog.
+    pub fn validate_task(&self, task: &ModelRequirements) -> Result<(), ModelCompatibilityError> {
+        use ModelCompatibilityError::{TokenLimit, Unavailable};
+
+        if self.availability == Some(ModelAvailability::Unavailable) {
+            return Err(Unavailable);
+        }
+
+        let context_tokens = task
+            .input_tokens
+            .checked_add(task.output_tokens)
+            .ok_or(TokenLimit("context window"))?;
+        require_tokens(context_tokens, self.context_window_tokens, "context window")?;
+        require_tokens(task.output_tokens, self.max_output_tokens, "output limit")?;
+
+        require_supported(
+            &task.input_modalities,
+            self.input_modalities.as_deref(),
+            "input modalities",
+        )?;
+        require_supported(
+            &task.output_modalities,
+            self.output_modalities.as_deref(),
+            "output modalities",
+        )?;
+        require_supported(
+            &task.capabilities,
+            self.capabilities.as_deref(),
+            "capabilities",
+        )?;
+        require_supported(
+            task.reasoning_effort.as_slice(),
+            self.reasoning
+                .as_ref()
+                .map(|options| options.offered.as_slice()),
+            "reasoning effort",
+        )
+    }
+}
+
+fn require_tokens(
+    tokens: u64,
+    limit: Option<NonZeroU64>,
+    field: &'static str,
+) -> Result<(), ModelCompatibilityError> {
+    if tokens == 0 {
+        return Ok(());
+    }
+    let limit = limit.ok_or(ModelCompatibilityError::Unknown(field))?;
+    if tokens > limit.get() {
+        return Err(ModelCompatibilityError::TokenLimit(field));
+    }
+    Ok(())
+}
+
+fn require_supported<T: PartialEq>(
+    requested: &[T],
+    offered: Option<&[T]>,
+    field: &'static str,
+) -> Result<(), ModelCompatibilityError> {
+    if requested.is_empty() {
+        return Ok(());
+    }
+    let offered = offered.ok_or(ModelCompatibilityError::Unknown(field))?;
+    if !requested.iter().all(|value| offered.contains(value)) {
+        return Err(ModelCompatibilityError::Unsupported(field));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

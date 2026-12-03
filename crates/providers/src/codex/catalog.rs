@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use arma_domain::{
-    CatalogSnapshot, ModelDescriptor, ModelId, ModelRoute, ProviderId, ReasoningEffort,
-    ReasoningOptions,
+    CatalogSnapshot, ModelAvailability, ModelDescriptor, ModelId, ModelRoute, ProviderId,
+    ReasoningEffort, ReasoningOptions,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -104,6 +104,7 @@ impl CodexAccountConnection {
             let response = self.connection().call("model/list", params).await?;
             let page: Page =
                 serde_json::from_value(response).map_err(|_| CatalogError::InvalidResponse)?;
+            let provenance = crate::catalog::reported_catalog("model/list");
             for model in page.data.into_iter().filter(|model| !model.hidden) {
                 if model.model.0.is_empty() || !seen_models.insert(model.model.clone()) {
                     return Err(CatalogError::InvalidResponse);
@@ -128,6 +129,8 @@ impl CodexAccountConnection {
                     // model/list does not report context or output token limits.
                     context_window_tokens: None,
                     max_output_tokens: None,
+                    input_modalities: None,
+                    output_modalities: None,
                     capabilities: None,
                     reasoning: Some(ReasoningOptions {
                         default: offered
@@ -136,6 +139,8 @@ impl CodexAccountConnection {
                         offered,
                     }),
                     prices: None,
+                    availability: Some(ModelAvailability::Listed),
+                    provenance: provenance.clone(),
                 });
             }
 

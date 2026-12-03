@@ -70,3 +70,141 @@ fn role_and_strategy_round_trip_with_native_effort() {
         plan
     );
 }
+
+#[test]
+fn validates_task_requirements_against_reported_metadata() {
+    use arma_domain::{
+        Capability, Modality, ModelCompatibilityError as Error, ModelRequirements, ReasoningEffort,
+        UtcTimestamp,
+    };
+
+    let model: ModelDescriptor = serde_json::from_value(json!({
+        "route": route(),
+        "context_window_tokens": 100,
+        "max_output_tokens": 25,
+        "input_modalities": ["text", "image", "provider_extra"],
+        "output_modalities": ["text"],
+        "capabilities": ["tool_calls", "structured_output"],
+        "reasoning": {"offered": ["provider-specific-tier"], "default": null},
+        "availability": "listed",
+        "provenance": {"source": "provider_reported", "method": "test", "observed_at": 123}
+    }))
+    .unwrap();
+    let task = ModelRequirements {
+        input_tokens: 75,
+        output_tokens: 25,
+        input_modalities: vec![Modality::Image, Modality::Other("provider_extra".into())],
+        output_modalities: vec![Modality::Text],
+        capabilities: vec![Capability::ToolCalls, Capability::StructuredOutput],
+        reasoning_effort: Some(ReasoningEffort("provider-specific-tier".into())),
+    };
+    assert_eq!(model.validate_task(&task), Ok(()));
+    assert_eq!(
+        model.observation_age_ms(UtcTimestamp::from_unix_millis(183)),
+        Some(60)
+    );
+    assert_eq!(
+        model.observation_age_ms(UtcTimestamp::from_unix_millis(122)),
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<ModelDescriptor>(serde_json::to_value(&model).unwrap()).unwrap(),
+        model
+    );
+    for (task, expected) in [
+        (
+            ModelRequirements {
+                input_tokens: 76,
+                ..task.clone()
+            },
+            Error::TokenLimit("context window"),
+        ),
+        (
+            ModelRequirements {
+                input_tokens: u64::MAX,
+                ..task.clone()
+            },
+            Error::TokenLimit("context window"),
+        ),
+        (
+            ModelRequirements {
+                input_tokens: 74,
+                output_tokens: 26,
+                ..task.clone()
+            },
+            Error::TokenLimit("output limit"),
+        ),
+        (
+            ModelRequirements {
+                input_modalities: vec![Modality::Audio],
+                ..task.clone()
+            },
+            Error::Unsupported("input modalities"),
+        ),
+        (
+            ModelRequirements {
+                output_modalities: vec![Modality::Image],
+                ..task.clone()
+            },
+            Error::Unsupported("output modalities"),
+        ),
+        (
+            ModelRequirements {
+                capabilities: vec![Capability::NativeSessionResume],
+                ..task.clone()
+            },
+            Error::Unsupported("capabilities"),
+        ),
+        (
+            ModelRequirements {
+                reasoning_effort: Some(ReasoningEffort("high".into())),
+                ..task.clone()
+            },
+            Error::Unsupported("reasoning effort"),
+        ),
+    ] {
+        assert_eq!(model.validate_task(&task), Err(expected));
+    }
+}
+
+#[test]
+fn distinguishes_unknown_unsupported_and_unavailable() {
+    use arma_domain::{
+        Capability, ModelAvailability, ModelCompatibilityError as Error, ModelRequirements,
+        UtcTimestamp,
+    };
+
+    let mut model: ModelDescriptor = serde_json::from_value(json!({ "route": route() })).unwrap();
+    let task = ModelRequirements {
+        capabilities: vec![Capability::StructuredOutput],
+        ..ModelRequirements::default()
+    };
+    assert_eq!(
+        model.validate_task(&task),
+        Err(Error::Unknown("capabilities"))
+    );
+    assert_eq!(
+        model.observation_age_ms(UtcTimestamp::from_unix_millis(0)),
+        None
+    );
+    let serialized = serde_json::to_value(&model).unwrap();
+    for field in [
+        "input_modalities",
+        "output_modalities",
+        "availability",
+        "provenance",
+    ] {
+        assert_eq!(serialized.get(field), Some(&Value::Null));
+    }
+
+    model.capabilities = Some(vec![Capability::ToolCalls]);
+    assert_eq!(
+        model.validate_task(&task),
+        Err(Error::Unsupported("capabilities"))
+    );
+    model.availability = Some(ModelAvailability::Unavailable);
+    assert_eq!(
+        model.validate_task(&ModelRequirements::default()),
+        Err(Error::Unavailable)
+    );
+}

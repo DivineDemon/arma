@@ -100,7 +100,7 @@ fn migration_dry_run_leaves_supported_and_incompatible_sources_unchanged() {
     store
         .connection()
         .execute_batch(
-            "DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints;
+            "DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints;
          DELETE FROM schema_migrations WHERE version >= 8;
          PRAGMA user_version = 7;",
         )
@@ -108,7 +108,7 @@ fn migration_dry_run_leaves_supported_and_incompatible_sources_unchanged() {
     drop(store);
     let before = fs::read(&db).unwrap();
     let dry_run = succeed("migrate", &[Path::new("--dry-run"), &source]);
-    assert!(dry_run.contains("schema 7 to 10"));
+    assert!(dry_run.contains("schema 7 to 11"));
     assert_eq!(fs::read(&db).unwrap(), before);
 
     let store = dirs.open_user().unwrap();
@@ -147,4 +147,40 @@ fn succeed(command: &str, arguments: &[&Path]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn verifies_and_restores_backups_from_before_smoke_claims() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("source");
+    let restored_root = temp.path().join("restored");
+    let backup = temp.path().join("backup");
+    let dirs = StateDirs::with_root(&root).unwrap();
+    let store = dirs.open_user().unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "DROP TABLE provider_smoke_claims;
+         DELETE FROM schema_migrations WHERE version = 11;
+         PRAGMA user_version = 10;",
+        )
+        .unwrap();
+    drop(store);
+
+    succeed("backup", &[&root.join("user"), &backup]);
+    succeed("verify", &[&backup]);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&restored_root)
+        .unwrap();
+    succeed("restore", &[&backup, &restored_root.join("user")]);
+    let restored = StateDirs::with_root(restored_root)
+        .unwrap()
+        .open_user()
+        .unwrap();
+    let version: i64 = restored
+        .connection()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 11);
 }

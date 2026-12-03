@@ -362,10 +362,14 @@ fn execution_profile_checks_account_and_exact_effort() {
             models: vec![ModelDescriptor {
                 route,
                 display_name: None,
+                input_modalities: None,
+                output_modalities: None,
                 context_window_tokens: None,
                 max_output_tokens: None,
                 capabilities: None,
                 prices: None,
+                availability: None,
+                provenance: None,
                 reasoning: Some(ReasoningOptions {
                     offered: vec![ReasoningEffort("high".into())],
                     default: Some(ReasoningEffort("high".into())),

@@ -7,8 +7,8 @@ use std::{
 };
 
 use arma_domain::{
-    CatalogSnapshot, ModelDescriptor, ModelId, ModelRoute, ProviderAccountId, ProviderId,
-    ReasoningEffort,
+    CatalogSnapshot, ModelAvailability, ModelDescriptor, ModelId, ModelRoute, ProviderAccountId,
+    ProviderId, ReasoningEffort,
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -135,6 +135,7 @@ fn read_models(
     let text = str::from_utf8(bytes).map_err(|_| CatalogError::InvalidCatalog)?;
     let mut seen = HashSet::new();
     let mut models = Vec::new();
+    let provenance = crate::catalog::reported_catalog("agy models");
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (id, label) = line.split_once('\t').ok_or(CatalogError::InvalidCatalog)?;
         let label = label.trim();
@@ -156,10 +157,14 @@ fn read_models(
             },
             display_name: Some(label.into()),
             reasoning: None,
+            input_modalities: None,
+            output_modalities: None,
             capabilities: None,
             context_window_tokens: None,
             max_output_tokens: None,
             prices: None,
+            availability: Some(ModelAvailability::Listed),
+            provenance: provenance.clone(),
         });
     }
     Ok(CatalogSnapshot {

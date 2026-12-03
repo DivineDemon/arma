@@ -5,7 +5,7 @@
 //! identity groups aliases for quota attribution and does not copy those
 //! facts between routes or revisions.
 
-use std::collections::HashMap;
+use std::{cmp::Ordering, collections::HashMap};
 
 use arma_domain::{
     BillingIdentity, EvidenceSource, Measurement, ModelId, PriceQuote, PriceUnit, Provenance,
@@ -179,7 +179,13 @@ impl IdentityRegistry {
             });
         let mut changed = false;
         changed |= merge_billing(&mut next.billing, observation.billing)?;
-        changed |= merge_latency(&mut next.latency, observation.latency)?;
+        changed |= merge_fact(&mut next.latency, observation.latency, "latency", |fact| {
+            (
+                latency_rank(fact.provenance.source),
+                fact.provenance.observed_at,
+                fact.value.is_some(),
+            )
+        })?;
         changed |= merge_authoritative(&mut next.pricing, observation.pricing, "pricing")?;
         changed |= merge_authoritative(
             &mut next.eligibility,
@@ -342,8 +348,8 @@ fn authority_rank(source: EvidenceSource) -> u8 {
     }
 }
 
-/// A harness sample outranks an advertised or derived latency. An explicit
-/// unknown never erases a known sample.
+/// A harness sample outranks an advertised or derived latency. At the same
+/// source rank, newer evidence wins. A sample resolves a tied unknown.
 fn latency_rank(source: EvidenceSource) -> u8 {
     match source {
         EvidenceSource::LocallyMeasured => 3,
@@ -374,115 +380,43 @@ fn merge_authoritative<T: PartialEq>(
     incoming: Fact<T>,
     field: &'static str,
 ) -> Result<bool, IdentityError> {
-    let (incoming_value, provenance) = match incoming {
-        Fact::Absent => return Ok(false),
-        Fact::Unknown { provenance } => (None, provenance),
-        Fact::Known { value, provenance } => (Some(value), provenance),
-    };
-    let Some(current) = slot.as_ref() else {
-        *slot = Some(Annotated {
-            value: incoming_value,
-            provenance,
-        });
-        return Ok(true);
-    };
-    match compare_rank(
-        authority_rank(provenance.source),
-        &provenance,
-        authority_rank(current.provenance.source),
-        &current.provenance,
-    ) {
-        RankOrder::Lose => Ok(false),
-        RankOrder::Tie if current.value == incoming_value => Ok(false),
-        RankOrder::Tie => Err(IdentityError::Conflict { field }),
-        RankOrder::Win => {
-            *slot = Some(Annotated {
-                value: incoming_value,
-                provenance,
-            });
-            Ok(true)
-        }
-    }
+    merge_fact(slot, incoming, field, |fact| {
+        (
+            authority_rank(fact.provenance.source),
+            fact.provenance.observed_at,
+        )
+    })
 }
 
-fn merge_latency(
-    slot: &mut Option<Annotated<Measurement<u64>>>,
-    incoming: Fact<Measurement<u64>>,
+fn merge_fact<T: PartialEq, R: Ord>(
+    slot: &mut Option<Annotated<T>>,
+    incoming: Fact<T>,
+    field: &'static str,
+    rank: impl Fn(&Annotated<T>) -> R,
 ) -> Result<bool, IdentityError> {
-    let (incoming_value, provenance) = match incoming {
+    let incoming = match incoming {
         Fact::Absent => return Ok(false),
-        Fact::Unknown { provenance } => (None, provenance),
-        Fact::Known { value, provenance } => (Some(value), provenance),
-    };
-    let Some(current) = slot.as_ref() else {
-        *slot = Some(Annotated {
-            value: incoming_value,
+        Fact::Unknown { provenance } => Annotated {
+            value: None,
             provenance,
-        });
-        return Ok(true);
+        },
+        Fact::Known { value, provenance } => Annotated {
+            value: Some(value),
+            provenance,
+        },
     };
-    if incoming_value.is_none() {
-        return Ok(false);
-    }
-    // A weaker or older claim must not replace an explicit unknown sample.
-    // At the same rank and time, a known sample fills that unknown.
-    if current.value.is_none() {
-        return match compare_rank(
-            latency_rank(provenance.source),
-            &provenance,
-            latency_rank(current.provenance.source),
-            &current.provenance,
-        ) {
-            RankOrder::Lose => Ok(false),
-            RankOrder::Win | RankOrder::Tie => {
-                *slot = Some(Annotated {
-                    value: incoming_value,
-                    provenance,
-                });
-                Ok(true)
+    if let Some(current) = slot.as_ref() {
+        match rank(&incoming).cmp(&rank(current)) {
+            Ordering::Less => return Ok(false),
+            Ordering::Equal if current.value != incoming.value => {
+                return Err(IdentityError::Conflict { field });
             }
-        };
-    }
-    match compare_rank(
-        latency_rank(provenance.source),
-        &provenance,
-        latency_rank(current.provenance.source),
-        &current.provenance,
-    ) {
-        RankOrder::Lose => Ok(false),
-        RankOrder::Tie if current.value == incoming_value => Ok(false),
-        RankOrder::Tie => Err(IdentityError::Conflict { field: "latency" }),
-        RankOrder::Win => {
-            *slot = Some(Annotated {
-                value: incoming_value,
-                provenance,
-            });
-            Ok(true)
+            Ordering::Equal if current.provenance.method <= incoming.provenance.method => {
+                return Ok(false);
+            }
+            Ordering::Equal | Ordering::Greater => {}
         }
     }
-}
-
-enum RankOrder {
-    Win,
-    Lose,
-    Tie,
-}
-
-fn compare_rank(
-    incoming_rank: u8,
-    incoming: &Provenance,
-    current_rank: u8,
-    current: &Provenance,
-) -> RankOrder {
-    if incoming_rank > current_rank {
-        RankOrder::Win
-    } else if incoming_rank < current_rank {
-        RankOrder::Lose
-    } else if incoming.observed_at > current.observed_at {
-        RankOrder::Win
-    } else if incoming.observed_at < current.observed_at {
-        RankOrder::Lose
-    } else {
-        RankOrder::Tie
-    }
+    *slot = Some(incoming);
+    Ok(true)
 }

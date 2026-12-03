@@ -734,3 +734,45 @@ fn canonical_metadata_round_trips() {
     let decoded: CanonicalMetadata = serde_json::from_value(encoded).unwrap();
     assert_eq!(decoded, metadata);
 }
+
+#[test]
+fn latency_merge_agrees_when_observations_arrive_out_of_order() {
+    let route = identity(
+        "openrouter",
+        account("0000000000a1"),
+        "baidu",
+        "author/model",
+        "catalog-1",
+    );
+    let known = observation(
+        route.clone(),
+        None,
+        Fact::Known {
+            value: Measurement::Exact { value: 40 },
+            provenance: provenance(EvidenceSource::LocallyMeasured, "turn-latency", 4),
+        },
+        Fact::Absent,
+        Fact::Absent,
+        1,
+    );
+    let unknown = observation(
+        route.clone(),
+        None,
+        Fact::Unknown {
+            provenance: provenance(EvidenceSource::LocallyMeasured, "turn-latency", 5),
+        },
+        Fact::Absent,
+        Fact::Absent,
+        1,
+    );
+
+    let mut in_order = IdentityRegistry::new();
+    in_order.observe(known.clone()).unwrap();
+    in_order.observe(unknown.clone()).unwrap();
+    let mut out_of_order = IdentityRegistry::new();
+    out_of_order.observe(unknown).unwrap();
+    out_of_order.observe(known).unwrap();
+
+    assert_eq!(in_order.get(&route), out_of_order.get(&route));
+    assert!(latency_of(in_order.get(&route).unwrap()).is_none());
+}

@@ -13,15 +13,20 @@ import time
 from pathlib import Path
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "providers"
+# Pin the original P00 workload so added protocol captures do not change it.
+CAPTURES = (
+    "antigravity/1.5.20/protocol.json",
+    "codex/0.172.0/protocol.json",
+    "opencode/2.4.2/protocol.json",
+    "openrouter/v1/protocol.json",
+)
 RUNS = 20
 EVENTS = 10_000
 
 
 def measure():
     start = time.perf_counter()
-    captures = sorted(FIXTURES.glob("*/*/protocol.json"))
-    assert len(captures) == 4
-    payloads = [capture.read_bytes() for capture in captures]
+    payloads = [(FIXTURES / capture).read_bytes() for capture in CAPTURES]
     for payload in payloads:
         json.loads(payload)
     decode_ms = (time.perf_counter() - start) * 1000

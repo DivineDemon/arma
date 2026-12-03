@@ -11,6 +11,9 @@ use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderNam
 
 use super::*;
 
+#[path = "../../tests/support/s06.rs"]
+mod s06;
+
 fn client(key: Option<&str>) -> OpenRouterClient {
     OpenRouterClient::new(
         ProviderAccount {
@@ -164,6 +167,26 @@ async fn catalog_preserves_paid_and_free_variants_and_rebuilds_page_urls() {
             .collect::<Vec<_>>(),
         [67_500, 0]
     );
+    let paid = &catalog.snapshot.models[0];
+    assert_eq!(
+        paid.input_modalities.as_deref(),
+        Some([Modality::Image, Modality::Text, Modality::Video].as_slice())
+    );
+    assert_eq!(
+        paid.output_modalities.as_deref(),
+        Some([Modality::Text].as_slice())
+    );
+    assert_eq!(paid.availability, Some(ModelAvailability::Listed));
+    let provenance = paid.provenance.as_ref().unwrap();
+    assert_eq!(provenance.method, "models/user");
+    assert_eq!(
+        provenance.source,
+        arma_domain::EvidenceSource::ProviderReported
+    );
+    assert!(paid.prices.as_ref().unwrap().contains(&PriceQuote {
+        unit: PriceUnit::CacheReadToken,
+        pico_usd: 37_500,
+    }));
     assert_eq!(decimal_pico("0.0000000000001"), None);
     assert_eq!(decimal_pico("0.0000000000000"), Some(0));
     server.join().unwrap();
@@ -924,8 +947,8 @@ async fn chat_stream_accepts_usage_trailer_with_repeated_finish() {
     let mut client = client(Some("synthetic"));
     let body = concat!(
         "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\n",
-        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}]}\n\n",
-        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5,\"cost\":0,\"is_byok\":false}}\n\n",
+        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":2},\"cost\":0,\"is_byok\":false}}\n\n",
+        "data: {\"id\":\"gen-trailer\",\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":1,\"total_tokens\":5,\"prompt_tokens_details\":{\"cache_write_tokens\":0}}}\n\n",
         "data: [DONE]\n\n",
     );
     let server = mock_chat(&mut client, 200, body, |_| {});
@@ -959,10 +982,31 @@ async fn chat_stream_accepts_usage_trailer_with_repeated_finish() {
     assert_eq!(text, "OK");
     let done = finished.expect("finished");
     assert_eq!(done.finish_reason, FinishReason::Stop);
-    assert_eq!(
-        done.usage.as_ref().unwrap().cost.as_ref().unwrap().as_str(),
-        "0"
+    let usage = done.usage.unwrap();
+    assert!(chat::reported_zero(usage.cost.as_ref().unwrap()));
+    assert_eq!(usage.is_byok, Some(false));
+    assert_eq!(usage.prompt_tokens, Some(4));
+    assert_eq!(usage.completion_tokens, Some(1));
+    let details = usage.prompt_tokens_details.unwrap();
+    assert_eq!(details.cached_tokens, Some(2));
+    assert_eq!(details.cache_write_tokens, Some(0));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn rejects_conflicting_stream_finish_reasons() {
+    let mut client = client(Some("synthetic"));
+    let body = concat!(
+        "data: {\"model\":\"google/gemma-4-26b-a4b-it:free\",\"provider\":\"Google AI Studio\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n",
     );
+    let server = mock_chat(&mut client, 200, body, |_| {});
+    let mut stream = begin_chat(&client).await.unwrap();
+    assert!(matches!(
+        stream.receive().await,
+        Err(ChatError::InvalidStream)
+    ));
     server.join().unwrap();
 }
 
@@ -976,12 +1020,8 @@ async fn live_zero_cost_chat_smoke() {
     );
     let key = std::env::var("OPENROUTER_API_KEY").expect("OPENROUTER_API_KEY");
     let client = client(Some(&key));
-    let key = client.current_key().await.unwrap();
-    let workspace_id = key
-        .workspace_id
-        .filter(|id| !id.trim().is_empty())
-        .expect("authorized key must report a workspace");
-    assert_eq!(key.is_management_key, Some(false));
+    let workspace_id = std::env::var("ARMA_OPENROUTER_VERIFIED_WORKSPACE")
+        .expect("set the independently verified public-only workspace ID");
     let model = std::env::var("ARMA_OPENROUTER_MODEL")
         .unwrap_or_else(|_| "google/gemma-4-26b-a4b-it:free".into());
     let endpoint =
@@ -999,6 +1039,7 @@ async fn live_zero_cost_chat_smoke() {
         provider_id: client.account.provider_id.clone(),
         model_id: ModelId(model),
     };
+    let claim = s06::SmokeClaim::acquire("openrouter");
     let mut stream = client
         .stream_chat(ChatRequest {
             route: &route,
@@ -1020,27 +1061,30 @@ async fn live_zero_cost_chat_smoke() {
             ChatEvent::Finished(done) => finished = Some(done),
         }
     }
-    assert!(!text.trim().is_empty());
+    assert_eq!(text.trim(), "OK");
     let done = finished.expect("finished");
     assert_eq!(done.finish_reason, FinishReason::Stop);
     assert!(done.tool_calls.is_empty());
-    if let Some(usage) = &done.usage {
-        assert_ne!(usage.is_byok, Some(true));
-        if let Some(cost) = &usage.cost {
-            assert!(
-                cost.as_str()
-                    .split(['e', 'E'])
-                    .next()
-                    .is_some_and(|mantissa| {
-                        mantissa
-                            .bytes()
-                            .all(|byte| matches!(byte, b'-' | b'.' | b'0'))
-                    })
-            );
-        }
-    }
+    let usage = done.usage.expect("live smoke requires reported usage");
+    assert_ne!(usage.is_byok, Some(true));
+    assert!(chat::reported_zero(
+        usage.cost.as_ref().expect("reported cost")
+    ));
+    assert!(
+        usage.completion_tokens.is_some_and(|tokens| tokens <= 8),
+        "live smoke requires a reported completion count within the cap"
+    );
+    assert!(
+        stream
+            .metadata()
+            .generation_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty()),
+        "live smoke requires a generation ID"
+    );
     assert_eq!(
         stream.metadata().model.as_deref(),
         Some(route.model_id.0.as_str())
     );
+    claim.verify();
 }

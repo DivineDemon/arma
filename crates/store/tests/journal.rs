@@ -254,7 +254,7 @@ fn upgrades_a_version_one_database() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     let history: (String, String) = connection
         .query_row(
             "SELECT (SELECT applied_at FROM schema_migrations WHERE version = 1),
@@ -325,7 +325,7 @@ fn populated_v2_journal_migrates_and_replays_without_redelivery() {
     }
     drop(db);
     let before = fs::read(&path).unwrap();
-    assert_eq!(arma_store::dry_run_migrations(&user).unwrap(), (2, 10));
+    assert_eq!(arma_store::dry_run_migrations(&user).unwrap(), (2, 11));
     assert_eq!(fs::read(&path).unwrap(), before);
     let dirs = StateDirs::with_root(root).unwrap();
     let mut store = dirs.open_user().unwrap();

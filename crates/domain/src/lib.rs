@@ -25,9 +25,10 @@ pub use lifecycle::{
 mod routing;
 
 pub use routing::{
-    AdapterKind, BillingIdentity, Capability, ModelDescriptor, ModelId, ModelRoute, PriceQuote,
-    PriceUnit, ProviderAccount, ProviderId, QuotaBucketKey, ReasoningEffort, ReasoningOptions,
-    Role, RolePolicy, StrategyKind, StrategyPlan,
+    AdapterKind, BillingIdentity, Capability, Modality, ModelAvailability, ModelCompatibilityError,
+    ModelDescriptor, ModelId, ModelRequirements, ModelRoute, PriceQuote, PriceUnit,
+    ProviderAccount, ProviderId, QuotaBucketKey, ReasoningEffort, ReasoningOptions, Role,
+    RolePolicy, StrategyKind, StrategyPlan,
 };
 
 mod evidence;

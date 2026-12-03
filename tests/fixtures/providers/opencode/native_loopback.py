@@ -86,8 +86,8 @@ def chunk(delta, reason=None, usage=None):
 def main():
     binary = Path(shutil.which("opencode")).resolve()
     version = subprocess.check_output([binary, "--version"], text=True, timeout=5).strip()
-    assert version == "opencode v2.4.3", version
-    workspace = Path(__file__).resolve().parents[5]
+    assert version in {"opencode v2.4.3", "opencode v2.4.4"}, version
+    workspace = Path(__file__).resolve().parents[4]
     with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(("127.0.0.1", 0), ScriptedModel) as server:
         root = Path(temporary).resolve()
         repo, worktree, account, scratch = (root / name for name in ("repo", "worktree", "account", "tmp"))

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 const V242: &str = include_str!("../../../tests/fixtures/providers/opencode/2.4.2/protocol.json");
 const V243: &str = include_str!("../../../tests/fixtures/providers/opencode/2.4.3/protocol.json");
 
+const V244: &str = include_str!("../../../tests/fixtures/providers/opencode/2.4.4/protocol.json");
+
 fn frames(recording: &str) -> [Value; 4] {
     let fixture: Value = serde_json::from_str(recording).unwrap();
     std::array::from_fn(|index| fixture["observed"]["acp"][index]["message"].clone())
@@ -54,7 +56,7 @@ fn server(home: &Path, mut frames: [Value; 4], script: &str) -> Command {
 
 #[tokio::test]
 async fn replays_recorded_handshakes_and_session_setup_for_each_release() {
-    for (version, recording) in [("2.4.2", V242), ("2.4.3", V243)] {
+    for (version, recording) in [("2.4.2", V242), ("2.4.3", V243), ("2.4.4", V244)] {
         let home = tempfile::tempdir().unwrap();
         let transcript = frames(recording);
         let expected_options = transcript[3]["result"]["configOptions"]
@@ -97,7 +99,7 @@ async fn replays_recorded_handshakes_and_session_setup_for_each_release() {
 async fn rejects_unverified_releases_and_newer_wire_versions() {
     let home = tempfile::tempdir().unwrap();
     let mut transcript = frames(V243);
-    transcript[1]["result"]["agentInfo"]["version"] = json!("2.4.4");
+    transcript[1]["result"]["agentInfo"]["version"] = json!("2.4.5");
     let result =
         OpenCodeClient::connect(server(home.path(), transcript, "exit 10"), limits()).await;
     assert!(matches!(result, Err(OpenCodeError::AgentRelease)));

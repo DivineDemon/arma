@@ -42,7 +42,7 @@ fn migration_backfills_events_and_failed_appends_do_not_enqueue() {
     store
         .connection()
         .execute_batch(
-            "DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
+            "DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
              DROP TABLE outbox_consumers; DROP TABLE event_outbox; DROP TABLE attempt_leases;
              DELETE FROM schema_migrations WHERE version >= 7; PRAGMA user_version = 6;",
         )

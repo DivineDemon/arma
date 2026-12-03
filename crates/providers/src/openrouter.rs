@@ -6,8 +6,8 @@ use std::{
 };
 
 use arma_domain::{
-    AdapterKind, Capability, CatalogSnapshot, ModelDescriptor, ModelId, ModelRoute, PriceQuote,
-    PriceUnit, ProviderAccount, Secret,
+    AdapterKind, Capability, CatalogSnapshot, Modality, ModelAvailability, ModelDescriptor,
+    ModelId, ModelRoute, PriceQuote, PriceUnit, Provenance, ProviderAccount, Secret,
 };
 use reqwest::{
     Method, Request, Url,
@@ -184,8 +184,11 @@ impl OpenRouterClient {
             {
                 return Err(OpenRouterError::InvalidResponse);
             }
+            let provenance = crate::catalog::reported_catalog(endpoint);
+            let availability = account_filtered.then_some(ModelAvailability::Listed);
             for model in page.data {
-                let (descriptor, details) = model.normalize(&self.account)?;
+                let (descriptor, details) =
+                    model.normalize(&self.account, availability, provenance.clone())?;
                 if metadata
                     .insert(descriptor.route.model_id.0.clone(), details)
                     .is_some()
@@ -298,8 +301,15 @@ struct NativeModel {
     canonical_slug: Option<String>,
     context_length: Option<NonZeroU64>,
     top_provider: Option<TopProvider>,
+    architecture: Option<Architecture>,
     supported_parameters: Option<Vec<String>>,
     pricing: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+struct Architecture {
+    input_modalities: Option<Vec<Modality>>,
+    output_modalities: Option<Vec<Modality>>,
 }
 
 #[derive(Deserialize)]
@@ -311,6 +321,8 @@ impl NativeModel {
     fn normalize(
         self,
         account: &ProviderAccount,
+        availability: Option<ModelAvailability>,
+        provenance: Option<Provenance>,
     ) -> Result<(ModelDescriptor, ModelMetadata), OpenRouterError> {
         if !valid_model_id(&self.id) {
             return Err(OpenRouterError::InvalidResponse);
@@ -335,6 +347,8 @@ impl NativeModel {
                 [
                     ("prompt", PriceUnit::InputToken),
                     ("completion", PriceUnit::OutputToken),
+                    ("input_cache_read", PriceUnit::CacheReadToken),
+                    ("input_cache_write", PriceUnit::CacheWriteToken),
                     ("request", PriceUnit::Request),
                     ("image", PriceUnit::Image),
                 ]
@@ -345,6 +359,7 @@ impl NativeModel {
                 })
                 .collect()
             });
+        let architecture = self.architecture.unwrap_or_default();
         Ok((
             ModelDescriptor {
                 route: ModelRoute {
@@ -357,9 +372,13 @@ impl NativeModel {
                 max_output_tokens: self
                     .top_provider
                     .and_then(|provider| provider.max_completion_tokens),
+                input_modalities: architecture.input_modalities,
+                output_modalities: architecture.output_modalities,
                 capabilities,
                 reasoning: None,
                 prices,
+                availability,
+                provenance,
             },
             ModelMetadata {
                 canonical_slug: self.canonical_slug,

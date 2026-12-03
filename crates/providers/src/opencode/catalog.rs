@@ -3,8 +3,8 @@
 use std::{collections::HashSet, process::Command};
 
 use arma_domain::{
-    AdapterKind, CatalogSnapshot, ModelDescriptor, ModelId, ModelRoute, ProviderAccount,
-    ReasoningEffort, ReasoningOptions,
+    AdapterKind, CatalogSnapshot, ModelAvailability, ModelDescriptor, ModelId, ModelRoute,
+    ProviderAccount, ReasoningEffort, ReasoningOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -131,6 +131,7 @@ async fn read_models(
     let picker = selection(initial, "model")?.ok_or(CatalogError::InvalidPicker)?;
     let mut seen = HashSet::new();
     let mut models = Vec::with_capacity(picker.options.len());
+    let provenance = crate::catalog::reported_catalog("ACP model picker");
     for choice in &picker.options {
         let model_id = ModelId(choice.value.clone());
         if provider_route(&model_id).is_none() || !seen.insert(&choice.value) {
@@ -167,9 +168,13 @@ async fn read_models(
             display_name: Some(choice.name.clone()),
             context_window_tokens: None,
             max_output_tokens: None,
+            input_modalities: None,
+            output_modalities: None,
             capabilities: None,
             reasoning,
             prices: None,
+            availability: Some(ModelAvailability::Listed),
+            provenance: provenance.clone(),
         });
     }
     Ok(models)

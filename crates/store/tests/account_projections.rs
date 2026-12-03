@@ -2,10 +2,11 @@ use std::num::NonZeroU64;
 
 use arma_domain::{
     AdapterKind, AttemptId, CatalogSnapshot, CorrelationId, EventId, EventPayload, EventSequence,
-    EventStreamId, EvidenceSource, EvidenceUnit, IdempotencyKey, Measurement, ModelDescriptor,
-    ModelId, ModelRoute, Observation, ProjectId, Provenance, ProviderAccount, ProviderAccountId,
-    ProviderId, Quantity, QuotaEvidence, Reservation, ReservationId, ReservationState, RunEvent,
-    SchemaVersion, UsageEvidence, UsageScope, UtcTimestamp,
+    EventStreamId, EvidenceSource, EvidenceUnit, IdempotencyKey, Measurement, Modality,
+    ModelAvailability, ModelDescriptor, ModelId, ModelRoute, Observation, ProjectId, Provenance,
+    ProviderAccount, ProviderAccountId, ProviderId, Quantity, QuotaEvidence, Reservation,
+    ReservationId, ReservationState, RunEvent, SchemaVersion, UsageEvidence, UsageScope,
+    UtcTimestamp,
 };
 use arma_store::{StateDirs, Store, StoreError};
 
@@ -41,11 +42,15 @@ fn restores_account_scoped_observations_and_catalog_history() {
     let model = |account_id, name: &str| ModelDescriptor {
         route: route(account_id),
         display_name: Some(name.into()),
+        input_modalities: None,
+        output_modalities: None,
         context_window_tokens: None,
         max_output_tokens: None,
         capabilities: None,
         reasoning: None,
         prices: None,
+        availability: None,
+        provenance: None,
     };
     let observation = Observation {
         measurement: Measurement::Unknown,
@@ -94,7 +99,17 @@ fn restores_account_scoped_observations_and_catalog_history() {
         models: vec![model(first, "first")],
     };
     let latest = CatalogSnapshot {
-        models: vec![model(first, "updated")],
+        models: vec![ModelDescriptor {
+            input_modalities: Some(vec![Modality::Text]),
+            output_modalities: Some(vec![Modality::Text]),
+            availability: Some(ModelAvailability::Listed),
+            provenance: Some(Provenance {
+                source: EvidenceSource::ProviderReported,
+                method: "fixture catalog".into(),
+                observed_at: at,
+            }),
+            ..model(first, "updated")
+        }],
         ..initial.clone()
     };
     for payload in [
@@ -158,7 +173,7 @@ fn restores_account_scoped_observations_and_catalog_history() {
                 reservation
             );
             for (account, descriptor) in [
-                (first, model(first, "updated")),
+                (first, latest.models[0].clone()),
                 (second, model(second, "second")),
             ] {
                 assert_eq!(
