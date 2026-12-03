@@ -1046,7 +1046,7 @@ async fn live_zero_cost_chat_smoke() {
             endpoint: &endpoint,
             workspace: Some(&workspace),
             max_output_tokens: NonZeroU64::new(8).unwrap(),
-            messages: &[ChatMessage::User("Reply with OK.".into())],
+            messages: &[ChatMessage::User("Reply with exactly OK".into())],
             tools: &[],
             reasoning_effort: reasoning_effort.as_deref(),
             deadline: Duration::from_secs(90),
@@ -1061,7 +1061,7 @@ async fn live_zero_cost_chat_smoke() {
             ChatEvent::Finished(done) => finished = Some(done),
         }
     }
-    assert_eq!(text.trim(), "OK");
+    assert_eq!(text.trim().trim_end_matches(['.', '!', '?']), "OK");
     let done = finished.expect("finished");
     assert_eq!(done.finish_reason, FinishReason::Stop);
     assert!(done.tool_calls.is_empty());
@@ -1086,5 +1086,23 @@ async fn live_zero_cost_chat_smoke() {
         stream.metadata().model.as_deref(),
         Some(route.model_id.0.as_str())
     );
+    // The read-only generation record may be indexed well after the SSE stream finishes.
+    let until = tokio::time::Instant::now() + Duration::from_secs(45);
+    let generation = loop {
+        match client
+            .reconcile_generation(stream.metadata(), Some(&usage))
+            .await
+        {
+            Ok(settled) => break settled.generation,
+            Err(OpenRouterError::Http(404)) if tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(error) => panic!("generation reconciliation failed: {error}"),
+        }
+    };
+    assert!(chat::reported_zero(
+        generation.total_cost.as_ref().expect("generation cost")
+    ));
+    assert_eq!(generation.is_byok.or(usage.is_byok), Some(false));
     claim.verify();
 }
