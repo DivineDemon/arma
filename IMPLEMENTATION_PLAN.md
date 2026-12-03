@@ -434,8 +434,9 @@ Every numbered task is one bounded work unit. **Run the tasks within each phase 
 - [x] **P06.07 — Implement OpenRouter streaming chat/inference transport with finish reasons, usage, tool calls and provider metadata.** `SH`\
   **Acceptance/proof:** SSE fixture covers chunked arguments, malformed deltas, provider errors and missing usage.
   The [OpenRouter chat transport](crates/providers/src/openrouter/chat.rs) streams text, retains provider and generation metadata, and validates tool arguments before returning them at completion. Loopback SSE fixtures cover interleaved calls, late and absent usage, malformed and truncated frames, and redacted HTTP and mid-stream failures. Offline checks passed all 168 Rust and seven Python tests. The live spend-safety proof remains part of the later gate.
-- [ ] **P06.08 — Implement direct model tool-call loop against typed tool runtime including multi-tool dispatch, result encoding and iterative continuation.** `SH`  
+- [x] **P06.08 — Implement direct model tool-call loop against typed tool runtime including multi-tool dispatch, result encoding and iterative continuation.** `SH`\
   **Acceptance/proof:** Fake test executes search/edit/verify with call correlation and bounded loop; duplicate tool call never reruns effect.
+  The [engine tool loop](crates/engine/src/direct.rs) correlates typed results, requires admission for every model round, and bounds rounds, calls and output. The fake model drove real search, write and read verification in a disposable project. Tests also covered duplicate effects across rounds and invocations sharing a registry, malformed arguments, unknown spend denial and the round limit. Offline checks passed all 172 Rust and seven Python tests.
 - [ ] **P06.09 — Implement OpenRouter generation usage reconciliation and documented rate-limit/Retry-After signal parsing.** `SM`  
   **Acceptance/proof:** Tests distinguish shared free request windows, upstream limits, account credit limits and reported versus estimated token totals.
 - [ ] **P06.10 — Implement OpenRouter strict zero-cost eligible endpoint filtering and disable paid fallback unless explicitly authorized.** `SH`  

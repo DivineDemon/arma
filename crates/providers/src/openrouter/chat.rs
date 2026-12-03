@@ -55,6 +55,31 @@ pub struct ChatToolCall {
     arguments_json: String,
 }
 
+impl ChatToolCall {
+    pub fn from_arguments(
+        id: String,
+        name: String,
+        arguments_json: String,
+    ) -> Result<Self, ChatError> {
+        if id.trim().is_empty() || name.trim().is_empty() {
+            return Err(ChatError::InvalidStream);
+        }
+        let arguments =
+            serde_json::from_str(&arguments_json).map_err(|_| ChatError::InvalidStream)?;
+        Ok(Self {
+            id,
+            name,
+            arguments,
+            arguments_json,
+        })
+    }
+
+    /// Original JSON for the typed runtime decoder, including duplicate keys.
+    pub fn arguments_json(&self) -> &str {
+        &self.arguments_json
+    }
+}
+
 impl ChatMessage {
     fn to_wire(&self) -> Value {
         match self {
@@ -109,7 +134,7 @@ pub enum ChatError {
     Transport(#[from] TransportError),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ChatMetadata {
     pub generation_id: Option<String>,
     pub model: Option<String>,
@@ -455,13 +480,11 @@ impl PartialCall {
     }
 
     fn finish(self) -> Result<ChatToolCall, ChatError> {
-        Ok(ChatToolCall {
-            id: self.id.ok_or(ChatError::InvalidStream)?,
-            name: self.name.ok_or(ChatError::InvalidStream)?,
-            arguments: serde_json::from_str(&self.arguments)
-                .map_err(|_| ChatError::InvalidStream)?,
-            arguments_json: self.arguments,
-        })
+        ChatToolCall::from_arguments(
+            self.id.ok_or(ChatError::InvalidStream)?,
+            self.name.ok_or(ChatError::InvalidStream)?,
+            self.arguments,
+        )
     }
 }
 

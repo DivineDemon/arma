@@ -56,6 +56,16 @@ identifiers!(
     VerificationId,
 );
 
+impl ToolCallId {
+    /// Build a stable call identity from an application-defined digest prefix.
+    pub fn from_digest_prefix(mut bytes: [u8; 16]) -> Self {
+        // Select the RFC 9562 application-defined version and variant.
+        bytes[6] = (bytes[6] & 0x0f) | 0x80;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Self(Uuid::from_bytes(bytes))
+    }
+}
+
 /// UTC time encoded as signed Unix epoch milliseconds.
 /// Negative values represent instants before 1970-01-01T00:00:00Z.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

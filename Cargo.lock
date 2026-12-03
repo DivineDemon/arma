@@ -58,8 +58,10 @@ version = "0.1.0"
 dependencies = [
  "arma-domain",
  "arma-providers",
+ "arma-runtime",
  "arma-store",
  "futures-util",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
