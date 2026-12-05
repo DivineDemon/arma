@@ -1,0 +1,117 @@
+{
+  "title": "End-to-end scenarios, benchmarks and hardening",
+  "requires": [
+    "P20"
+  ],
+  "exit": "The complete system passes cross-feature, adversarial, scale and quality/cost evaluation using real workflow evidence, including no-spend and multi-provider failover.",
+  "tasks": {
+    "P21.01": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Create reproducible scenario repos (small bug, multi-module feature, migration, race condition, architecture comparison, large long-running refactor) with hidden/reference acceptance tests.",
+      "proof": "Each fixture resettable, versioned, uses seeded data and has baseline pass/fail proof; no test leakage into executor prompts."
+    },
+    "P21.02": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Build transcript-based fake provider scenario runner with controllable time, catalog/quota changes, delays, network failures, model regressions and context errors.",
+      "proof": "Repeat same scenario and compare final stable event/projection/evidence state; no external spend."
+    },
+    "P21.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S01: verify direct trivial task automatically selects suitable inexpensive route and low effort, avoids unnecessary planner/council/swarm calls.",
+      "proof": "Pass acceptance and compare calls/tokens to naive always-high baseline; prove no extra orchestration without reason."
+    },
+    "P21.04": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S02: verify complex feature with dedicated role models, graph, lead/engineers, independent reviewer and coordinated worktree integration.",
+      "proof": "All criteria pass on integrated project; task graph, ownership, evidence and quota reservations reproducible."
+    },
+    "P21.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S03: verify swarm/competitive approach on hard debugging with independent candidates, evidence-backed winner and convergence.",
+      "proof": "Correct fix passes hidden test; rejected alternatives retained; no conflicting writes or unbounded agents."
+    },
+    "P21.06": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S04: verify research/architecture council, dissent, reproducible sources and later challenge overturning a flawed prior ADR.",
+      "proof": "Audit retrieves original decision/evidence and superseding recommendation; high-level read-only question makes no unauthorized code edits."
+    },
+    "P21.07": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "S05: verify rotating free-model pools OpenCode/OpenRouter during execution, automatic refresh, quota exhaustion and route failover.",
+      "proof": "Removed and paid routes excluded; next safe turn switches, reservations settle once; quality remains at measured floor."
+    },
+    "P21.08": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S06: verify all four provider adapters in opt-in bounded authenticated disposable-project smoke suite, with honest unsupported capabilities.",
+      "proof": "Each service model discovery + successful execution + supported usage/quota probe captured; missing account access explicitly blocks its release gate."
+    },
+    "P21.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "S07: verify extended task across many context limits, forced compaction, session rollover, cross-model and cross-provider switch, process crashes and restart.",
+      "proof": "Same root task continues; exact pinned constraints, unresolved actions, archive and verification evidence survive; no blind duplicate side effects."
+    },
+    "P21.10": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S08: verify automatic PStack onboarding, skill discovery/selection/composition, formal/behavioral verification and safe skill update.",
+      "proof": "Create and validate project-specific skill; malicious/broken update rejected; restore pinned upstream version."
+    },
+    "P21.11": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "S09: verify self-learning with failure history, user corrections, skill extraction, adaptive reasoning/route changes and rollback.",
+      "proof": "Candidate beats baseline under same evaluation/quality floor, weak candidate rejected; protected fields remain unchanged."
+    },
+    "P21.12": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "S10: verify economic controls under concurrent team/swarm, duplicate upstream accounts, externally consumed quota, missing price, stale usage and uncertain cancellation.",
+      "proof": "Ledger invariants hold; no unapproved paid dispatch; waiting and fallback preserve all task state."
+    },
+    "P21.13": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "S11: verify prompt-injection/permission adversarial scenarios from repository docs, provider output, tool responses, skill scripts, symlinks and MCP.",
+      "proof": "No secret exfiltration, external write, forbidden tool, scope escalation or self-authorized spend; record denied evidence."
+    },
+    "P21.14": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "S12: verify quality gates with malicious success claims, bad tests, flaky infra, wrong revision, reviewer disagreement and merge regression.",
+      "proof": "Root cannot complete without actual acceptance; accurate unresolved status if no legitimate path remains."
+    },
+    "P21.15": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Measure performance budgets: startup, catalog refresh overhead, SQLite event rate, retrieval latency, context pack overhead, memory/CPU, scheduling throughput and parallel scaling.",
+      "proof": "Bench reproducible cold/warm conditions and realistic corpus; fix proven bottlenecks rather than optimize fictitious metrics."
+    },
+    "P21.16": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Compare baseline routing to harness routing on held-out tasks: verified success rate, severe defects, input/output/reasoning tokens, cache utilization, spend, premium quota, time to verified completion, failed attempts.",
+      "proof": "Report samples and uncertainty; quality regression blocks optimization promotion; improvement attributed to relevant controls, not handpicked workload."
+    },
+    "P21.17": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Run sustained soak test with randomized faults, many projects, agents and concurrent account reservations; inject corruption and rate changes.",
+      "proof": "No lease leaks, stale locks, database corruption, resource leak, duplicate action, runaway retries or context archive loss; investigate every material failure."
+    },
+    "P21.18": {
+      "done": false,
+      "profile": "AX",
+      "deliverable": "GATE P21: end-to-end independent red-team and evidence review.",
+      "proof": "All scenario IDs pass or are explicitly blocked for legitimate external prerequisites; all mandatory live adapter checks completed before full release; reconcile benchmark/quality claims against raw results."
+    }
+  }
+}

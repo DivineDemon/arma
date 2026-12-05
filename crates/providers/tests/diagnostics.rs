@@ -111,6 +111,8 @@ async fn diagnostics_report_observed_version_auth_feature_and_source_without_sec
 
     let failed = registry.diagnostics(&provider, id, &[]).await.unwrap();
     assert!(matches!(failed.protocol, DiagnosticValue::Failed { .. }));
+    assert!(matches!(failed.health, DiagnosticValue::Failed { .. }));
+    assert!(failed.features.is_empty());
     let encoded = serde_json::to_string(&failed).unwrap();
     assert!(serde_json::from_str::<serde_json::Value>(&encoded).is_ok());
 }

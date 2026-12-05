@@ -409,7 +409,9 @@ impl PipedProcess {
         self.0.terminate()
     }
 
-    pub(crate) fn leader_exited(&mut self) -> io::Result<bool> {
+    /// Observe the leader without reaping it, so remaining group members
+    /// can still be safely terminated on completion, timeout, or drop.
+    pub fn leader_exited(&mut self) -> io::Result<bool> {
         self.0.leader_exited()
     }
 }

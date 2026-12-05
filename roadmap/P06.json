@@ -1,0 +1,123 @@
+{
+  "title": "Antigravity and OpenRouter integrations",
+  "requires": [
+    "P04"
+  ],
+  "exit": "Antigravity native execution and OpenRouter direct inference work with structured streams, safe settings and accurate known/unknown accounting.",
+  "tasks": {
+    "P06.01": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement Antigravity CLI version probe, account/auth discovery and supported headless execution transport.",
+      "proof": "Recorded stream JSON fixture passes; login errors have actionable remediation.",
+      "evidence": [
+        "crates/providers/src/antigravity.rs"
+      ],
+      "record": "The installed signed-in CLI initialized and closed the stream in a disposable workspace without inference."
+    },
+    "P06.02": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement Antigravity model catalog and per-model native thought/effort discovery using installed supported commands.",
+      "proof": "Model aliases/variants normalized; unavailable effort marked unsupported, not silently substituted.",
+      "evidence": [
+        "crates/providers/src/antigravity/catalog.rs"
+      ],
+      "record": "The 1.5.20 fixture verifies variant readback and rejection of unavailable or conflicting effort. The installed CLI updated to 1.5.22, which passed signed-in startup and live catalog and effort discovery without inference."
+    },
+    "P06.03": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement headless Antigravity task run, structured results, cancellation and supported session resume where available.",
+      "proof": "Fixtures cover final events, timeout/partial output and handoff when resume unsupported.",
+      "evidence": [
+        "crates/providers/src/antigravity/turn.rs"
+      ]
+    },
+    "P06.04": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement Antigravity token/credit/quota observations via documented output and safe usage query.",
+      "proof": "Parse structured usage where possible; preserve absent units and parsing version.",
+      "evidence": [
+        "crates/providers/src/antigravity/telemetry.rs"
+      ],
+      "record": "Credit balance remains unknown on the headless surface."
+    },
+    "P06.05": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Enforce Antigravity no-credit-overage configuration and constrained execution policy.",
+      "proof": "Fixture confirms paid credits disabled; deny route if safe spending or sandbox constraints cannot be verified.",
+      "evidence": [
+        "crates/providers/src/antigravity.rs",
+        "crates/providers/src/antigravity/turn.rs"
+      ],
+      "record": "The [managed turn gate](crates/providers/src/antigravity/turn.rs) denies dispatch without verified containment and account-wide spending controls. Live dispatch remains blocked on containment and account spending verification."
+    },
+    "P06.06": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement OpenRouter REST authentication, account identity, catalog and key/credits observation endpoints as authorized.",
+      "proof": "Mock endpoints and bounded live GET prove model metadata, key scope and redaction.",
+      "evidence": [
+        "crates/providers/src/openrouter.rs"
+      ],
+      "record": "Live public catalog and unauthorized key GETs passed. An independently authorized credential was unavailable for the opt-in authenticated GET probe."
+    },
+    "P06.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement OpenRouter streaming chat/inference transport with finish reasons, usage, tool calls and provider metadata.",
+      "proof": "SSE fixture covers chunked arguments, malformed deltas, provider errors and missing usage.",
+      "evidence": [
+        "crates/providers/src/openrouter/chat.rs"
+      ],
+      "record": "The live spend-safety proof remains part of the later gate."
+    },
+    "P06.08": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement direct model tool-call loop against typed tool runtime including multi-tool dispatch, result encoding and iterative continuation.",
+      "proof": "Fake test executes search/edit/verify with call correlation and bounded loop; duplicate tool call never reruns effect.",
+      "evidence": [
+        "crates/engine/src/direct.rs"
+      ]
+    },
+    "P06.09": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement OpenRouter generation usage reconciliation and documented rate-limit/Retry-After signal parsing.",
+      "proof": "Tests distinguish shared free request windows, upstream limits, account credit limits and reported versus estimated token totals.",
+      "evidence": [
+        "crates/providers/src/openrouter/telemetry.rs"
+      ]
+    },
+    "P06.10": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement OpenRouter strict zero-cost eligible endpoint filtering and disable paid fallback unless explicitly authorized.",
+      "proof": "Adversarial catalog/response and price-change tests demonstrate no dispatch on unknown/nonzero price policy.",
+      "evidence": [
+        "crates/providers/src/openrouter/eligibility.rs"
+      ]
+    },
+    "P06.11": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement generic provider conformance diagnostics and one bounded opt-in smoke per newly added adapter.",
+      "proof": "Antigravity disposable project and OpenRouter zero-cost request prove expected execution path; caps enforced.",
+      "evidence": [
+        "crates/providers/src/conformance.rs"
+      ],
+      "record": "Opt-in live smokes remain ignored without `ARMA_AGY_SMOKE` / `ARMA_OPENROUTER_SMOKE` and authorized credentials."
+    },
+    "P06.12": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P06: integration and spend-safety review.",
+      "proof": "Both contract suites pass; verified native task and direct free route smoke, or explicit blocker; no unapproved billable request.",
+      "record": "**Gate review (2026-12-03): cleared under protected billing claims.** Offline contract suites remain green. Fresh authorized S06 runs claimed the resolved payers before dispatch and closed the claims after independent verification. Antigravity `installed_antigravity_disposable_project_smoke` passed under seatbelt-wrapped `agy` with `useG1Credits:false` / strict / workspace-only bounds, returning `arma-antigravity-ok` and leaving the disposable verification file untouched. OpenRouter `live_zero_cost_chat_smoke` passed on operator-selected `nvidia/nemotron-3-ultra-550b-a55b:free` @ `nvidia` with `ARMA_OPENROUTER_REASONING_EFFORT=none`, verified workspace `5aab3ca4-d135-57c2-b394-9db34a0a75ce`, exact `OK` reply, generation ID, reported stream and generation cost `0`, no BYOK, and completion tokens within the eight-token cap. The live smoke now retries generation lookup for up to 45s because free-route records can lag the SSE finish. Production dispatch still requires coordinator evidence."
+    }
+  }
+}

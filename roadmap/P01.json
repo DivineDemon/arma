@@ -1,0 +1,89 @@
+{
+  "title": "Workspace, domain contracts and developer tooling",
+  "requires": [
+    "P00"
+  ],
+  "exit": "A clean Rust workspace compiles and exposes a typed, tested contract with fake-provider execution and reproducible checks. Keep a thin developer-only CLI or test entry point from P01 onward to exercise completed behavior; P20 expands the full public CLI.",
+  "tasks": {
+    "P01.01": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Initialize Cargo workspace and crate ownership boundaries; preserve original license; add .gitignore and Cargo.lock.",
+      "proof": "cargo check --workspace passes from a clean checkout; key/local state files are ignored."
+    },
+    "P01.02": {
+      "done": true,
+      "profile": "LL",
+      "deliverable": "Pin Rust toolchain/MSRV and document one-command bootstrap for macOS/Linux, with feature flags for optional adapters.",
+      "proof": "Toolchain and CI use the same minimum Rust version; missing dependencies yield actionable errors."
+    },
+    "P01.03": {
+      "done": true,
+      "profile": "LL",
+      "deliverable": "Configure rustfmt, clippy, workspace lint policy and error-handling conventions without blanket warning suppressions.",
+      "proof": "cargo fmt --check and cargo clippy --workspace --all-targets -- -D warnings pass."
+    },
+    "P01.04": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Define strongly typed IDs, UTC timestamps, schema version metadata and correlation identifiers.",
+      "proof": "Round-trip serialization and ID uniqueness tests pass; no untyped string IDs across core boundaries."
+    },
+    "P01.05": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Define project/root task/work-unit/attempt/session and dependency data contracts.",
+      "proof": "Serialization fixtures cover nested tasks, cross-session lineage and invalid references."
+    },
+    "P01.06": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement typed task/attempt lifecycle state machine and explicit invariants.",
+      "proof": "Property tests reject impossible transitions, double completion and retrying a successful attempt."
+    },
+    "P01.07": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Define model/account/role/capability/reasoning/strategy data contracts.",
+      "proof": "Deserialize typed descriptors with missing optional fields; reject unknown required units."
+    },
+    "P01.08": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Define usage/context/quota evidence and provenance types, including unknown and confidence flags.",
+      "proof": "Tests prevent coercion of missing values to zero, estimates to exact, and mixed unit arithmetic."
+    },
+    "P01.09": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Define event envelope, sequence and idempotency keys, decision/evaluation/evidence/verification structures.",
+      "proof": "Round-trip schema tests and duplicate-event rejection; event versions remain explicit."
+    },
+    "P01.10": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Add typed config schema with defaults, validation, precedence and environment reference interpolation without secret logging.",
+      "proof": "Invalid model effort, spend limit and path config fail with clear diagnostics."
+    },
+    "P01.11": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Create in-memory deterministic fake provider, virtual clock, scripted model responses and failure injection; expose the run via test entry point.",
+      "proof": "Run an offline fixture with successful turn, rate limit, malformed response, timeout and cancellation.",
+      "record": "[Offline replay fixture](crates/providers/tests/fake_provider.rs) · `cargo test --locked --offline -p arma-providers --test fake_provider`"
+    },
+    "P01.12": {
+      "done": true,
+      "profile": "LL",
+      "deliverable": "Install deterministic test runner commands in task scripts or justfile; configure CI for format, lint, unit and integration tests; add dependency/license checks.",
+      "proof": "Fresh CI workflow runs with no network/provider secret requirement beyond dependency install."
+    },
+    "P01.13": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P01: review contracts and crate dependency direction.",
+      "proof": "Compile, lint and tests pass; domain is independent of network/storage and contracts preserve unknown semantics.",
+      "record": "**Review (2026-11-29, AH).** Local checks passed on Apple Silicon with Rust 1.89.0. The locked normal dependency tree has one edge between workspace crates, from `arma-cli` to `arma-providers`. The domain crate depends directly on serde, thiserror and uuid and performs no network or storage I/O. The [routing tests](crates/domain/tests/routing.rs) distinguish missing prices from an explicit zero quote. The [evidence tests](crates/domain/tests/evidence.rs) preserve unknown and estimated measurements across decoding and reject mixed-unit sums.\n\n  **Reproduce** on Rust 1.89.0: run `cargo fetch --locked`, then set `CARGO_NET_OFFLINE=true` and run `cargo check --workspace --all-targets --all-features --locked`, `just check`, and `cargo tree --workspace --all-features --locked -e normal`. All local checks passed, including 30 integration tests and the dependency, source and license checks.\n\n  **Gate closed (2026-11-29).** Hosted [CI run](https://github.com/DivineDemon/arma/actions/runs/46285902891) passed on Linux and macOS for commit `5bbb7c616d65001f276634c24b19004a863218a9`. Both jobs completed `just check`, including formatting, Clippy, workspace tests, dependency tree and license/source/ban checks."
+    }
+  }
+}

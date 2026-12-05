@@ -1,0 +1,359 @@
+{
+  "provider_id": "openrouter",
+  "account_id": "00000000-0000-4000-8000-0000000000a1",
+  "now_unix_ms": 1000000,
+  "stale_after_ms": 300000,
+  "models": [
+    {
+      "provider_id": "openrouter",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "zero-native",
+      "availability": "listed",
+      "reasoning": {
+        "status": "known",
+        "offered": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default": {
+          "status": "known",
+          "value": "low"
+        }
+      },
+      "prices": [
+        {
+          "unit": "input_token",
+          "status": "zero",
+          "pico_usd": 0
+        },
+        {
+          "unit": "output_token",
+          "status": "zero",
+          "pico_usd": 0
+        },
+        {
+          "unit": "cache_read_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_write_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "request",
+          "status": "unknown"
+        },
+        {
+          "unit": "image",
+          "status": "unknown"
+        }
+      ],
+      "observation": {
+        "source": {
+          "status": "known",
+          "value": "provider_reported"
+        },
+        "method": {
+          "status": "known",
+          "value": "GET /models"
+        },
+        "observed_at_unix_ms": {
+          "status": "known",
+          "value": 900000
+        },
+        "age_ms": {
+          "status": "known",
+          "value": 100000
+        },
+        "freshness": "current"
+      }
+    },
+    {
+      "provider_id": "openrouter",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "unknown-price",
+      "availability": "unknown",
+      "reasoning": {
+        "status": "unknown"
+      },
+      "prices": [
+        {
+          "unit": "input_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "output_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_read_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_write_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "request",
+          "status": "unknown"
+        },
+        {
+          "unit": "image",
+          "status": "unknown"
+        }
+      ],
+      "observation": {
+        "source": {
+          "status": "known",
+          "value": "provider_reported"
+        },
+        "method": {
+          "status": "known",
+          "value": "GET /models"
+        },
+        "observed_at_unix_ms": {
+          "status": "known",
+          "value": 950000
+        },
+        "age_ms": {
+          "status": "known",
+          "value": 50000
+        },
+        "freshness": "current"
+      }
+    },
+    {
+      "provider_id": "openrouter",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "stale-route",
+      "availability": "listed",
+      "reasoning": {
+        "status": "known",
+        "offered": [
+          "provider-specific-tier"
+        ],
+        "default": {
+          "status": "known",
+          "value": "provider-specific-tier"
+        }
+      },
+      "prices": [
+        {
+          "unit": "input_token",
+          "status": "zero",
+          "pico_usd": 0
+        },
+        {
+          "unit": "output_token",
+          "status": "nonzero",
+          "pico_usd": 1234567890123
+        },
+        {
+          "unit": "cache_read_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_write_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "request",
+          "status": "unknown"
+        },
+        {
+          "unit": "image",
+          "status": "unknown"
+        }
+      ],
+      "observation": {
+        "source": {
+          "status": "known",
+          "value": "locally_measured"
+        },
+        "method": {
+          "status": "known",
+          "value": "route sample"
+        },
+        "observed_at_unix_ms": {
+          "status": "known",
+          "value": 699999
+        },
+        "age_ms": {
+          "status": "known",
+          "value": 300001
+        },
+        "freshness": "stale"
+      }
+    },
+    {
+      "provider_id": "openrouter",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "future-clock",
+      "availability": "unavailable",
+      "reasoning": {
+        "status": "unknown"
+      },
+      "prices": [
+        {
+          "unit": "input_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "output_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_read_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_write_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "request",
+          "status": "nonzero",
+          "pico_usd": 42
+        },
+        {
+          "unit": "image",
+          "status": "unknown"
+        }
+      ],
+      "observation": {
+        "source": {
+          "status": "known",
+          "value": "locally_derived"
+        },
+        "method": {
+          "status": "known",
+          "value": "clock"
+        },
+        "observed_at_unix_ms": {
+          "status": "known",
+          "value": 1000001
+        },
+        "age_ms": {
+          "status": "unknown"
+        },
+        "freshness": "unknown"
+      }
+    },
+    {
+      "provider_id": "openrouter",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "missing-clock",
+      "availability": "listed",
+      "reasoning": {
+        "status": "unknown"
+      },
+      "prices": [
+        {
+          "unit": "input_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "output_token",
+          "status": "zero",
+          "pico_usd": 0
+        },
+        {
+          "unit": "cache_read_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_write_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "request",
+          "status": "unknown"
+        },
+        {
+          "unit": "image",
+          "status": "unknown"
+        }
+      ],
+      "observation": {
+        "source": {
+          "status": "unknown"
+        },
+        "method": {
+          "status": "unknown"
+        },
+        "observed_at_unix_ms": {
+          "status": "unknown"
+        },
+        "age_ms": {
+          "status": "unknown"
+        },
+        "freshness": "unknown"
+      }
+    },
+    {
+      "provider_id": "openrouter",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "other-route",
+      "availability": "unavailable",
+      "reasoning": {
+        "status": "known",
+        "offered": [
+          "low"
+        ],
+        "default": {
+          "status": "unknown"
+        }
+      },
+      "prices": [
+        {
+          "unit": "input_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "output_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_read_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "cache_write_token",
+          "status": "unknown"
+        },
+        {
+          "unit": "request",
+          "status": "unknown"
+        },
+        {
+          "unit": "image",
+          "status": "zero",
+          "pico_usd": 0
+        }
+      ],
+      "observation": {
+        "source": {
+          "status": "known",
+          "value": "provider_reported"
+        },
+        "method": {
+          "status": "known",
+          "value": "GET /models"
+        },
+        "observed_at_unix_ms": {
+          "status": "known",
+          "value": 1000000
+        },
+        "age_ms": {
+          "status": "known",
+          "value": 0
+        },
+        "freshness": "current"
+      }
+    }
+  ]
+}

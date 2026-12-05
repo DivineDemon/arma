@@ -1,8 +1,9 @@
 use std::{collections::HashMap, sync::Mutex};
 
 use arma_domain::{
-    AdapterKind, BillingAccountId, BillingIdentity, CatalogSnapshot, CredentialRefId, ModelId,
-    ModelRoute, ProviderAccount, ProviderAccountId, ProviderId, Secret, SessionId,
+    AdapterKind, BillingAccountId, BillingIdentity, CatalogSnapshot, CredentialRefId, EvidenceUnit,
+    ModelId, ModelRoute, ProviderAccount, ProviderAccountId, ProviderId, QuotaBucket, Secret,
+    SessionId,
 };
 use arma_providers::{
     adapter::*,
@@ -332,9 +333,24 @@ async fn upstream_alias_shares_quota_without_sharing_credentials() {
             .quota_bucket(&indirect_route, "key-credits")
             .unwrap()
     );
-    let mut remaining = HashMap::from([(direct_key.clone(), 1)]);
-    *remaining.get_mut(&indirect_key).unwrap() -= 1;
-    assert_eq!(remaining.get(&direct_key), Some(&0));
+    let temp = tempfile::tempdir().unwrap();
+    let dirs = arma_store::StateDirs::with_root(temp.path().join("state")).unwrap();
+    let bucket = QuotaBucket {
+        key: direct_key.into(),
+        unit: EvidenceUnit::Requests,
+        reset: None,
+    };
+    dirs.open_user()
+        .unwrap()
+        .register_quota_bucket(&bucket)
+        .unwrap();
+    assert_eq!(
+        dirs.open_user()
+            .unwrap()
+            .quota_bucket(&indirect_key.into())
+            .unwrap(),
+        Some(bucket)
+    );
     assert!(matches!(
         registry.quota_bucket(&route(&indirect, "unmapped-model"), "free-requests"),
         Err(RegistryError::UnresolvedBilling)

@@ -25,3 +25,13 @@ deps:
 
 licenses:
     cargo +1.89.0 deny check licenses bans sources
+
+# Reproduce the isolated dependency spike on the workspace MSRV.
+spike:
+    cargo +1.89.0 test --locked --manifest-path tests/spikes/dependencies/Cargo.toml
+    cargo +1.89.0 fmt --manifest-path tests/spikes/dependencies/Cargo.toml -- --check
+    cargo +1.89.0 clippy --locked --manifest-path tests/spikes/dependencies/Cargo.toml --all-targets -- -D warnings
+
+# Print one task contract and its phase gates.
+task $id:
+    @python3 roadmap/task.py "$id"

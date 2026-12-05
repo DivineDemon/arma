@@ -180,6 +180,7 @@ pub enum EventPayload {
         key: String,
         artifact: ArtifactRef,
     },
+    StructuredMemoryRecorded(crate::MemoryRecord),
     PolicyVersionRecorded {
         version: NonZeroU32,
         artifact: ArtifactRef,
@@ -189,6 +190,8 @@ pub enum EventPayload {
     },
     EvaluationCaseRecorded(EvaluationCase),
     VerificationRecorded(VerificationResult),
+    TranscriptEntryRecorded(crate::TranscriptEntry),
+    TranscriptCompacted(crate::TranscriptCompaction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +252,9 @@ impl RunEvent {
             EventPayload::OutcomeRecorded(outcome) => {
                 self.stream_id == EventStreamId::RootTask(outcome.root_task_id)
             }
+            EventPayload::StructuredMemoryRecorded(record) => {
+                self.stream_id == EventStreamId::Project(record.project)
+            }
             EventPayload::SkillRecorded { .. }
             | EventPayload::MemoryRecorded { .. }
             | EventPayload::PolicyVersionRecorded { .. }
@@ -257,6 +263,12 @@ impl RunEvent {
             }
             EventPayload::VerificationRecorded(result) => {
                 self.stream_id == EventStreamId::RootTask(result.root_task_id)
+            }
+            EventPayload::TranscriptEntryRecorded(entry) => {
+                self.stream_id == EventStreamId::RootTask(entry.root_task_id)
+            }
+            EventPayload::TranscriptCompacted(compaction) => {
+                self.stream_id == EventStreamId::RootTask(compaction.root_task_id)
             }
             EventPayload::RootTaskState { .. }
             | EventPayload::WorkUnitState { .. }

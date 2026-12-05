@@ -43,7 +43,7 @@ pub async fn assert_lifecycle(adapter: &dyn ProviderAdapter, case: LifecycleCase
         adapter
             .open_session(SessionRequest {
                 id: session,
-                model: case.model,
+                model: case.model.clone(),
                 reasoning: None,
             })
             .await
@@ -54,6 +54,7 @@ pub async fn assert_lifecycle(adapter: &dyn ProviderAdapter, case: LifecycleCase
 
     let result = tokio::time::timeout_at(deadline, async {
         let mut events = adapter.stream_turn(TurnRequest {
+            model: case.model,
             session,
             attempt: AttemptId::generate(),
             idempotency_key: IdempotencyKey::generate(),

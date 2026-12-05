@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use arma_domain::{Config, EventAdmissionError, ProjectId};
+use arma_domain::{Config, EventAdmissionError, ProjectId, UtcTimestamp};
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
@@ -56,12 +56,26 @@ pub enum StoreError {
     CheckpointTaskMissing(arma_domain::RootTaskId),
     #[error("task checkpoint could not be encoded or decoded")]
     CheckpointJson(#[source] serde_json::Error),
+    #[error(transparent)]
+    Handoff(#[from] arma_domain::HandoffError),
     #[error("provider turn does not match its recorded attempt, session, or held reservation")]
     InvalidTurnScope,
     #[error(
         "turn idempotency key, attempt, or reservation has already been used for another dispatch"
     )]
     TurnConflict,
+    #[error("quota capacity is missing, expired, or insufficient")]
+    QuotaUnavailable,
+    #[error("ordinary admission cannot draw the protected premium reserve")]
+    QuotaReserveProtected,
+    #[error("quota dispatch is deferred until a clock deadline or release event")]
+    QuotaDeferred { until: Option<UtcTimestamp> },
+    #[error("a quota budget is missing or insufficient")]
+    QuotaBudgetExceeded,
+    #[error("quota reservation, capacity, or budget conflicts with an existing record")]
+    QuotaConflict,
+    #[error("the system clock is outside the supported quota timestamp range")]
+    QuotaClock,
     #[error("no provider turn exists for this key")]
     UnknownTurn,
     #[error("provider turn update conflicts with its checkpoint")]
@@ -76,6 +90,20 @@ pub enum StoreError {
     ArtifactNotRegistered(arma_domain::Sha256Digest),
     #[error("artifact {0:?} is under a retention hold")]
     ArtifactOnHold(arma_domain::Sha256Digest),
+    #[error("invalid memory scope, revision or evidence")]
+    InvalidMemory,
+    #[error("search scope or document is invalid")]
+    InvalidSearchDocument,
+    #[error("search collection version is stale or already in use")]
+    SearchVersionConflict,
+    #[error("search query is empty or exceeds the supported limits")]
+    InvalidSearchQuery,
+    #[error("local embedding training is empty or exceeds the supported limits")]
+    InvalidSemanticTraining,
+    #[error("local embedding has invalid dimensions or magnitude")]
+    InvalidSemanticEmbedding,
+    #[error("semantic retrieval grant set exceeds the local index limit")]
+    SemanticIndexTooLarge,
     #[error("artifact {0:?} was purged")]
     ArtifactPurged(arma_domain::Sha256Digest),
 }
@@ -137,7 +165,7 @@ impl StateDirs {
         create_private_dir(&self.root)?;
         let projects = self.root.join("projects");
         create_private_dir(&projects)?;
-        Store::open(&projects.join(project.to_string()))
+        Store::open_scoped(&projects.join(project.to_string()), Some(project))
     }
 }
 
@@ -145,10 +173,15 @@ impl StateDirs {
 pub struct Store {
     pub(crate) connection: Connection,
     pub(crate) directory: PathBuf,
+    pub(crate) project: Option<ProjectId>,
 }
 
 impl Store {
-    fn open(directory: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn open(directory: &Path) -> Result<Self, StoreError> {
+        Self::open_scoped(directory, None)
+    }
+
+    fn open_scoped(directory: &Path, project: Option<ProjectId>) -> Result<Self, StoreError> {
         create_private_dir(directory)?;
         let directory = directory
             .canonicalize()
@@ -178,6 +211,7 @@ impl Store {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         locking::configure_busy(&mut connection)?;
+        connection.pragma_update(None, "trusted_schema", false)?;
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         migrations::apply(&mut connection)?;
@@ -185,6 +219,7 @@ impl Store {
         Ok(Self {
             connection,
             directory,
+            project,
         })
     }
 
@@ -212,7 +247,10 @@ pub(crate) fn create_private_dir(path: &Path) -> Result<(), StoreError> {
 
 pub(crate) fn check_private_dir(path: &Path) -> Result<(), StoreError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| io_error(path, error))?;
-    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.permissions().mode() & 0o077 != 0
+    {
         return Err(StoreError::UnsafePath(path.to_owned()));
     }
     Ok(())
@@ -222,6 +260,7 @@ pub(crate) fn check_private_file(path: &Path, allow_missing: bool) -> Result<(),
     match fs::symlink_metadata(path) {
         Ok(metadata)
             if metadata.is_file()
+                && metadata.uid() == rustix::process::geteuid().as_raw()
                 && metadata.permissions().mode() & 0o077 == 0
                 && metadata.nlink() == 1 =>
         {

@@ -46,6 +46,7 @@ pub struct ModelRoute {
 
 /// Canonical billing scope assigned by the trusted coordinator after identifying
 /// the upstream payer. Reuse the same ID for aliases and across key rotation.
+/// A reset window is [`crate::ResetWindowEvidence`], not a field of this identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BillingIdentity {
     pub provider_id: ProviderId,

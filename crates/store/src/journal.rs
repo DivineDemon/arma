@@ -16,6 +16,9 @@ impl Store {
     /// the insert, including when other connections write to the same database.
     pub fn append_event(&mut self, event: &RunEvent) -> Result<(), StoreError> {
         event.validate_for_journal()?;
+        if let arma_domain::EventPayload::StructuredMemoryRecorded(record) = &event.payload {
+            self.verify_memory_evidence(record)?;
+        }
         let payload = serde_json::to_string(&event.payload)?;
         let (kind, stream_id) = stream_parts(event.stream_id);
         let event_id = event.id.to_string();
@@ -79,6 +82,9 @@ impl Store {
         )?;
         crate::projections::apply(&transaction, event)?;
         crate::account_projections::apply(&transaction, event)?;
+        if let arma_domain::EventPayload::StructuredMemoryRecorded(record) = &event.payload {
+            crate::retention::ensure_retained(&transaction, record.evidence.artifact.digest)?;
+        }
         crate::audit_projections::apply(&transaction, event)?;
         transaction.commit()?;
         Ok(())

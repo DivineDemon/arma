@@ -1,15 +1,17 @@
 //! Account-scoped Antigravity headless startup and NDJSON transport.
 
-use std::{
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{path::Path, process::Command, time::Duration};
 
 use arma_domain::{NativeSessionRef, ProviderAccountId, ProviderId};
+use arma_runtime::subprocess::PipedProcess;
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
-use tokio::{io::AsyncReadExt, time::timeout};
+use tokio::{
+    io::AsyncReadExt,
+    process::ChildStdout,
+    time::{sleep, timeout},
+};
 
 use crate::transport::{
     ProcessFormat, ProcessTransport, TransportError, TransportLimits, WirePayload,
@@ -24,6 +26,7 @@ pub use telemetry::{
 };
 pub use turn::{
     AntigravityTurnSession, NativeExecutionEvidence, StepUpdate, TurnError, TurnResult, TurnStatus,
+    seal_user_event_manifest,
 };
 
 const PROVIDER: &str = "antigravity";
@@ -267,29 +270,23 @@ async fn probe_version(
 }
 
 async fn read_command(
-    mut command: Command,
-    deadline: std::time::Duration,
+    command: Command,
+    deadline: Duration,
     max_bytes: usize,
 ) -> Result<(bool, Vec<u8>), TransportError> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut output = child
-        .stdout
-        .take()
-        .ok_or(TransportError::Closed)?
-        .take((max_bytes as u64).saturating_add(1));
+    let (mut process, input, output) = PipedProcess::spawn(command)?;
+    drop(input);
+    let mut output = ChildStdout::from_std(output)?.take((max_bytes as u64).saturating_add(1));
     let mut bytes = Vec::new();
     timeout(deadline, async {
         output.read_to_end(&mut bytes).await?;
         if bytes.len() > max_bytes {
             return Err(TransportError::FrameLimit);
         }
-        Ok((child.wait().await?.success(), bytes))
+        while !process.leader_exited()? {
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok((process.terminate()?.code == Some(0), bytes))
     })
     .await
     .map_err(|_| TransportError::Timeout)?

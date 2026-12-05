@@ -82,6 +82,7 @@ impl OpenRouterClient {
         selector: &str,
         max_output_tokens: NonZeroU64,
         uses_tools: bool,
+        uses_reasoning: bool,
         workspace: &PublicRoutingEvidence,
     ) -> Result<EligibleEndpoint, EligibilityError> {
         workspace.check(self.account.id)?;
@@ -101,9 +102,13 @@ impl OpenRouterClient {
         // Build the URL from validated segments and fetch on every dispatch.
         let path = format!("models/{author}/{slug}/endpoints");
         let response: Envelope<Endpoints> = self.get(&path, &[]).await?;
-        response
-            .data
-            .verify(model, selector, max_output_tokens, uses_tools)
+        response.data.verify(
+            model,
+            selector,
+            max_output_tokens,
+            uses_tools,
+            uses_reasoning,
+        )
     }
 }
 
@@ -114,6 +119,7 @@ impl Endpoints {
         selector: &str,
         limit: NonZeroU64,
         uses_tools: bool,
+        uses_reasoning: bool,
     ) -> Result<EligibleEndpoint, EligibilityError> {
         if self.id != model
             || self
@@ -153,6 +159,7 @@ impl Endpoints {
         if endpoint.max_completion_tokens.is_none_or(|max| limit > max)
             || !(supports("max_tokens") || supports("max_completion_tokens"))
             || (uses_tools && !supports("tools"))
+            || (uses_reasoning && !supports("reasoning"))
         {
             return Err(EligibilityError::ParametersUnverified);
         }

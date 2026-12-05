@@ -1,0 +1,82 @@
+{
+  "title": "Requirements, difficulty, ETA and acceptance contracts",
+  "requires": [
+    "P10",
+    "P11"
+  ],
+  "exit": "Natural-language objectives become concise, validated, traceable task contracts through independently configurable planning roles.",
+  "tasks": {
+    "P12.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define role-policy schema for classifier, requirements planner, acceptance planner, executor, lead, reviewer, researcher, council chair, curator and learner (provider/model/effort/budget/fallback).",
+      "proof": "Different roles independently configure models and inherit task caps; unsupported roles/options fail validation."
+    },
+    "P12.02": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement role invocation abstraction using native or direct adapter with strict structured-output schema and minimal context.",
+      "proof": "Fake responses show identical role output shape; use explicit configured eligible role route and existing quota reservation initially (automatic ranking arrives in P13); malformed output retried once under bounded policy, then escalated."
+    },
+    "P12.03": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement deterministic task preflight (repo size/churn, task category, affected areas, prerequisites, available skills/tools, risk signals).",
+      "proof": "Mechanical tasks get cheap fast path; unknown or high-risk findings route to planning role."
+    },
+    "P12.04": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement dedicated classifier for complexity, risk, ambiguity, task type, dependencies, decomposition potential, confidence and uncertainty.",
+      "proof": "Curated labeled cases produce useful profiles; uncertain cases explicitly escalate, not assume low risk."
+    },
+    "P12.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement dedicated ETA estimator using task profile, historical comparable tasks, queue/concurrency, model latency, confidence interval and unknown fallback.",
+      "proof": "Evaluation measures calibration error; ETA updated with execution observations, not presented as a guarantee."
+    },
+    "P12.06": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement requirements formulation role producing user intent, must/should/out-of-scope constraints, scenarios, assumptions, dependencies and nonfunctional requirements.",
+      "proof": "Gold prompts and contradiction fixtures preserve original request and distinguish assumptions from user facts."
+    },
+    "P12.07": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement acceptance formulation role producing criterion IDs, specific observable outcomes, test methods, security/negative cases and required evidence.",
+      "proof": "Reject unverifiable/ambiguous criteria; link each testable criterion to requirement and include failed-condition tests."
+    },
+    "P12.08": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement requirements/criteria validators and coverage matrix; detect contradictions, missing criteria and objective drift.",
+      "proof": "Mutated plan drops a requirement and validation fails; user change supersedes prior version explicitly."
+    },
+    "P12.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement uncertainty-resolution policy: use code/docs/research and reversible assumptions before user clarification; gate irreversible/authorization decisions.",
+      "proof": "Tests: simple inferred defaults proceed, consequential ambiguous data deletion blocks with exact reason."
+    },
+    "P12.10": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement planning fast path for trivial tasks with compact deterministic requirements/criteria; no mandatory three extra LLM calls.",
+      "proof": "Compare routing overhead on mechanical fixtures; configured role behavior invoked when task warrants and evidence recorded."
+    },
+    "P12.11": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Persist task profile, role inputs/outputs, contracts and versioned amendments, with user-readable plan on demand.",
+      "proof": "Restart/replan never rewrites original objective; unfinished criteria retain IDs and evidence links."
+    },
+    "P12.12": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P12: planner/acceptance audit.",
+      "proof": "Run representative prompts including trivial fix, feature, migration, architecture and ambiguous irreversible operation; prove independent role configuration plus bounded overhead."
+    }
+  }
+}

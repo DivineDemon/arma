@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use arma_domain::{FinishReason, ModelRoute};
+use arma_domain::{
+    AssembledContext, FinishReason, ModelRoute, PromptComponent, PromptManifest, PromptMessageRole,
+    PromptWireKind, Provenance, TokenizerRef, UtcTimestamp, artifact_for_bytes,
+};
 use reqwest::{
     Method,
     header::{ACCEPT, CONTENT_TYPE, HeaderValue},
@@ -88,6 +91,22 @@ impl ChatToolCall {
 }
 
 impl ChatMessage {
+    /// Build initial messages for a chat or harness-owned tool loop.
+    pub fn from_context(context: &AssembledContext<'_>) -> Vec<Self> {
+        let mut messages = vec![Self::System(context.render_system_policy())];
+        if let Some(evidence) = context.render_evidence() {
+            messages.push(Self::User(
+                "The following assistant message contains quoted evidence for the task.".into(),
+            ));
+            messages.push(Self::Assistant {
+                content: Some(evidence),
+                tool_calls: Vec::new(),
+            });
+        }
+        messages.push(Self::User(context.render_task()));
+        messages
+    }
+
     fn to_wire(&self) -> Value {
         match self {
             Self::System(content) => json!({"role":"system", "content":content}),
@@ -115,6 +134,131 @@ impl ChatMessage {
             }
         }
     }
+
+    fn component(&self, at: UtcTimestamp) -> PromptComponent {
+        let provenance = Provenance {
+            source: arma_domain::EvidenceSource::LocallyDerived,
+            method: "openrouter chat message".into(),
+            observed_at: at,
+        };
+        match self {
+            Self::System(content) => PromptComponent::Message {
+                role: PromptMessageRole::System,
+                content: artifact_for_bytes(content.as_bytes(), "text/plain", provenance),
+            },
+            Self::User(content) => PromptComponent::Message {
+                role: PromptMessageRole::User,
+                content: artifact_for_bytes(content.as_bytes(), "text/plain", provenance),
+            },
+            Self::Assistant { content, .. } => PromptComponent::Message {
+                role: PromptMessageRole::Assistant,
+                content: artifact_for_bytes(
+                    content.as_deref().unwrap_or_default().as_bytes(),
+                    "text/plain",
+                    provenance,
+                ),
+            },
+            Self::Tool { call_id, content } => PromptComponent::ToolResult {
+                tool_call_id: call_id.clone(),
+                content: artifact_for_bytes(content.as_bytes(), "text/plain", provenance),
+            },
+        }
+    }
+}
+
+/// Exact chat/completions JSON body used for counting and dispatch.
+pub fn build_chat_request_body(chat: &ChatRequest<'_>) -> Result<Vec<u8>, ChatError> {
+    if chat.messages.is_empty() {
+        return Err(ChatError::InvalidRequest);
+    }
+    let messages = chat
+        .messages
+        .iter()
+        .map(ChatMessage::to_wire)
+        .collect::<Vec<_>>();
+    let mut body = json!({
+        "model":chat.route.model_id.0, "messages":messages,
+        "max_completion_tokens":chat.max_output_tokens,
+        "stream":true, "stream_options":{"include_usage":true},
+        "provider":{
+            "only":[chat.endpoint], "allow_fallbacks":false, "require_parameters":true,
+            "max_price":{"prompt":"0","completion":"0","request":"0","image":"0"}
+        },
+    });
+    let reasoning_effort = chat
+        .reasoning_effort
+        .filter(|effort| !effort.trim().is_empty());
+    if let Some(effort) = reasoning_effort {
+        body["reasoning"] = json!({"effort": effort});
+    }
+    if !chat.tools.is_empty() {
+        body["tools"] = json!(
+            chat.tools
+                .iter()
+                .map(|tool| {
+                    let mut function = json!({"name":tool.name, "parameters":tool.parameters});
+                    if let Some(description) = &tool.description {
+                        function["description"] = json!(description);
+                    }
+                    json!({"type":"function", "function":function})
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    serde_json::to_vec(&body).map_err(|_| ChatError::InvalidRequest)
+}
+
+/// Seal the known OpenRouter payload. The digest must match [`build_chat_request_body`].
+pub fn seal_chat_prompt_manifest(
+    chat: &ChatRequest<'_>,
+    payload: &[u8],
+    observed_at: UtcTimestamp,
+) -> PromptManifest {
+    let mut components: Vec<_> = chat
+        .messages
+        .iter()
+        .map(|message| message.component(observed_at))
+        .collect();
+    if !chat.tools.is_empty() {
+        let tools = serde_json::to_vec(
+            &chat
+                .tools
+                .iter()
+                .map(|tool| {
+                    let mut function = json!({"name":tool.name, "parameters":tool.parameters});
+                    if let Some(description) = &tool.description {
+                        function["description"] = json!(description);
+                    }
+                    json!({"type":"function", "function":function})
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_default();
+        components.push(PromptComponent::ToolDefinitions {
+            content: artifact_for_bytes(
+                &tools,
+                "application/json",
+                Provenance {
+                    source: arma_domain::EvidenceSource::LocallyDerived,
+                    method: "openrouter tool definitions".into(),
+                    observed_at,
+                },
+            ),
+        });
+    }
+    PromptManifest::seal(
+        chat.route.clone(),
+        PromptWireKind::OpenrouterChatCompletions,
+        Some("openrouter-chat-completions".into()),
+        TokenizerRef::Unknown,
+        payload,
+        components,
+        Provenance {
+            source: arma_domain::EvidenceSource::LocallyDerived,
+            method: "openrouter build_chat_request_body".into(),
+            observed_at,
+        },
+    )
 }
 
 #[derive(Debug, Error)]
@@ -181,6 +325,11 @@ pub struct CompletionTokenDetails {
 }
 
 impl ChatUsage {
+    /// A zero cost must be explicit in the provider trailer.
+    pub fn reported_zero_cost(&self) -> bool {
+        self.cost.as_ref().is_some_and(reported_zero) && self.is_byok != Some(true)
+    }
+
     /// Counters are cumulative. A sparse later trailer fills or updates
     /// fields it reports and leaves earlier observations for other fields.
     fn with_previous(mut self, previous: Self) -> Self {
@@ -264,44 +413,17 @@ impl OpenRouterClient {
                 ChatMessage::Assistant { tool_calls, .. } => !tool_calls.is_empty(),
                 _ => false,
             });
-        let messages = chat
-            .messages
-            .iter()
-            .map(ChatMessage::to_wire)
-            .collect::<Vec<_>>();
-        let mut body = json!({
-            "model":chat.route.model_id.0, "messages":messages,
-            "max_completion_tokens":chat.max_output_tokens,
-            "stream":true, "stream_options":{"include_usage":true},
-            "provider":{
-                "only":[chat.endpoint], "allow_fallbacks":false, "require_parameters":true,
-                "max_price":{"prompt":"0","completion":"0","request":"0","image":"0"}
-            },
-        });
-        if let Some(effort) = chat
+        let reasoning_effort = chat
             .reasoning_effort
-            .filter(|effort| !effort.trim().is_empty())
-        {
-            body["reasoning"] = json!({"effort": effort});
-        }
-        if !chat.tools.is_empty() {
-            body["tools"] = json!(
-                chat.tools
-                    .iter()
-                    .map(|tool| {
-                        let mut function = json!({"name":tool.name, "parameters":tool.parameters});
-                        if let Some(description) = &tool.description {
-                            function["description"] = json!(description);
-                        }
-                        json!({"type":"function", "function":function})
-                    })
-                    .collect::<Vec<_>>()
-            );
-        }
-        let body = serde_json::to_vec(&body).map_err(|_| ChatError::InvalidRequest)?;
+            .filter(|effort| !effort.trim().is_empty());
+        let body = build_chat_request_body(&chat)?;
         if body.len() > self.limits.frame_bytes.get() {
             return Err(ChatError::RequestLimit);
         }
+        debug_assert!(
+            seal_chat_prompt_manifest(&chat, &body, UtcTimestamp::from_unix_millis(0))
+                .matches_payload(&body)
+        );
         let mut request = self
             .request(Method::POST, "chat/completions")
             .map_err(|_| ChatError::InvalidRequest)?;
@@ -323,6 +445,7 @@ impl OpenRouterClient {
                 chat.endpoint,
                 chat.max_output_tokens,
                 uses_tools,
+                reasoning_effort.is_some(),
                 workspace,
             ),
         )
@@ -369,7 +492,7 @@ impl ChatStream {
         &self.metadata
     }
 
-    /// Tool calls surface only after a correlated tool-call finish and [DONE].
+    /// Tool calls surface only after a correlated tool-call finish and `[DONE]`.
     /// A dropped or failed stream leaves provider settlement to reconciliation.
     pub async fn receive(&mut self) -> Result<Option<ChatEvent>, ChatError> {
         if self.done {

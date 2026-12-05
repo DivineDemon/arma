@@ -1,0 +1,76 @@
+{
+  "title": "Hierarchical subagent development teams",
+  "requires": [
+    "P14",
+    "P15"
+  ],
+  "exit": "One lead engineer can assign, supervise and integrate multiple specialized employees across multiple tasks; lead and workers are independently routed and budgeted.",
+  "tasks": {
+    "P16.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define hierarchical TeamPlan, lead authority, employee roles, delegation depth, work ownership, escalation and contract propagation.",
+      "proof": "Validate bounded acyclic hierarchy; child cannot expand scope or budget beyond parent."
+    },
+    "P16.02": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement lead planner role that decomposes root objective into engineer-owned work units and interface/dependency contracts.",
+      "proof": "Gold multi-module task yields accountable owners and measurable criteria; missing interface agreement blocks premature integration."
+    },
+    "P16.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement employee allocation and task queues by specialization, model capabilities, quota and deadlines; support one engineer handling multiple work units.",
+      "proof": "Simulated load balances assignments and avoids exceeding workers/global quota."
+    },
+    "P16.04": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement task assignment, acknowledgement, progress, result, escalation and reassignment messages with durable correlation.",
+      "proof": "Agent failure or lost lease reassigns only safe pending work; original results remain attributable."
+    },
+    "P16.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement concise lead status aggregation from evidence links, task graph and unresolved blockers rather than full transcript fan-in.",
+      "proof": "Large synthetic team remains within lead context budget; critical conflict surfaced."
+    },
+    "P16.06": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement dependency handoff between engineers with versioned interface artifact and acceptance contract.",
+      "proof": "Receiver validates changes; interface drift triggers impacted-node replan instead of silent mismatch."
+    },
+    "P16.07": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement hierarchical nested budgets, model/effort routing and safe subteam limits with centralized quota enforcement.",
+      "proof": "Concurrent team and swarm cannot overbook shared account or recursion cap."
+    },
+    "P16.08": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement lead-controlled integration order, conflict resolution work units and independent verification reviewer.",
+      "proof": "Lead cannot mark incomplete engineer acceptance done; final integrated tests run."
+    },
+    "P16.09": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement automatic team resize/reassignment policy based on estimated marginal benefit, observed progress and resource constraints.",
+      "proof": "Underutilized workers released; adding new worker requires reasoned expected benefit; no idle chatter."
+    },
+    "P16.10": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement team run recovery and dashboard-less CLI inspection with parent/employee/task/model/effort/status and evidence.",
+      "proof": "Restart reconstructs organization and resumes without redundant work."
+    },
+    "P16.11": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P16: hierarchical orchestration audit.",
+      "proof": "Multiple employees work on dependent and independent tasks, one crashes, another changes interface; prove lead integrates defensibly and budget/scope constraints hold."
+    }
+  }
+}

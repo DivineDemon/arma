@@ -23,7 +23,11 @@ use crate::{
     subprocess::{self, Cancellation, Limits, Outcome, SupervisorError},
 };
 
+mod index;
+mod onboarding;
+pub use index::{FileIndex, IndexError, IndexedFile, SourceAnchor, Symbol, SymbolStatus};
 pub mod worktrees;
+pub use onboarding::RepositoryManifest;
 
 const LIMIT: usize = 8 * 1024 * 1024;
 
@@ -75,6 +79,8 @@ pub enum GitError {
     Unsupported,
     #[error("repository has existing staged, unstaged, or untracked changes")]
     Dirty,
+    #[error("worktree changed during repository inventory")]
+    ChangedDuringCapture,
 }
 
 pub struct Repository<'a> {

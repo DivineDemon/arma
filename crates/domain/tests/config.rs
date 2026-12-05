@@ -38,7 +38,7 @@ fn defaults_and_ordered_layers() {
 
 #[test]
 fn invalid_paths_and_spend_caps_are_rejected() {
-    for dir in ["", "./state", "/tmp/../state", "/tmp/a\0b"] {
+    for dir in ["", "/", "/.", "./state", "/tmp/../state", "/tmp/a\0b"] {
         assert_eq!(
             Config::resolve([layer(json!({"state_dir": dir}))], &[]),
             Err(ConfigError::InvalidStateDir),

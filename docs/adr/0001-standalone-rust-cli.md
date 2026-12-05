@@ -16,14 +16,6 @@ At commit `24e4e6a`, `git ls-tree -r --name-only HEAD` lists only `LICENSE`. The
 | Extend T3 Code or a native agent | Reuse its interaction and session facilities for users of that host. | An extension that runs inside the host requires it for daily use. Extracting a separately runnable core restores CLI independence and leaves the extension as a client, which is the selected boundary. |
 | Fork a host or native agent | Reuse existing orchestration code and modify its internals directly. | We would have to separate host-specific sessions, credentials and tool execution from canonical task state, then reconcile upstream changes and audit inherited dependencies. The empty application baseline offers no migration savings to offset that work. |
 
-## Ownership and dependency footprint
-
-The CLI sends commands to an in-process engine in foreground mode. The engine orders work, invokes intelligence policies and verifies results. Domain contracts define stable IDs and events. The store owns the SQLite journal, transactional projections and evidence references. The runtime supervises tools and worktrees. Provider adapters execute bounded native turns for Codex, OpenCode and Antigravity. OpenRouter uses direct inference with the harness tool loop. All entry points share permission and quota checks before dispatch and use the same store.
-
-These are compile-time boundaries within one distribution. SQLite supplies local persistence without a separate database server. Git supports worktree operations. Each native route needs its supported client and authorized account when used. The direct route needs HTTPS, TLS and authorized provider access. Rust and Cargo are build tools. The baseline requires no T3 Code process, GUI, Node.js or Python runtime, or hosted control plane.
-
-Limit direct dependencies to the functions each component needs. The CLI needs argument parsing, protocol boundaries need serialization, adapters need async process and HTTP support, and the store needs a single SQLite binding. Keep test fixtures and test utilities in development dependencies. P00.10 selects versions after compatibility, MSRV and license checks. P01 records the resolved graph in the workspace lockfile. Release size and performance claims require measurements from an actual build.
-
 ## When an SDK sidecar is justified
 
 First exercise the supported CLI, protocol or HTTP interface for the required operation. If that path cannot satisfy a mandatory criterion, record the operation, provider version and a reproducible failure. Admit a TypeScript or Python sidecar only when a bounded spike shows a supported SDK performs that operation and the added interpreter, packages, licenses, startup cost and platform packaging are acceptable. Compare the same operation through both paths, including cancellation and failure recovery.

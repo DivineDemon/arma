@@ -100,7 +100,7 @@ fn migration_dry_run_leaves_supported_and_incompatible_sources_unchanged() {
     store
         .connection()
         .execute_batch(
-            "DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints;
+            "DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies; DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions; DROP TABLE quota_settlements; DROP TABLE quota_holds; DROP TABLE quota_budget_limits; DROP TABLE quota_budgets; DROP TABLE quota_capacity; DROP TABLE quota_buckets; DROP INDEX reservation_journal_by_id; DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints;
          DELETE FROM schema_migrations WHERE version >= 8;
          PRAGMA user_version = 7;",
         )
@@ -108,7 +108,7 @@ fn migration_dry_run_leaves_supported_and_incompatible_sources_unchanged() {
     drop(store);
     let before = fs::read(&db).unwrap();
     let dry_run = succeed("migrate", &[Path::new("--dry-run"), &source]);
-    assert!(dry_run.contains("schema 7 to 11"));
+    assert!(dry_run.contains("schema 7 to 22"));
     assert_eq!(fs::read(&db).unwrap(), before);
 
     let store = dirs.open_user().unwrap();
@@ -132,7 +132,7 @@ fn migration_dry_run_leaves_supported_and_incompatible_sources_unchanged() {
 }
 
 fn run(command: &str, arguments: &[&Path]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_harness"))
+    Command::new(env!("CARGO_BIN_EXE_arma"))
         .arg(command)
         .args(arguments)
         .output()
@@ -160,8 +160,8 @@ fn verifies_and_restores_backups_from_before_smoke_claims() {
     store
         .connection()
         .execute_batch(
-            "DROP TABLE provider_smoke_claims;
-         DELETE FROM schema_migrations WHERE version = 11;
+            "DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies; DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions; DROP TABLE quota_settlements; DROP TABLE quota_holds; DROP TABLE quota_budget_limits; DROP TABLE quota_budgets; DROP TABLE quota_capacity; DROP TABLE quota_buckets; DROP INDEX reservation_journal_by_id; DROP TABLE provider_smoke_claims;
+         DELETE FROM schema_migrations WHERE version >= 11;
          PRAGMA user_version = 10;",
         )
         .unwrap();
@@ -182,5 +182,5 @@ fn verifies_and_restores_backups_from_before_smoke_claims() {
         .connection()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 22);
 }

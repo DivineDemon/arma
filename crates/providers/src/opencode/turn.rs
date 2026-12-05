@@ -1,8 +1,9 @@
 use std::{collections::HashMap, num::NonZeroU64, time::Duration};
 
 use arma_domain::{
-    AttemptId, EventSequence, FinishReason, NativeSessionRef, Observation, Quantity, SchemaVersion,
-    SessionId, ToolCallId,
+    AttemptId, EventSequence, FinishReason, ModelRoute, NativeSessionRef, Observation,
+    PromptComponent, PromptManifest, PromptMessageRole, PromptWireKind, Provenance, Quantity,
+    SchemaVersion, SessionId, TokenizerRef, ToolCallId, UtcTimestamp, artifact_for_bytes,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -19,6 +20,55 @@ use crate::{
     transport::{ProcessSender, WirePayload},
 };
 
+/// Exact ACP `session/prompt` JSON-RPC frame used for known prompt counting.
+pub fn build_session_prompt_request(id: u64, session_id: &str, prompt: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "session/prompt",
+        "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt}]},
+    })
+}
+
+pub fn build_session_prompt_bytes(
+    id: u64,
+    session_id: &str,
+    prompt: &str,
+) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(&build_session_prompt_request(id, session_id, prompt))
+}
+
+/// Seal the OpenCode session/prompt frame. Digest equals [`build_session_prompt_bytes`].
+pub fn seal_session_prompt_manifest(
+    route: ModelRoute,
+    prompt: &str,
+    payload: &[u8],
+    observed_at: UtcTimestamp,
+) -> PromptManifest {
+    PromptManifest::seal(
+        route,
+        PromptWireKind::OpencodeAcpSessionPrompt,
+        Some("opencode-acp-session-prompt".into()),
+        TokenizerRef::Unknown,
+        payload,
+        vec![PromptComponent::Message {
+            role: PromptMessageRole::User,
+            content: artifact_for_bytes(
+                prompt.as_bytes(),
+                "text/plain",
+                Provenance {
+                    source: arma_domain::EvidenceSource::LocallyDerived,
+                    method: "opencode session prompt".into(),
+                    observed_at,
+                },
+            ),
+        }],
+        Provenance {
+            source: arma_domain::EvidenceSource::LocallyDerived,
+            method: "opencode build_session_prompt_request".into(),
+            observed_at,
+        },
+    )
+}
+
 pub(super) async fn drive(
     connection: &mut Connection,
     binding: &SessionBinding,
@@ -32,10 +82,14 @@ pub(super) async fn drive(
     let id = connection.allocate_id().map_err(|_| uncertain())?;
     let transport = connection.transport.as_mut().ok_or_else(uncertain)?;
     let (sender, reader) = transport.split();
-    sender.send(&json!({
-        "jsonrpc": "2.0", "id": id, "method": "session/prompt",
-        "params": {"sessionId": session.native_id, "prompt": [{"type": "text", "text": request.prompt}]},
-    })).await.map_err(|_| uncertain())?;
+    sender
+        .send(&build_session_prompt_request(
+            id,
+            &session.native_id,
+            &request.prompt,
+        ))
+        .await
+        .map_err(|_| uncertain())?;
     let mut events = Events {
         session,
         session_id: request.session,

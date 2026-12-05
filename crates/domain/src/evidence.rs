@@ -67,6 +67,8 @@ pub enum EvidenceUnit {
     ReasoningTokens,
     /// Millionths of a whole, so 100% is 1,000,000.
     FractionMillionths,
+    /// A whole credit. An opaque label, including `"credits"`, is a different unit.
+    Credits,
     PicoUsd,
     /// The label is scoped to its provider or billing identity by the caller.
     Opaque {
@@ -135,6 +137,8 @@ pub struct QuotaEvidence {
     /// Provider-native bucket name or ID within the account scope.
     pub bucket: String,
     pub remaining: Observation<Quantity>,
-    /// Absent when the reset time is unknown.
+    /// Absent when the reset time is unknown. The window kind is
+    /// [`crate::ResetWindowEvidence`], not this observation and not
+    /// [`crate::BillingIdentity`].
     pub resets_at: Option<UtcTimestamp>,
 }

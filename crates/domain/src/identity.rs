@@ -48,12 +48,15 @@ identifiers!(
     ProviderAccountId,
     BillingAccountId,
     ReservationId,
+    QuotaBudgetId,
     CredentialRefId,
     IdempotencyKey,
     DecisionId,
     EvaluationCaseId,
     AcceptanceCriterionId,
     VerificationId,
+    TranscriptEntryId,
+    MemoryId,
 );
 
 impl ToolCallId {

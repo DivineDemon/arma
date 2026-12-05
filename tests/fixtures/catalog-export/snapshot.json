@@ -1,0 +1,114 @@
+{
+  "account_id": "00000000-0000-4000-8000-0000000000a1",
+  "provider_id": "openrouter",
+  "models": [
+    {
+      "route": {
+        "provider_id": "openrouter",
+        "account_id": "00000000-0000-4000-8000-0000000000a1",
+        "model_id": "zero-native"
+      },
+      "display_name": "Zero Native",
+      "reasoning": {
+        "offered": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "default": "low"
+      },
+      "prices": [
+        {"unit": "input_token", "pico_usd": 0},
+        {"unit": "output_token", "pico_usd": 0}
+      ],
+      "availability": "listed",
+      "provenance": {
+        "source": "provider_reported",
+        "method": "GET /models",
+        "observed_at": 900000
+      }
+    },
+    {
+      "route": {
+        "provider_id": "openrouter",
+        "account_id": "00000000-0000-4000-8000-0000000000a1",
+        "model_id": "unknown-price"
+      },
+      "availability": null,
+      "reasoning": null,
+      "prices": null,
+      "provenance": {
+        "source": "provider_reported",
+        "method": "GET /models",
+        "observed_at": 950000
+      }
+    },
+    {
+      "route": {
+        "provider_id": "openrouter",
+        "account_id": "00000000-0000-4000-8000-0000000000a1",
+        "model_id": "stale-route"
+      },
+      "reasoning": {
+        "offered": ["provider-specific-tier"],
+        "default": "provider-specific-tier"
+      },
+      "prices": [
+        {"unit": "input_token", "pico_usd": 0},
+        {"unit": "output_token", "pico_usd": 1234567890123}
+      ],
+      "availability": "listed",
+      "provenance": {
+        "source": "locally_measured",
+        "method": "route sample",
+        "observed_at": 699999
+      }
+    },
+    {
+      "route": {
+        "provider_id": "openrouter",
+        "account_id": "00000000-0000-4000-8000-0000000000a1",
+        "model_id": "future-clock"
+      },
+      "reasoning": null,
+      "prices": [
+        {"unit": "request", "pico_usd": 42}
+      ],
+      "availability": "unavailable",
+      "provenance": {
+        "source": "locally_derived",
+        "method": "clock",
+        "observed_at": 1000001
+      }
+    },
+    {
+      "route": {
+        "provider_id": "openrouter",
+        "account_id": "00000000-0000-4000-8000-0000000000a1",
+        "model_id": "missing-clock"
+      },
+      "reasoning": null,
+      "prices": [
+        {"unit": "output_token", "pico_usd": 0}
+      ],
+      "availability": "listed",
+      "provenance": null
+    },
+    {
+      "route": {
+        "provider_id": "openrouter",
+        "account_id": "00000000-0000-4000-8000-0000000000a1",
+        "model_id": "other-route"
+      },
+      "reasoning": {
+        "offered": ["low"],
+        "default": null
+      },
+      "prices": [
+        {"unit": "image", "pico_usd": 0}
+      ],
+      "availability": "unavailable",
+      "provenance": {
+        "source": "provider_reported",
+        "method": "GET /models",
+        "observed_at": 1000000
+      }
+    }
+  ]
+}

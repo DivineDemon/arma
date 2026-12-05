@@ -1,0 +1,32 @@
+{
+  "algorithm": "arma-fixture-v1",
+  "revision": "1",
+  "model": "fixture/tokenizer-model",
+  "cases": [
+    {
+      "name": "multilingual",
+      "input": "你好世界",
+      "expected_tokens": 2
+    },
+    {
+      "name": "code",
+      "input": "fn main() {}",
+      "expected_tokens": 4
+    },
+    {
+      "name": "json",
+      "input": "{\"a\":1}",
+      "expected_tokens": 5
+    },
+    {
+      "name": "tools",
+      "input": "<|tool_call|>read_file<|tool_result|>ok",
+      "expected_tokens": 4
+    },
+    {
+      "name": "special_tokens",
+      "input": "<|special|>Hello, world!",
+      "expected_tokens": 6
+    }
+  ]
+}

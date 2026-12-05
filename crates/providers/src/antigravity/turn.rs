@@ -5,7 +5,11 @@ use std::{
     time::Duration,
 };
 
-use arma_domain::{NativeSessionRef, ProviderAccountId};
+use arma_domain::{
+    EvidenceSource, ModelRoute, NativeSessionRef, PromptComponent, PromptManifest,
+    PromptMessageRole, PromptWireKind, Provenance, ProviderAccountId, TokenizerRef, UtcTimestamp,
+    artifact_for_bytes,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -204,6 +208,35 @@ impl AntigravityTurnSession {
     }
 }
 
+fn user_event(prompt: &str) -> Value {
+    json!({"event":"user","message":{"content":prompt}})
+}
+
+/// Seal the JSON payload before the NDJSON transport appends its line delimiter.
+pub fn seal_user_event_manifest(
+    route: ModelRoute,
+    prompt: &str,
+    observed_at: UtcTimestamp,
+) -> PromptManifest {
+    let provenance = Provenance {
+        source: EvidenceSource::LocallyDerived,
+        method: "antigravity user event".into(),
+        observed_at,
+    };
+    PromptManifest::seal(
+        route,
+        PromptWireKind::AntigravityUserEvent,
+        Some("antigravity-ndjson".into()),
+        TokenizerRef::Unknown,
+        user_event(prompt).to_string().as_bytes(),
+        vec![PromptComponent::Message {
+            role: PromptMessageRole::User,
+            content: artifact_for_bytes(prompt.as_bytes(), "text/plain", provenance.clone()),
+        }],
+        provenance,
+    )
+}
+
 async fn drive(
     transport: &mut ProcessTransport,
     prompt: &str,
@@ -213,7 +246,7 @@ async fn drive(
 ) -> Result<TurnResult, TurnError> {
     let (sender, receiver) = transport.split();
     sender
-        .send(&json!({"event":"user","message":{"content":prompt}}))
+        .send(&user_event(prompt))
         .await
         .map_err(|error| match error {
             TransportError::FrameLimit => TurnError::PromptTooLarge,

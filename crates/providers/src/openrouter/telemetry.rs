@@ -28,16 +28,22 @@ pub enum LimitSource {
 }
 
 impl LimitSource {
+    pub fn shared_meter(self) -> Option<&'static str> {
+        match self {
+            Self::SharedFreeMinute => Some("free/minute"),
+            Self::SharedFreeDaily => Some("free/daily"),
+            _ => None,
+        }
+    }
+
     /// Resolve shared free windows by upstream payer, independent of key/model aliases.
     pub fn shared_bucket(
         self,
         registry: &AdapterRegistry,
         route: &ModelRoute,
     ) -> Result<Option<QuotaBucketKey>, RegistryError> {
-        let bucket = match self {
-            Self::SharedFreeMinute => "free/minute",
-            Self::SharedFreeDaily => "free/daily",
-            _ => return Ok(None),
+        let Some(bucket) = self.shared_meter() else {
+            return Ok(None);
         };
         let key = registry.quota_bucket(route, bucket)?;
         if key.billing.provider_id.0 != "openrouter" {
@@ -191,7 +197,10 @@ impl OpenRouterClient {
             .ok_or(OpenRouterError::InvalidResponse)?;
         let result: Envelope<GenerationUsage> = self.get("generation", &[("id", id)]).await?;
         let generation = result.data;
-        if generation.id != id {
+        if generation.id != id
+            || matches!((&metadata.model, &generation.model), (Some(expected), Some(actual)) if expected != actual)
+            || matches!((&metadata.provider, &generation.provider_name), (Some(expected), Some(actual)) if expected != actual)
+        {
             return Err(OpenRouterError::InvalidResponse);
         }
         Ok(reconcile(generation, usage))

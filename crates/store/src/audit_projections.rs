@@ -9,7 +9,7 @@ impl Store {
         let tx = crate::locking::begin_write(&mut self.connection)?;
         tx.execute_batch(
             "DELETE FROM active_policies; DELETE FROM policy_versions; DELETE FROM project_memory;
-             DELETE FROM skills; DELETE FROM task_outcomes; DELETE FROM verification_results;
+             DELETE FROM memory_revisions; DELETE FROM skills; DELETE FROM task_outcomes; DELETE FROM verification_results;
              DELETE FROM acceptance_criteria; DELETE FROM decisions;",
         )?;
         replay(&tx, apply)?;
@@ -44,6 +44,9 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &RunEvent) -> Result<(), StoreE
              ON CONFLICT(project_id, name) DO UPDATE SET artifact_json = excluded.artifact_json",
             params![project_id(event)?, name, serde_json::to_string(artifact)?],
         )?,
+        EventPayload::StructuredMemoryRecorded(record) => {
+            return crate::memory::apply(tx, record, event.occurred_at);
+        }
         EventPayload::MemoryRecorded { key, artifact } => tx.execute(
             "INSERT INTO project_memory VALUES (?1, ?2, ?3)
              ON CONFLICT(project_id, memory_key) DO UPDATE SET artifact_json = excluded.artifact_json",

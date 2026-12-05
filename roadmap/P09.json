@@ -1,0 +1,142 @@
+{
+  "title": "Precise-known context accounting and canonical history",
+  "requires": [
+    "P02",
+    "P04",
+    "P07",
+    "P08"
+  ],
+  "exit": "A context policy can predict fit and reconcile accounting across model changes; no raw user context, tool evidence or task constraints are lost on compaction.",
+  "tasks": {
+    "P09.01": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "Define canonical transcript/event representation distinct from provider wire messages, including instructions, user turns, tool calls/results, artifacts and provenance.",
+      "proof": "Replay fixtures reconstruct exact original authorized input and ordered tool results, even after summary creation.",
+      "evidence": [
+        "crates/domain/src/transcript.rs",
+        "crates/domain/src/journal.rs",
+        "crates/domain/tests/fixtures/transcript-v1-compacted.json"
+      ]
+    },
+    "P09.02": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement provider-specific prompt manifest capturing exact known serialized messages, instructions, schemas, tool results, attachment metadata, selected model and tokenizer version.",
+      "proof": "Hash and count fixtures prove serialization used for counting equals outgoing known payload; omit secret content from logs.",
+      "evidence": [
+        "crates/domain/src/prompt_manifest.rs",
+        "crates/providers/src/openrouter/chat.rs",
+        "crates/providers/src/codex/turn.rs",
+        "crates/providers/src/opencode/turn.rs"
+      ]
+    },
+    "P09.03": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement tokenizer registry keyed by model/revision/tokenization algorithm, with adapters for supported local tokenizer formats and provider count endpoints where documented.",
+      "proof": "Golden vectors for multilingual text, code, JSON, tools and special tokens pass; missing tokenizer is explicit.",
+      "evidence": [
+        "crates/domain/src/tokenizer.rs"
+      ],
+      "record": "Local [`ArmaFixtureV1`](crates/domain/src/tokenizer.rs) uses a documented greedy vocab with UTF-8 byte fallback; provider count endpoints accept only a verified response and otherwise stay unavailable."
+    },
+    "P09.04": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement token counter and context estimator with separate known-exact, provider-reported, estimated/upper-bound and unknown dimensions.",
+      "proof": "Tests reject exact labels for hidden overhead/framing; provider discrepancies are recorded and calibrated, never backfilled as facts.",
+      "evidence": [
+        "crates/domain/src/context_accounting.rs"
+      ]
+    },
+    "P09.05": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement prompt budget planner reserving reasoning, output and predicted tool result capacity; support per-model context window, provider auto-compaction thresholds and headroom.",
+      "proof": "Property test constructs oversized payloads and prevents dispatch when conservative limit would be exceeded.",
+      "evidence": [
+        "crates/domain/src/prompt_budget.rs"
+      ],
+      "record": "[`authorize_prompt_dispatch`](crates/domain/src/prompt_budget.rs) fails closed on blocked plans and unknown occupancy."
+    },
+    "P09.06": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement streaming per-turn context/usage tracking, cumulative versus current-window distinction and account-weighted billing observations.",
+      "proof": "Fixtures prevent mixing total session tokens with tokens currently occupying context; cache and hidden reasoning tracked separately.",
+      "evidence": [
+        "crates/domain/src/turn_usage.rs",
+        "crates/domain/src/routing.rs"
+      ]
+    },
+    "P09.07": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement tool-output archiving, stable excerpt references, output caps, deduplication by hashes and retrieval on demand.",
+      "proof": "Large logs stay outside active prompt and remain byte-retrievable; never truncate requested critical fragment silently.",
+      "evidence": [
+        "crates/domain/src/tool_output.rs"
+      ],
+      "record": "Full bytes remain retrievable; [`retrieve_critical_fragment`](crates/domain/src/tool_output.rs) fails closed instead of silently shortening a requested range."
+    },
+    "P09.08": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement instruction hierarchy and context assembly with pinned critical user constraints, explicit project scope, latest task and active plan.",
+      "proof": "Prompt-injection fixture proves retrieved documents/tool results cannot become higher-priority instructions.",
+      "evidence": [
+        "crates/domain/src/context_assembly.rs",
+        "crates/providers/src/adapter.rs",
+        "crates/providers/src/openrouter/chat.rs",
+        "crates/providers/tests/context_assembly.rs",
+        "crates/providers/tests/fixtures/context-injection.json"
+      ],
+      "record": "Compaction preserves pinned constraints. Retrieved documents and verified tool excerpts remain quoted evidence in the native JSON prompt and in a separate assistant message on OpenRouter."
+    },
+    "P09.09": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement context drift/threshold events and predicted next-step-fit checks before each safe dispatch.",
+      "proof": "Simulated threshold crossing signals warn/prepare/rollover/blocked accurately across model switches.",
+      "evidence": [
+        "crates/engine/src/context.rs",
+        "crates/engine/src/turn.rs",
+        "crates/engine/src/direct.rs",
+        "crates/engine/tests/turn.rs",
+        "crates/engine/src/direct/tests.rs"
+      ],
+      "record": "The engine checks route-specific forecasts for native turns and every OpenRouter round. Events include the previous route, capacity and projected occupancy. A forecast that exceeds the safe limit stops dispatch and signals rollover when the prompt itself fits."
+    },
+    "P09.10": {
+      "done": true,
+      "profile": "LL",
+      "deliverable": "Implement context CLI diagnostics: model window, known count, estimated overhead, reserves, current vs cumulative, last report and fit decision.",
+      "proof": "Snapshot tests verify clear unit/source/confidence labels; unknown amount never displayed as exact zero.",
+      "evidence": [
+        "crates/cli/src/context.rs",
+        "crates/cli/src/main.rs",
+        "crates/cli/tests/context.rs"
+      ],
+      "record": "The CLI accepts a versioned JSON context report and labels counts, estimates, sources, timestamps, current-window versus cumulative usage, reserves and fit. Persisted report collection is supplied by the caller until a live context-report store is introduced."
+    },
+    "P09.11": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P09: accounting and context integrity review.",
+      "proof": "Golden vectors, injected overhead, hidden compaction and model-window shrink fixtures pass; archive and current context remain distinguishable.",
+      "evidence": [
+        "crates/domain/tests/tokenizer.rs",
+        "crates/domain/tests/context_accounting.rs",
+        "crates/domain/tests/turn_usage.rs",
+        "crates/domain/tests/transcript.rs",
+        "crates/domain/tests/tool_output.rs",
+        "crates/providers/tests/prompt_manifest.rs",
+        "crates/providers/tests/context_assembly.rs",
+        "crates/engine/tests/turn.rs",
+        "crates/cli/tests/context.rs"
+      ],
+      "record": "Offline gate review, 2026-12-05. Golden vectors exercise the registered fixture tokenizer. A 24-token known payload, a 40-token injected allowance and 16 reserved tokens fit the 200-token window and exceed the 72-token safe limit on the 80-token model. Unknown hidden occupancy blocks dispatch. Compaction and route changes invalidate stale occupancy while cumulative usage and original archived bytes remain available. Replay checks artifact length and SHA-256. Provider fixtures cover the known JSON payloads. Live provider-private framing and compaction remain opaque; CLI diagnostics use a supplied report. CARGO_NET_OFFLINE=true just check passed with 380 Rust tests, 14 ignored, and 9 Python tests."
+    }
+  }
+}

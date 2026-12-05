@@ -3,8 +3,8 @@
 use std::{future::Future, time::Duration};
 
 use arma_domain::{
-    IdempotencyKey, ModelRoute, ReservationId, Sha256Digest, TurnCheckpoint, TurnIdentity,
-    TurnInterruption, TurnOutcome, TurnProgress,
+    FinishReason, IdempotencyKey, ModelRoute, ReservationId, Sha256Digest, TurnCheckpoint,
+    TurnIdentity, TurnInterruption, TurnOutcome, TurnProgress,
 };
 use arma_providers::{
     adapter::{AdapterError, ProviderAdapter, TurnRequest},
@@ -17,10 +17,14 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::time::{Instant, sleep_until, timeout};
 
+use crate::context::{
+    ContextCandidate, ContextDispatchError, ContextEvent, ContextForecast, ContextGuard,
+};
+
 pub struct TurnDispatch {
     pub request: TurnRequest,
     pub route: ModelRoute,
-    /// The coordinator supplies the held reservation for the resolved billing bucket.
+    /// The coordinator supplies the durable quota hold for this project and attempt.
     pub reservation: ReservationId,
 }
 
@@ -39,6 +43,8 @@ pub enum TurnExecution {
 
 #[derive(Debug, Error)]
 pub enum TurnExecutionError {
+    #[error(transparent)]
+    Context(#[from] ContextDispatchError),
     #[error("adapter does not match the selected model route")]
     AdapterMismatch,
     #[error("invalid turn deadline")]
@@ -55,6 +61,10 @@ pub async fn execute_turn(
     adapter: &dyn ProviderAdapter,
     dispatch: TurnDispatch,
     limits: TurnLimits,
+    context: &mut ContextGuard<
+        impl FnMut(ContextCandidate<'_>) -> Option<ContextForecast>,
+        impl FnMut(ContextEvent),
+    >,
     cancellation: impl Future<Output = ()>,
     mut on_event: impl FnMut(&ProviderEvent),
 ) -> Result<TurnExecution, TurnExecutionError> {
@@ -67,7 +77,10 @@ pub async fn execute_turn(
         reservation,
     } = dispatch;
     let account = adapter.account();
-    if account.id != route.account_id || account.provider_id != route.provider_id {
+    if account.id != route.account_id
+        || account.provider_id != route.provider_id
+        || request.model != route.model_id
+    {
         return Err(TurnExecutionError::AdapterMismatch);
     }
     let key = request.idempotency_key;
@@ -77,7 +90,7 @@ pub async fn execute_turn(
         key,
         attempt,
         session,
-        route,
+        route: route.clone(),
         reservation,
         prompt_digest: Sha256Digest(Sha256::digest(request.prompt.as_bytes()).into()),
     })?;
@@ -93,6 +106,17 @@ pub async fn execute_turn(
         () = cancellation => Ok(DriveResult::Interrupted(TurnInterruption::CancelRequested)),
         () = sleep_until(deadline) => Ok(DriveResult::Interrupted(TurnInterruption::Timeout)),
         result = async {
+            if let Err(error) = context.check(ContextCandidate {
+                route: &route,
+                session: Some(session),
+                payload: request.prompt.as_bytes(),
+                min_output_tokens: 0,
+            }) {
+                return Ok(DriveResult::ContextRejected(error));
+            }
+            if Instant::now() >= deadline {
+                return Ok(DriveResult::Interrupted(TurnInterruption::Timeout));
+            }
             dispatched = true;
             drive(store, adapter, request, claimed.progress.clone(), &mut on_event).await
         } => result,
@@ -107,6 +131,16 @@ pub async fn execute_turn(
         .await;
     }
     let checkpoint = match result? {
+        DriveResult::ContextRejected(error) => {
+            store.update_turn(
+                key,
+                TurnUpdate::Finish {
+                    progress: claimed.progress,
+                    outcome: TurnOutcome::NotExecuted,
+                },
+            )?;
+            return Err(error.into());
+        }
         DriveResult::Settled(checkpoint) => checkpoint,
         DriveResult::Interrupted(_) if !dispatched => Box::new(store.update_turn(
             key,
@@ -123,6 +157,7 @@ pub async fn execute_turn(
 }
 
 enum DriveResult {
+    ContextRejected(ContextDispatchError),
     Settled(Box<TurnCheckpoint>),
     Interrupted(TurnInterruption),
 }
@@ -182,6 +217,13 @@ async fn drive(
             ProviderEventPayload::Usage { observation } => {
                 progress.usage.push(observation.clone());
                 None
+            }
+            ProviderEventPayload::Finished {
+                reason: FinishReason::Cancelled,
+            } => {
+                store.update_turn(key, TurnUpdate::Progress(progress))?;
+                on_event(&event);
+                return Ok(DriveResult::Interrupted(TurnInterruption::CancelRequested));
             }
             ProviderEventPayload::Finished { reason } => Some(TurnOutcome::Finished {
                 reason: reason.clone(),

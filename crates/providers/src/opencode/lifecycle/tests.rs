@@ -84,6 +84,7 @@ fn session() -> SessionRequest {
 
 fn request(session: SessionId) -> TurnRequest {
     TurnRequest {
+        model: ModelId("fixture/fixture-model".into()),
         idempotency_key: IdempotencyKey::generate(),
         session,
         attempt: AttemptId::generate(),
@@ -146,6 +147,12 @@ async fn streams_tool_results_rejects_permissions_and_cancels_a_fragmented_frame
     let mut session_request = session();
     session_request.reasoning = Some(ReasoningEffort("low".into()));
     let opened = adapter.open_session(session_request).await.unwrap();
+    let mut wrong_model = request(opened.id);
+    wrong_model.model = ModelId("different-model".into());
+    assert!(matches!(
+        adapter.stream_turn(wrong_model).await,
+        Err(AdapterError::Provider(failure)) if failure.kind == FailureKind::PolicyDenied
+    ));
     let turn = request(opened.id);
     let attempt = turn.attempt;
     let mut events = adapter.stream_turn(turn).await.unwrap();

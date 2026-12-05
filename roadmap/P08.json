@@ -1,0 +1,124 @@
+{
+  "title": "Quota accounting, reservations and cost controls",
+  "requires": [
+    "P02",
+    "P04",
+    "P07"
+  ],
+  "exit": "All production adapter traffic respects shared account windows, conservative unknown handling and hard no-extra-spend policy across concurrent agents. Before this phase, run only explicit, bounded adapter smoke calls after checking account entitlement and cost; never run unattended live execution without quota/spend guards.",
+  "tasks": {
+    "P08.01": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "Design multi-unit ledger (requests, input/output/cache/reasoning tokens, percentage, credits, money and opaque units) and explicit conversion rules.",
+      "proof": "No unit conversion without supported formula; billable identity and reset-window evidence are modeled separately.",
+      "evidence": [
+        "crates/domain/src/ledger.rs",
+        "crates/domain/src/routing.rs"
+      ]
+    },
+    "P08.02": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement durable quota bucket registry scoped by billing account, provider, model or shared pool and reset semantics.",
+      "proof": "Test fixed/sliding/rolling windows, percentages, absent/uncertain reset, and shared upstream aliases.",
+      "evidence": [
+        "crates/store/src/quota.rs"
+      ]
+    },
+    "P08.03": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement atomic quota reservation before dispatch for expected request and bounded token/cost amounts; nested budgets inherit limits.",
+      "proof": "Concurrency property test prevents over-reservation/double-spend despite simultaneous agents.",
+      "evidence": [
+        "crates/store/src/quota_admission.rs",
+        "crates/store/tests/quota_admission.rs"
+      ]
+    },
+    "P08.04": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement ledger settlement from usage observations, deduplication and release of unused reservation.",
+      "proof": "Reported actual usage reconciles once; cancellation/unknown outcome holds conservative amount until reconciliation.",
+      "evidence": [
+        "crates/store/src/quota_admission.rs",
+        "crates/engine/tests/turn.rs"
+      ]
+    },
+    "P08.05": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement provider refresh and reconciliation, including sparse updates, timestamps, version, reported-versus-local drift.",
+      "proof": "Out-of-order observation never overwrites newer authoritative state; no invented remaining amount.",
+      "evidence": [
+        "crates/engine/src/quota_refresh.rs",
+        "crates/store/src/quota_refresh.rs"
+      ]
+    },
+    "P08.06": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "Implement local inferred quota bounds and rate estimator from public limits, observed usage, success and throttling; model uncertainty explicitly.",
+      "proof": "Virtual-clock tests show known/estimated/unknown states, conservative eligibility, no assumption of unlimited capacity.",
+      "evidence": [
+        "crates/store/src/quota_estimate.rs"
+      ]
+    },
+    "P08.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement rate limiter, concurrency cap, reset/backoff scheduling, jitter and Retry-After handling per bucket.",
+      "proof": "Burst tests respect limits and defer work without sleeping inside lock or busy polling.",
+      "evidence": [
+        "crates/store/src/quota_rate.rs"
+      ]
+    },
+    "P08.08": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement account-level and hierarchical project/task/role/agent budgets with premium capacity reserve.",
+      "proof": "Free/cheap work cannot exhaust reserve designated for critical verification absent explicit policy.",
+      "evidence": [
+        "crates/domain/src/quota.rs",
+        "crates/store/src/quota_budget.rs"
+      ]
+    },
+    "P08.09": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement hard spend authorization and current pricing recheck immediately before dispatch; distinguish subscription allowance from API spend.",
+      "proof": "Property tests forbid unknown/nonzero payable route in zero-spend mode, including fallback, probes and research.",
+      "evidence": [
+        "crates/intelligence/src/spend_authorization.rs"
+      ]
+    },
+    "P08.10": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement exhaustion workflow: pause, reroute, lower safe effort, reserve alternative, wait until permitted reset, or report blocked.",
+      "proof": "No key/account cycling to evade quota; cancellation and user-visible wait reason preserved.",
+      "evidence": [
+        "crates/engine/src/exhaustion.rs"
+      ],
+      "record": "Wait and block keep a user-visible [`WaitReason`](crates/engine/src/exhaustion.rs); applied task states remain cancellable."
+    },
+    "P08.11": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement usage analytics: work unit, model, provider, account, role, task class; evidence source and uncertainty visible.",
+      "proof": "Ledger-to-summary reconciliation test; shared identity not double-counted.",
+      "evidence": [
+        "crates/store/src/quota_analytics.rs",
+        "crates/domain/src/quota.rs"
+      ]
+    },
+    "P08.12": {
+      "done": true,
+      "profile": "AX",
+      "deliverable": "GATE P08: accounting and race-condition audit.",
+      "proof": "Prove with concurrent stress, missing quota, retry, crash, shared pool, expiring free route and externally used account; no unapproved spend possible in modeled routes.",
+      "record": "**Gate review (2026-12-04): cleared.** Offline audit only; no network or live inference. The [P08 gate suite](crates/cli/tests/quota_gate.rs) admits spend authorization before shared-pool reservation and covers concurrent alias oversubscription, missing/unregistered capacity, crash-reopen held debits with settlement retry, identical concurrent settlement replay, provider-reported external exhaustion blocking a held dispatch, and FreeOnly denial of payable and expired promotions for primary/fallback/probe/research before any hold. Supporting proofs remain in [quota admission](crates/store/tests/quota_admission.rs) (shared-pool races, refresh drift, public ceiling without funding), [rate limits](crates/store/tests/quota_rate.rs), [premium budgets](crates/store/tests/quota_budget.rs), [analytics reconciliation](crates/store/tests/quota_analytics.rs), [spend authorization proptests](crates/intelligence/tests/spend_authorization.rs), [turn settlement crash repair](crates/engine/tests/turn.rs), and [exhaustion anti-cycling](crates/engine/tests/exhaustion.rs). Live zero-cost adapter bounds stay under [P06.12](IMPLEMENTATION_PLAN.md). Swarm-scale duplicate-account economics remain deferred to P21.12. Assigned AX (GPT-6.2 Astra XHigh); this thread continued on Cursor by confirmed override. `CARGO_NET_OFFLINE=true just check` passed with 338 Rust tests, 14 ignored, and 7 Python tests."
+    }
+  }
+}

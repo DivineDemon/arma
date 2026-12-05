@@ -1,0 +1,77 @@
+{
+  "title": "Collaborative swarm and competitive engineering",
+  "requires": [
+    "P03",
+    "P13",
+    "P14"
+  ],
+  "exit": "Multiple agents can work on the same problem safely, share useful findings, compare candidates and converge under explicit budgets and proof.",
+  "tasks": {
+    "P15.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define swarm plan types for collaborative research, partitioned investigation, cooperative implementation and competitive independent candidate race.",
+      "proof": "Each type declares shared vs private state, selection criteria, conflict policy, agent count and stop condition."
+    },
+    "P15.02": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement scoped agent identity, capability lease, communication bus and immutable typed messages (finding, hypothesis, question, result, warning).",
+      "proof": "Unauthorized cross-project recipient/read rejected; dedupe and ordered delivery tested."
+    },
+    "P15.03": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement shared blackboard with evidence-linked claims, versioning, conflict markers and per-agent retrieval.",
+      "proof": "Two conflicting findings persist as contested until adjudicated; irrelevant messages not injected into every context."
+    },
+    "P15.04": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement swarm coordinator assigning roles/models/effort/budgets, unique agent attempts and isolated workspaces where code changes.",
+      "proof": "Scheduler respects global caps and nested reservations; agents cannot self-spawn without coordinator lease."
+    },
+    "P15.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement partition planner for concurrent investigations or cooperative edits with ownership and dependency graph.",
+      "proof": "Overlap/conflict detected before edits; repartition or serialize when required."
+    },
+    "P15.06": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement collaborative findings aggregation with duplicate detection, corroboration, source provenance and confidence.",
+      "proof": "Contradictory reports surfaced; consensus alone cannot convert unsupported claim into fact."
+    },
+    "P15.07": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement competitive candidate mode using equivalent isolated snapshots/contracts, independent contexts and bounded comparison budgets.",
+      "proof": "Fixture produces competing patches; no candidate can contaminate another workspace or evaluation."
+    },
+    "P15.08": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement independent evaluator selecting candidate or evidence-backed synthesis; compare correctness, tests, maintainability, performance and cost.",
+      "proof": "Same acceptance harness evaluates candidates; cheapest passing candidate not chosen if violates quality floor."
+    },
+    "P15.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement swarm convergence and stopping policy (sufficient evidence, diminishing returns, stagnation, failure, time and global quota).",
+      "proof": "Avoid endless fanout; cancel unnecessary agents and reconcile unused reservations."
+    },
+    "P15.10": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement conflict recovery, coordinator merge and final aggregate verification for collaborative patches.",
+      "proof": "Conflicting candidate rejected or resolved in dedicated work unit; final merged proof required."
+    },
+    "P15.11": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P15: parallelism, race and swarm-quality review.",
+      "proof": "Demonstrate same-task multi-agent research, collaborative implementation and independent alternatives; no conflicting writes, uncontrolled spawning or excessive messaging."
+    }
+  }
+}

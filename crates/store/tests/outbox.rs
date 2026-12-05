@@ -42,7 +42,7 @@ fn migration_backfills_events_and_failed_appends_do_not_enqueue() {
     store
         .connection()
         .execute_batch(
-            "DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
+            "DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies; DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions; DROP TABLE quota_settlements; DROP TABLE quota_holds; DROP TABLE quota_budget_limits; DROP TABLE quota_budgets; DROP TABLE quota_capacity; DROP TABLE quota_buckets; DROP INDEX reservation_journal_by_id; DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
              DROP TABLE outbox_consumers; DROP TABLE event_outbox; DROP TABLE attempt_leases;
              DELETE FROM schema_migrations WHERE version >= 7; PRAGMA user_version = 6;",
         )

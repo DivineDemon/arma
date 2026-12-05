@@ -116,6 +116,7 @@ fn session(id: SessionId) -> SessionRequest {
 
 fn turn(session: SessionId) -> TurnRequest {
     TurnRequest {
+        model: ModelId("fixture-model".into()),
         session,
         attempt: AttemptId::generate(),
         idempotency_key: IdempotencyKey::generate(),
@@ -199,6 +200,12 @@ async fn restart_resumes_the_recorded_thread_and_harness_lineage() {
         .unwrap();
     assert_eq!(opened.id, canonical.id);
     assert_eq!(opened.native, Some(native));
+    let mut wrong_model = turn(opened.id);
+    wrong_model.model = ModelId("different-model".into());
+    assert!(matches!(
+        restarted.stream_turn(wrong_model).await,
+        Err(AdapterError::Provider(failure)) if failure.kind == FailureKind::PolicyDenied
+    ));
     let events: Vec<_> = restarted
         .stream_turn(turn(opened.id))
         .await

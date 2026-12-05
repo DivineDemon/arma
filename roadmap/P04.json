@@ -1,0 +1,110 @@
+{
+  "title": "Provider abstraction and uniform adapter harness",
+  "requires": [
+    "P01",
+    "P02",
+    "P03"
+  ],
+  "exit": "Fake native/direct adapters pass a versioned contract suite; provider failures and missing capabilities are normalized without losing raw evidence.",
+  "tasks": {
+    "P04.01": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "Define ProviderAdapter traits for account/auth status, capabilities, catalog, quota, open/resume/close session, stream turn, cancel, usage and health.",
+      "proof": "Separate optional capabilities from required behavior; unsupported operations produce typed results, not fabricated defaults.",
+      "evidence": [
+        "crates/providers/src/adapter.rs",
+        "crates/providers/tests/adapter.rs"
+      ]
+    },
+    "P04.02": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Design normalized provider event stream with transport sequence, tool events, text deltas, usage, errors, finish reasons and native identifiers.",
+      "proof": "Fixture proves order, terminal event semantics and artifact references across both native and direct routes.",
+      "evidence": [
+        "crates/providers/src/event.rs",
+        "crates/providers/tests/event.rs"
+      ]
+    },
+    "P04.03": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement generic transport abstraction for HTTP/SSE, stdio JSON-RPC and JSONL subprocess adapters.",
+      "proof": "Mock server/process tests include partial lines, invalid JSON, duplicate events, EOF and transport timeout.",
+      "evidence": [
+        "crates/providers/src/transport.rs",
+        "crates/providers/tests/transport.rs"
+      ]
+    },
+    "P04.04": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Implement adapter registry and factory with version/capability negotiation; reject incompatible protocols explicitly.",
+      "proof": "Register fake adapters and select by stable provider/account ID; unrelated adapter errors do not poison registry.",
+      "evidence": [
+        "crates/providers/src/registry.rs",
+        "crates/providers/tests/adapter.rs"
+      ]
+    },
+    "P04.05": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement credential/account isolation and upstream billing identity mapping for indirect routes.",
+      "proof": "Tests prevent counting OpenRouter accessed through OpenCode as independent quota from the same account.",
+      "evidence": [
+        "crates/providers/src/registry.rs",
+        "crates/providers/tests/adapter.rs"
+      ]
+    },
+    "P04.06": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Normalize auth-required, quota-exhausted, rate-limited, model-removed, context-limit, transient, permanent, policy-denied and uncertain-outcome errors.",
+      "proof": "Fixture maps each error with retryability, reset hint and raw redacted evidence.",
+      "evidence": [
+        "crates/domain/src/provider_failure.rs",
+        "crates/providers/tests/failure.rs"
+      ]
+    },
+    "P04.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement turn execution lifecycle with cancel, checkpoint, timeout, idempotency and terminal event handling.",
+      "proof": "On timeout with uncertain side effects, reconcile state before retry; duplicate completion does not produce double settlement.",
+      "evidence": [
+        "crates/engine/src/turn.rs",
+        "crates/store/src/turns.rs",
+        "crates/engine/tests/turn.rs"
+      ]
+    },
+    "P04.08": {
+      "done": true,
+      "profile": "LL",
+      "deliverable": "Implement capabilities and transport diagnostics in machine-readable form.",
+      "proof": "Diagnostics report version, auth state, feature and exact source; unavailable features remain explicit.",
+      "evidence": [
+        "crates/providers/src/registry.rs",
+        "crates/providers/src/transport.rs"
+      ]
+    },
+    "P04.09": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Build reusable adapter contract tests and redacted fixture loader.",
+      "proof": "Each adapter can run offline against identical lifecycle assertions, then opt-in live test.",
+      "evidence": [
+        "crates/providers/tests/support/mod.rs",
+        "crates/providers/tests/contract.rs"
+      ],
+      "record": "The [shared harness](crates/providers/tests/support/mod.rs) loads reviewed normalized fixtures and supplies the same lifecycle assertions for offline replay and opt-in live setup. [Offline contract tests](crates/providers/tests/contract.rs) cover native and direct replay, malformed fixtures and the disabled live path."
+    },
+    "P04.10": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P04: protocol and capability contract review.",
+      "proof": "Fake native/direct providers pass scripted success, missing metadata, rate limit, invalid model, cancellation and restart.",
+      "record": "The [engine gate tests](crates/engine/tests/turn.rs) exercise both adapter kinds through durable dispatch. Missing usage stays absent, provider rejections retain their retry policies, active cancellation requires reconciliation, and reopening the store preserves completed outcomes without redispatch. The offline workspace check passed all 125 Rust tests."
+    }
+  }
+}

@@ -5,18 +5,41 @@ mod artifacts;
 mod audit_projections;
 mod backup;
 mod checkpoints;
+mod handoff;
 mod journal;
 mod leases;
 mod locking;
+mod memory;
 mod migrations;
 mod outbox;
 mod projections;
+mod quota;
+mod quota_admission;
+mod quota_analytics;
+mod quota_budget;
+mod quota_estimate;
+mod quota_rate;
+mod quota_refresh;
 mod retention;
+mod retrieval;
+pub use retrieval::{RetrievalAuthority, RetrievalHit, RetrievalMetadata, RetrievalQuery};
+mod search;
+mod semantic;
+pub use semantic::{DistributionalEmbedder, LocalEmbedder};
 mod smokes;
+pub use search::{SearchDocument, SearchHit, SearchKind, SearchScope};
 mod state;
 mod turns;
 pub use turns::{TurnClaim, TurnUpdate};
 
+pub use quota_admission::{QuotaLedger, QuotaRoundBounds};
+pub use quota_analytics::{
+    BillingUsageRollup, UsageAmount, UsageRecord, UsageSummary, exact_ledger_totals,
+};
+pub use quota_budget::PremiumReservePolicy;
+pub use quota_estimate::{QuotaEstimate, QuotaEstimateWindow, QuotaRate, RemainingQuota};
+pub use quota_rate::{BucketRatePolicy, QuotaDeferReason, QuotaDeferral, QuotaRetryAfter};
+pub use quota_refresh::ProviderQuotaRead;
 pub use retention::ArtifactTombstone;
 
 pub use backup::{backup_state, dry_run_migrations, restore_state, verify_backup};

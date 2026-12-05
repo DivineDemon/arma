@@ -1,11 +1,11 @@
-# Arma
+# arma
 
-Arma is a local-first Rust harness for coordinating engineering work across model providers. The current CLI exposes state maintenance commands for backup, verification, restore, and migration dry runs. The [implementation plan](IMPLEMENTATION_PLAN.md) tracks the remaining work and provider verification gates.
+`arma` is a local-first Rust harness for coordinating engineering work across model providers. The current CLI exposes state maintenance commands for backup, verification, restore, and migration dry runs. Use `arma catalog <snapshot>` to inspect a saved catalog, or add `--json` for machine-readable output. The [implementation plan](IMPLEMENTATION_PLAN.md) tracks the remaining work and provider verification gates.
 
 ## Development
 
-Run `./bootstrap.sh` to install the pinned Rust toolchain and check the workspace. Run `just check` for the full offline suite after fetching the locked dependencies. See the [bootstrap guide](docs/bootstrap.md) for developer prerequisites and provider feature flags.
+Install rustup, Git and a C toolchain on macOS or Linux. Run `./bootstrap.sh` to check the workspace. After fetching dependencies, `just check` runs the CI suite with Python 3.11+ and cargo-deny. Provider features are listed in the [CLI manifest](crates/cli/Cargo.toml).
 
-- [Architecture and crate responsibilities](IMPLEMENTATION_PLAN.md#2-architecture-baseline-change-only-through-an-evidence-backed-adr)
-- [Provider capabilities and smoke tests](docs/provider-capabilities.md)
+- [Phase contracts and verification criteria](roadmap/)
+- [Provider interfaces and smoke tests](docs/provider-capabilities.md)
 - [Trust boundaries](docs/threat-model.md)

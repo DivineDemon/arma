@@ -1,0 +1,98 @@
+{
+  "title": "Self-learning, evaluation, adaptive skills and policy optimization",
+  "requires": [
+    "P07",
+    "P08",
+    "P10",
+    "P11",
+    "P13",
+    "P18"
+  ],
+  "exit": "Execution history measurably improves routing, context, skills and workflows through evaluated versioned changes; no self-modification can bypass invariant or quality gates.",
+  "tasks": {
+    "P19.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define learning boundaries and data policy: project vs global lessons, preference authority, redaction/consent, allowed policy fields, protected invariants, version/provenance.",
+      "proof": "Malicious or untrusted output cannot alter permissions, budgets, objective or system constraints; private project data does not bleed globally."
+    },
+    "P19.02": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement outcome telemetry linked to task profile, model/effort/strategy/skill versions, usage, latency, rework, verification and reviewer findings.",
+      "proof": "Rows reconstruct cost per verified task; failures and abandoned work included, not survivor-biased."
+    },
+    "P19.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement curated evaluation corpus of deterministic fixtures plus anonymized representative coding/research tasks; hold out test set and version baselines.",
+      "proof": "Test runner validates labels, objective and exact success criteria; no secrets or test leakage into generated context."
+    },
+    "P19.04": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement model/effort performance estimator with sample-size/uncertainty, recency, complexity/category stratification and cold-start priors.",
+      "proof": "Sparse model history does not claim perfect quality; known failed routes penalized proportionately."
+    },
+    "P19.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement ETA and token-estimate calibration engine using observed outcomes and confidence intervals.",
+      "proof": "Offline comparison shows predictive error and calibration; update versioned coefficients only if held-out metrics pass."
+    },
+    "P19.06": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement cost/quality routing optimizer using constrained scoring, verified success, token/quota consumption, latency and expected rework; bounded safe exploration.",
+      "proof": "Never test higher spend or risky downgrade without explicit budget/quality floor; compare policy to baseline on held-out and replay scenarios."
+    },
+    "P19.07": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement lesson extraction role generating concise evidence-linked reusable patterns, project conventions and user preferences from outcomes/corrections.",
+      "proof": "Reject hallucinated, redundant, stale and contradictory lessons; keep source and scope explicit."
+    },
+    "P19.08": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement memory consolidation/conflict resolution, deduplication, freshness checks and supersession, with protected user preferences ranked by actual source.",
+      "proof": "Repeated correction updates relevant preference; uncertain model inference never presented as confirmed user instruction."
+    },
+    "P19.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement recurring failure miner and skill-generation trigger; prefer deterministic lint/test/tool rule over textual instruction when feasible.",
+      "proof": "Repeated seeded defect becomes validated regression guard; single speculative failure does not create permanent bad rule."
+    },
+    "P19.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement automatic skill draft generation, static analysis, isolation, golden behavior tests and comparison against current skill version.",
+      "proof": "Candidate cannot run outside sandbox; evaluation detects regressions; accepted version links evidence."
+    },
+    "P19.11": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement context retrieval/skill/strategy policy candidate generation and evaluation with ablation, quality floor and resource metrics.",
+      "proof": "Show selective retrieval and skill routing reduces tokens while preserving required facts and passing held-out tests."
+    },
+    "P19.12": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement staged policy promotion (candidate → validated → canary → active), rollback, audit, scheduler boundaries and version pinning per run.",
+      "proof": "Bad candidate fails or rolls back automatically; running attempts retain previous version; protected policy cannot be edited by learner."
+    },
+    "P19.13": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement learning metrics CLI: baseline vs candidate, sample size, uncertainty, accepted/rejected changes, cost/success trend and evidence.",
+      "proof": "Display no improvement when data insufficient; reproducible comparison and rollback command."
+    },
+    "P19.14": {
+      "done": false,
+      "profile": "AX",
+      "deliverable": "GATE P19: self-learning and regression audit.",
+      "proof": "Replay historical outcomes plus adversarial lesson/skill, demonstrate at least one validated efficiency improvement without quality degradation on fixtures, rejected regressions, and reversible promotion."
+    }
+  }
+}

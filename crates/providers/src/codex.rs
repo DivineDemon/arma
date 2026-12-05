@@ -8,6 +8,7 @@ mod telemetry;
 mod turn;
 
 pub use lifecycle::CodexAdapter;
+pub use turn::{build_turn_start_params, build_turn_start_request, seal_turn_start_manifest};
 
 use std::{
     collections::{HashSet, VecDeque},

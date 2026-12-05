@@ -1,0 +1,244 @@
+{
+  "capabilities": {
+    "Check transport availability without inference": {
+      "Codex": "O",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "O",
+      "Fallback when missing or unverified": "Record child exit, handshake or HTTP status, then recheck before dispatch."
+    },
+    "Detect missing auth or inspect configured auth through a supported interface": {
+      "Codex": "O",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "O",
+      "Fallback when missing or unverified": "Surface auth-required for this account and keep public discovery separately scoped."
+    },
+    "Native session creation and ID": {
+      "Codex": "O",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "N",
+      "Fallback when missing or unverified": "For direct chat, send harness-owned history. If native startup fails, checkpoint and select another eligible route."
+    },
+    "Native execution of local tools": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "D",
+      "OpenRouter": "N",
+      "Fallback when missing or unverified": "Require verified confinement before native execution. On the direct route, use the harness tool runtime."
+    },
+    "Native permission policy or permission request surface": {
+      "Codex": "O",
+      "OpenCode": "D",
+      "Antigravity": "O",
+      "OpenRouter": "N",
+      "Fallback when missing or unverified": "Require effective workspace and tool restrictions. For direct chat enforce permissions at each harness tool call."
+    },
+    "Direct chat with model-requested tool calls": {
+      "Codex": "N",
+      "OpenCode": "N",
+      "Antigravity": "N",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Require tool and parameter support on the exact endpoint or choose an eligible route."
+    },
+    "Catalog discovery": {
+      "Codex": "O",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "O",
+      "Fallback when missing or unverified": "Refresh through the selected interface. Label cached results with scope and age."
+    },
+    "Explicit model selection": {
+      "Codex": "D",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Check the effective model or returned ID. Reject invalid selections."
+    },
+    "Model-specific effort choices": {
+      "Codex": "O",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "U",
+      "Fallback when missing or unverified": "Use advertised native values only. OpenRouter advertised a reasoning parameter but the fixture establishes no per-endpoint effort list."
+    },
+    "Explicit effort selection": {
+      "Codex": "D",
+      "OpenCode": "O",
+      "Antigravity": "O",
+      "OpenRouter": "U",
+      "Fallback when missing or unverified": "Read back the effective setting. OpenCode required a variant-qualified model ID. Antigravity rejected a conflicting effort."
+    },
+    "Stream turn events and terminal result": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "D",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Use a verified bounded mode or stop. Partial output alone leaves the outcome unknown."
+    },
+    "Resume a persisted native session by ID": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "D",
+      "OpenRouter": "N",
+      "Fallback when missing or unverified": "Rebuild from the harness checkpoint if no matching resumable session exists."
+    },
+    "Native active-turn interrupt": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "U",
+      "OpenRouter": "N",
+      "Fallback when missing or unverified": "Stop input, close transport or bound the child lifetime. Reconcile remote work and local effects before replay."
+    },
+    "Release local transport": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "O",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Close the child or HTTP stream after the terminal result. After a timeout, retain the checkpoint and uncertain outcome."
+    },
+    "Verified continuity after a model switch on active work": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "U",
+      "OpenRouter": "N",
+      "Fallback when missing or unverified": "Open a fresh session with canonical context and verify the handoff. On direct chat materialize history for each request."
+    },
+    "Per-turn or session token usage on a model call": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "D",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Keep measured local input and estimates separate from provider counts. Retain reservation uncertainty."
+    },
+    "Context-window or occupancy signal": {
+      "Codex": "D",
+      "OpenCode": "D",
+      "Antigravity": "U",
+      "OpenRouter": "O",
+      "Fallback when missing or unverified": "Scope the limit to its model/endpoint. Budget conservatively when framing or hidden context is unknown."
+    },
+    "Exact count of the complete provider-internal prompt before dispatch": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "U",
+      "OpenRouter": "U",
+      "Fallback when missing or unverified": "Count only known serialized input with verified framing/tokenizer. Label the remainder unknown."
+    },
+    "Numeric model or endpoint prices": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "U",
+      "OpenRouter": "O",
+      "Fallback when missing or unverified": "Require fresh prices for all applicable dimensions or a verified account spending control."
+    },
+    "Session or generation monetary cost": {
+      "Codex": "U",
+      "OpenCode": "D",
+      "Antigravity": "U",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Keep local reservations and reported cost separate. OpenCode stats observed zero in an empty store."
+    },
+    "Provider-reported quota window or bucket": {
+      "Codex": "D",
+      "OpenCode": "U",
+      "Antigravity": "O",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Track a conservative shared reservation and back off on exhaustion. Use reset or retry hints only when supplied."
+    },
+    "Exact remaining requests for a named window": {
+      "Codex": "N",
+      "OpenCode": "U",
+      "Antigravity": "N",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Preserve native units. Codex gives percentages, Antigravity fractions, and OpenRouter documents an optional daily free counter."
+    },
+    "Generation-specific billed cost lookup": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "U",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Use scoped usage if available. Keep unsettled amounts explicitly uncertain."
+    },
+    "Endpoint allowlist with upstream fallback disabled": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "U",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Reject a route that cannot meet the required endpoint or billing restriction."
+    },
+    "Explicit per-invocation overage or price control": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "O",
+      "OpenRouter": "D",
+      "Fallback when missing or unverified": "Deny zero-spend dispatch when coverage or effective enforcement is uncertain."
+    },
+    "Verified no-overage execution through exhaustion": {
+      "Codex": "U",
+      "OpenCode": "U",
+      "Antigravity": "U",
+      "OpenRouter": "U",
+      "Fallback when missing or unverified": "Keep the route ineligible where that guarantee is required."
+    }
+  },
+  "accounts": {
+    "Codex normal ChatGPT profile": {
+      "Signed-in status confirmed": true,
+      "Catalog read in this scope": false,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "Codex isolated empty home": {
+      "Signed-in status confirmed": false,
+      "Catalog read in this scope": true,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "OpenCode configured OpenAI entry": {
+      "Signed-in status confirmed": false,
+      "Catalog read in this scope": false,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "OpenCode configured OpenCode entry": {
+      "Signed-in status confirmed": false,
+      "Catalog read in this scope": false,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "OpenCode isolated empty home": {
+      "Signed-in status confirmed": false,
+      "Catalog read in this scope": true,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "Antigravity signed-in CLI profile": {
+      "Signed-in status confirmed": true,
+      "Catalog read in this scope": true,
+      "Account quota read": true,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "Antigravity isolated empty home": {
+      "Signed-in status confirmed": false,
+      "Catalog read in this scope": false,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    },
+    "OpenRouter public access, no key": {
+      "Signed-in status confirmed": false,
+      "Catalog read in this scope": true,
+      "Account quota read": false,
+      "Model turn completed": false,
+      "Zero-spend dispatch proven": false
+    }
+  }
+}

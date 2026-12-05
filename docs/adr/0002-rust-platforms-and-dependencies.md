@@ -26,7 +26,7 @@ The versions below are the current non-yanked stable candidates used in the isol
 | HTTP transport | Reqwest 0.13.5, defaults off, Rustls, JSON and streaming | Hyper would require additional client assembly. Reqwest's Rustls path provides platform trust verification and uses the AWS-LC build in this graph. Revisit TLS features if packaging or the C toolchain requires it. |
 | State | rusqlite 0.43.0, bundled SQLite | Bundling makes FTS5 availability reproducible across system SQLite installations. The engine already plans a serialized writer, so run synchronous DB work away from the async executor. SQLx 0.9.1 offers async pooling, has a Rust 1.94 floor, and adds machinery the initial single-writer design does not use. |
 | CLI and wire types | Clap 4.6.10 derive, Serde 1.0.229 derive, serde_json 1.0.154 | Derive-based parsing and typed serialization cover CLI args, subprocess frames and records. Hand parsing would duplicate validation across entry points. |
-| IDs and content digests | UUID 1.29.3 v4 and Serde, SHA-2 0.11.2 | Use UUIDs for opaque stable IDs and separate journal sequence numbers for ordering. ULIDs put time ordering into IDs, which the journal already provides. SHA-256 supports independent verification with standard system tools. |
+| IDs and content digests | UUID 1.29.3 v4 and Serde, SHA-2 0.11.3 | Use UUIDs for opaque stable IDs and separate journal sequence numbers for ordering. ULIDs put time ordering into IDs, which the journal already provides. SHA-256 supports independent verification with standard system tools. |
 | Errors, diagnostics and traversal | thiserror 2.0.21, tracing 0.1.44, ignore 0.4.35 | Keep typed errors at core boundaries and structured events at diagnostic boundaries. The ignore walker handles repository ignore rules. Runtime path authorization remains independent of traversal filtering. |
 | Test-only | proptest 1.12.0, tempfile 3.27.0, wiremock 0.6.5 | Exercise round trips, disposable state and loopback responses without provider credentials. |
 
@@ -44,15 +44,6 @@ P01.12 should automate dependency and license checks on the production lockfile.
 
 ## Reproduce
 
-From the repository root with Rust 1.89.0, rustfmt and Clippy installed, run:
-
-```sh
-manifest=tests/spikes/dependencies/Cargo.toml
-cargo +1.89.0 test --locked --manifest-path "$manifest"
-cargo +1.89.0 fmt --manifest-path "$manifest" -- --check
-cargo +1.89.0 clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
-cargo +1.89.0 metadata --locked --manifest-path "$manifest" --format-version 1 \
-  | jq -r '.packages[] | select(.source != null) | [.name, .version, .license] | @tsv'
-```
+Run `just spike` for the locked dependency tests, formatting and Clippy. Query the resolved graph with `cargo metadata --locked --manifest-path tests/spikes/dependencies/Cargo.toml --format-version 1`.
 
 Four tests cover typed CLI/JSON, ID and hash generation, ignore rules, bundled SQLite WAL/FTS5 and rollback, subprocess launch, and a loopback streaming HTTP response. The HTTP case constructs the Rustls-enabled client and uses cleartext loopback. HTTPS handshake and provider behavior remain for adapter proofs. Repeat metadata with `--filter-platform <triple>` for the four target graphs. Examined build outputs only on native Apple Silicon.

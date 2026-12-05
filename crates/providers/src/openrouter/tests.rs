@@ -88,6 +88,41 @@ fn mock(
 }
 
 #[tokio::test]
+async fn quota_only_exposes_reported_remaining_requests() {
+    let exact = fixture()["documentationExamples"]["currentKey"]["body"].clone();
+    let mut sparse = exact.clone();
+    sparse["data"]["free_model_daily_requests"] = serde_json::json!({"limit": 50, "used": 3});
+    let mut omitted = exact.clone();
+    omitted["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("free_model_daily_requests");
+    let mut client = client(Some("synthetic"));
+    let server = mock(
+        &mut client,
+        vec![
+            ("key", 200, exact),
+            ("key", 200, sparse),
+            ("key", 200, omitted),
+        ],
+    );
+    let exact = client.quota().await.unwrap().pop().unwrap();
+    assert_eq!(exact.account_id, client.account().id);
+    assert_eq!(
+        exact.remaining.measurement.exact_value(),
+        Some(&Quantity {
+            amount: 47,
+            unit: EvidenceUnit::Requests
+        })
+    );
+    assert_eq!(exact.resets_at, None);
+    let sparse = client.quota().await.unwrap().pop().unwrap();
+    assert_eq!(sparse.remaining.measurement, Measurement::Unknown);
+    assert!(client.quota().await.unwrap().is_empty());
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn observes_key_scope_and_requires_management_for_credits() {
     let examples = &fixture()["documentationExamples"];
     let key = examples["currentKey"]["body"].clone();
@@ -190,6 +225,24 @@ async fn catalog_preserves_paid_and_free_variants_and_rebuilds_page_urls() {
     assert_eq!(decimal_pico("0.0000000000001"), None);
     assert_eq!(decimal_pico("0.0000000000000"), Some(0));
     server.join().unwrap();
+}
+
+#[test]
+fn malformed_or_unrepresentable_catalog_charges_invalidate_pricing() {
+    let zero = serde_json::json!({"prompt":"0", "completion":"0"});
+    for (field, value) in [
+        ("image", serde_json::json!("unknown")),
+        ("request", serde_json::json!("0.0000000000001")),
+        ("web_search", serde_json::json!("0.01")),
+        ("audio", Value::Null),
+    ] {
+        let mut prices = zero.clone();
+        prices[field] = value;
+        assert!(catalog_prices(&prices).is_none());
+    }
+    let mut prices = zero.clone();
+    prices["extra"] = serde_json::json!("0");
+    assert_eq!(catalog_prices(&prices), catalog_prices(&zero));
 }
 
 #[tokio::test]
@@ -569,12 +622,18 @@ async fn reconciles_only_the_requested_generation_and_keeps_cost_scopes() {
     let body = fixture()["documentationExamples"]["generation"]["body"].clone();
     let mut wrong = body.clone();
     wrong["data"]["id"] = serde_json::json!("gen-other");
+    let mut wrong_model = body.clone();
+    wrong_model["data"]["model"] = serde_json::json!("other/model");
+    let mut wrong_provider = body.clone();
+    wrong_provider["data"]["provider_name"] = serde_json::json!("other provider");
     let server = mock(
         &mut client,
         vec![
             ("generation?id=gen-fixture", 200, body.clone()),
             ("generation?id=gen-fixture", 200, body),
             ("generation?id=gen-fixture", 200, wrong),
+            ("generation?id=gen-fixture", 200, wrong_model),
+            ("generation?id=gen-fixture", 200, wrong_provider),
             (
                 "generation?id=gen-fixture",
                 429,
@@ -584,7 +643,8 @@ async fn reconciles_only_the_requested_generation_and_keeps_cost_scopes() {
     );
     let metadata = ChatMetadata {
         generation_id: Some("gen-fixture".into()),
-        ..Default::default()
+        model: Some("google/gemma-4-26b-a4b-it:free".into()),
+        provider: Some("Google AI Studio".into()),
     };
     let stream: ChatUsage = serde_json::from_value(serde_json::json!({
         "prompt_tokens":10, "completion_tokens":25, "total_tokens":36, "cost":9
@@ -611,10 +671,12 @@ async fn reconciles_only_the_requested_generation_and_keeps_cost_scopes() {
         estimate.total_tokens,
         Measurement::Estimated { value: 35, .. }
     ));
-    assert!(matches!(
-        client.reconcile_generation(&metadata, None).await,
-        Err(OpenRouterError::InvalidResponse)
-    ));
+    for _ in 0..3 {
+        assert!(matches!(
+            client.reconcile_generation(&metadata, None).await,
+            Err(OpenRouterError::InvalidResponse)
+        ));
+    }
     assert!(matches!(
         client.reconcile_generation(&metadata, None).await,
         Err(OpenRouterError::Limited { status: 429, limits })
@@ -806,6 +868,44 @@ async fn zero_cost_preflight_rejects_unverified_workspace_and_ineligible_catalog
     assert!(matches!(
         begin_chat(&client).await,
         Err(ChatError::Ineligible(EligibilityError::EndpointUnverified))
+    ));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn requested_reasoning_requires_endpoint_support() {
+    let mut client = client(Some("synthetic"));
+    let mut endpoint = endpoint_fixture();
+    endpoint["data"]["endpoints"][0]["supported_parameters"] = serde_json::json!(["max_tokens"]);
+    let server = mock(
+        &mut client,
+        vec![
+            ("key", 200, workspace_key_fixture()),
+            (ENDPOINT_PATH, 200, endpoint),
+        ],
+    );
+    let route = ModelRoute {
+        account_id: client.account.id,
+        provider_id: client.account.provider_id.clone(),
+        model_id: ModelId("google/gemma-4-26b-a4b-it:free".into()),
+    };
+    let result = client
+        .stream_chat(ChatRequest {
+            route: &route,
+            endpoint: "google-ai-studio",
+            workspace: Some(&public_workspace(&client)),
+            max_output_tokens: NonZeroU64::new(8).unwrap(),
+            messages: &[ChatMessage::User("fixture".into())],
+            tools: &[],
+            reasoning_effort: Some("none"),
+            deadline: Duration::from_secs(5),
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(ChatError::Ineligible(
+            EligibilityError::ParametersUnverified
+        ))
     ));
     server.join().unwrap();
 }

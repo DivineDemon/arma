@@ -320,6 +320,17 @@ impl ProviderAdapter for CodexAdapter {
                 .get(&request.session)
                 .ok_or_else(|| failure("Codex session is unbound"))?
                 .clone();
+            if binding.request.model != request.model {
+                return Err(AdapterError::Provider(Box::new(
+                    ProviderFailure::normalize(
+                        Some(FailureKind::PolicyDenied),
+                        None,
+                        false,
+                        None,
+                        vec![],
+                    ),
+                )));
+            }
             let connection = state.client.connection();
             if connection.transport.is_none() {
                 return Err(failure("Codex connection is closed"));

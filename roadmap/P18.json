@@ -1,0 +1,86 @@
+{
+  "title": "Verification, quality gates, autonomous completion and evidence",
+  "requires": [
+    "P10",
+    "P12",
+    "P14",
+    "P15",
+    "P16",
+    "P17"
+  ],
+  "exit": "No task finishes solely from model claims; tests, real behavior verification, independent review and reproducible evidence enforce requirement-specific outcomes.",
+  "tasks": {
+    "P18.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define verification policy by task type/risk with required checks, acceptance mapping, independent reviewer threshold, evidence classes and fail behavior.",
+      "proof": "Critical tests/security requirements cannot be skipped by executor; trivial change gets proportionate checks."
+    },
+    "P18.02": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement baseline verification capture before edits (existing failed tests, environment constraints, known issues, revision).",
+      "proof": "Distinguish pre-existing failures from regressions; baseline not excuse for unmet acceptance."
+    },
+    "P18.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement verification runner with typed command invocation, time/resource limits, captured logs, exit code, artifact and revision hashes.",
+      "proof": "Tests detect timeout, flaky exit, stale revision and result tampering; passing exit alone not proof of uncovered criteria."
+    },
+    "P18.04": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement acceptance criterion evaluator with machine-verifiable assertions, project-specific PStack verify skill, manual-required outcome when genuinely inaccessible.",
+      "proof": "Missing proof yields unsatisfied criterion, never automatically passed; real application behavior checked when relevant."
+    },
+    "P18.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement coverage trace requirement → criterion → verifier → exact evidence and final status.",
+      "proof": "Coverage gaps fail root completion; each criterion has reproducible source/command/artifact link."
+    },
+    "P18.06": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement independent review role with fresh context, relevant diff, requirements and evidence (correctness, security, architecture, maintainability, regressions).",
+      "proof": "Reviewer can detect seeded defect; does not merely repeat executor conclusion; cost and scope constrained."
+    },
+    "P18.07": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement failure classification and repair route with evidence (test failure, requirement miss, regression, config, flaky infra, premise invalidity).",
+      "proof": "Engine retries isolated repair or reopens impacted graph; repeated failed premise triggers redesign rather than churn."
+    },
+    "P18.08": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement formal proof/strong invariant checks where applicable (state transitions, concurrent quotas, scheduler leases), plus property/fuzz/adversarial testing.",
+      "proof": "At least critical safety invariants have executable proofs/property tests; document exact limits of proof."
+    },
+    "P18.09": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement measurement harness for performance/token/cost claims (same inputs, baseline, warm/cold assumptions, repeated runs, noise/limits).",
+      "proof": "Reject unsupported claimed speedup; reproducible benchmark reveals regression where present."
+    },
+    "P18.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement verification invalidation on source/dependency/config/model-policy changes, and required retest after merge/repair.",
+      "proof": "Stale green artifact cannot complete changed task; unrelated proof reuse requires matching inputs."
+    },
+    "P18.11": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement final task report generator with achieved criteria, proof, changes, decisions, usage and residual limitations; concise default, audit detail on request.",
+      "proof": "Report derives from records; no fake tests, hidden failure or extravagant narrative."
+    },
+    "P18.12": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P18: independently red-team quality and completion gates.",
+      "proof": "Seed off-by-one logic, security issue, stale passing test, flaky infra, missing requirement and post-merge regression; verify all blocked or repaired with evidence."
+    }
+  }
+}

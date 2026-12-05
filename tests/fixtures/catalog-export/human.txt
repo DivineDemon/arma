@@ -1,0 +1,134 @@
+catalog snapshot
+provider_id: openrouter
+account_id: 00000000-0000-4000-8000-0000000000a1
+now_unix_ms: 1000000
+stale_after_ms: 300000
+models: 6
+
+model zero-native
+  provider_id: openrouter
+  account_id: 00000000-0000-4000-8000-0000000000a1
+  availability: listed
+  reasoning:
+    offered:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+      - ultra
+    default: low
+  prices:
+    input_token: 0 pico_usd (zero)
+    output_token: 0 pico_usd (zero)
+    cache_read_token: unknown
+    cache_write_token: unknown
+    request: unknown
+    image: unknown
+  observation:
+    source: provider_reported
+    method: GET /models
+    observed_at_unix_ms: 900000
+    age_ms: 100000
+    freshness: current
+
+model unknown-price
+  provider_id: openrouter
+  account_id: 00000000-0000-4000-8000-0000000000a1
+  availability: unknown
+  reasoning: unknown
+  prices:
+    input_token: unknown
+    output_token: unknown
+    cache_read_token: unknown
+    cache_write_token: unknown
+    request: unknown
+    image: unknown
+  observation:
+    source: provider_reported
+    method: GET /models
+    observed_at_unix_ms: 950000
+    age_ms: 50000
+    freshness: current
+
+model stale-route
+  provider_id: openrouter
+  account_id: 00000000-0000-4000-8000-0000000000a1
+  availability: listed
+  reasoning:
+    offered:
+      - provider-specific-tier
+    default: provider-specific-tier
+  prices:
+    input_token: 0 pico_usd (zero)
+    output_token: 1234567890123 pico_usd (nonzero)
+    cache_read_token: unknown
+    cache_write_token: unknown
+    request: unknown
+    image: unknown
+  observation:
+    source: locally_measured
+    method: route sample
+    observed_at_unix_ms: 699999
+    age_ms: 300001
+    freshness: stale
+
+model future-clock
+  provider_id: openrouter
+  account_id: 00000000-0000-4000-8000-0000000000a1
+  availability: unavailable
+  reasoning: unknown
+  prices:
+    input_token: unknown
+    output_token: unknown
+    cache_read_token: unknown
+    cache_write_token: unknown
+    request: 42 pico_usd (nonzero)
+    image: unknown
+  observation:
+    source: locally_derived
+    method: clock
+    observed_at_unix_ms: 1000001
+    age_ms: unknown
+    freshness: unknown
+
+model missing-clock
+  provider_id: openrouter
+  account_id: 00000000-0000-4000-8000-0000000000a1
+  availability: listed
+  reasoning: unknown
+  prices:
+    input_token: unknown
+    output_token: 0 pico_usd (zero)
+    cache_read_token: unknown
+    cache_write_token: unknown
+    request: unknown
+    image: unknown
+  observation:
+    source: unknown
+    method: unknown
+    observed_at_unix_ms: unknown
+    age_ms: unknown
+    freshness: unknown
+
+model other-route
+  provider_id: openrouter
+  account_id: 00000000-0000-4000-8000-0000000000a1
+  availability: unavailable
+  reasoning:
+    offered:
+      - low
+    default: unknown
+  prices:
+    input_token: unknown
+    output_token: unknown
+    cache_read_token: unknown
+    cache_write_token: unknown
+    request: unknown
+    image: 0 pico_usd (zero)
+  observation:
+    source: provider_reported
+    method: GET /models
+    observed_at_unix_ms: 1000000
+    age_ms: 0
+    freshness: current

@@ -38,7 +38,9 @@ pub struct Config {
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum ConfigError {
-    #[error("state_dir must be an absolute path with no parent components or NUL bytes")]
+    #[error(
+        "state_dir must be an absolute directory below the filesystem root, with no parent components or NUL bytes"
+    )]
     InvalidStateDir,
     #[error("role {0:?} is configured more than once")]
     DuplicateRole(Role),
@@ -78,7 +80,8 @@ impl Config {
         }
 
         if let Some(dir) = &config.state_dir
-            && (!dir.is_absolute()
+            && (dir.parent().is_none()
+                || !dir.is_absolute()
                 || dir
                     .components()
                     .any(|part| part == std::path::Component::ParentDir)

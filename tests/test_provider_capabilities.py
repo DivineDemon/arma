@@ -14,43 +14,51 @@ def fixture(version_dir):
     return json.loads(path.read_text())
 
 
-def table(header):
-    lines = DOC.read_text().splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith(header))
-    rows = {}
-    for line in lines[start + 2:]:
-        if not line.startswith("|"):
-            break
-        label, *values = [cell.strip() for cell in line.strip("|").split("|")]
-        if label in rows:
-            raise ValueError(f"duplicate matrix row: {label}")
-        rows[label] = values
-    return rows
+def distinct_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate field in provider capability evidence")
+    return fields
+
+
+MATRIX = json.loads((ROOT / "tests/fixtures/providers/capabilities.json").read_text(),
+                    object_pairs_hook=distinct_fields)
+PROVIDERS = ("Codex", "OpenCode", "Antigravity", "OpenRouter")
+ACCOUNT_FIELDS = ("Signed-in status confirmed", "Catalog read in this scope", "Account quota read",
+                  "Model turn completed", "Zero-spend dispatch proven")
+
+
+def flags_for(capability):
+    return [MATRIX["capabilities"][capability][name] for name in PROVIDERS]
+
+
+def account_evidence(scope):
+    return [MATRIX["accounts"][scope][field] for field in ACCOUNT_FIELDS]
 
 
 class CapabilityMatrixTest(unittest.TestCase):
     def test_flags_fallbacks_and_sources(self):
-        flags = table("| Capability |")
+        flags = MATRIX["capabilities"]
         for label, cells in flags.items():
             with self.subTest(capability=label):
-                self.assertEqual(len(cells), 5)
-                self.assertTrue(set(cells[:4]) <= {"O", "D", "U", "N"})
-                self.assertTrue(cells[4])
-        self.assertEqual(flags["Native execution of local tools"][:4], ["D", "D", "D", "N"])
-        self.assertEqual(flags["Direct chat with model-requested tool calls"][:4], ["N", "N", "N", "D"])
+                self.assertEqual(set(cells), {*PROVIDERS, "Fallback when missing or unverified"})
+                self.assertTrue(set(flags_for(label)) <= {"O", "D", "U", "N"})
+                self.assertTrue(cells["Fallback when missing or unverified"])
+        self.assertEqual(flags_for("Native execution of local tools"), ["D", "D", "D", "N"])
+        self.assertEqual(flags_for("Direct chat with model-requested tool calls"), ["N", "N", "N", "D"])
         links = re.findall(r'\]\(([^)]+)\)', DOC.read_text())
         for target in links:
             if not target.startswith("https://"):
                 self.assertTrue((DOC.parent / target.split("#", 1)[0]).is_file(), target)
 
     def test_account_evidence(self):
-        scopes = table("| Scope |")
+        scopes = MATRIX["accounts"]
         self.assertEqual(len(scopes), 8)
         for label, cells in scopes.items():
             with self.subTest(scope=label):
-                self.assertEqual(len(cells), 5)
-                self.assertTrue(set(cells) <= {"true", "false"})
-                self.assertEqual(cells[-2:], ["false", "false"])
+                self.assertEqual(set(cells), set(ACCOUNT_FIELDS))
+                self.assertTrue(all(type(value) is bool for value in cells.values()))
+                self.assertEqual(account_evidence(label)[-2:], [False, False])
 
         codex = fixture("codex/0.172.0")["observed"]
         replies = {f["message"]["id"]: f["message"] for f in codex
@@ -58,14 +66,14 @@ class CapabilityMatrixTest(unittest.TestCase):
         self.assertIsNone(replies[2]["result"]["account"])
         self.assertTrue(replies[3]["result"]["data"])
         self.assertIn("authentication required", replies[4]["error"]["message"])
-        self.assertEqual(scopes["Codex isolated empty home"][:3], ["false", "true", "false"])
+        self.assertEqual(account_evidence("Codex isolated empty home")[:3], [False, True, False])
 
         agy = fixture("antigravity/1.5.20")["observed"]
         self.assertEqual(agy["streamWithoutAuth"]["exitCode"], 1)
         self.assertTrue(agy["models"]["rows"])
         self.assertTrue(agy["quota"]["stdout"]["command"]["data"]["groups"][0]["buckets"])
-        self.assertEqual(scopes["Antigravity signed-in CLI profile"][:3], ["true"] * 3)
-        self.assertEqual(scopes["Antigravity isolated empty home"][:3], ["false"] * 3)
+        self.assertEqual(account_evidence("Antigravity signed-in CLI profile")[:3], [True] * 3)
+        self.assertEqual(account_evidence("Antigravity isolated empty home")[:3], [False] * 3)
 
     def test_antigravity_quota_text_is_sanitized(self):
         quota = fixture("antigravity/1.5.20")["observed"]["quota"]["stdout"]
@@ -102,12 +110,10 @@ class CapabilityMatrixTest(unittest.TestCase):
         self.assertEqual(router["observed"]["missingKey"]["status"], 401)
         self.assertEqual(router["observed"]["endpoints"]["status"], 200)
         self.assertIs(router["unsentChatRequest"]["provider"]["allow_fallbacks"], False)
-        flags = table("| Capability |")
-        self.assertEqual(flags["Numeric model or endpoint prices"][:4], ["U", "U", "U", "O"])
-        self.assertEqual(flags["Verified no-overage execution through exhaustion"][:4], ["U"] * 4)
-        scopes = table("| Scope |")
+        self.assertEqual(flags_for("Numeric model or endpoint prices"), ["U", "U", "U", "O"])
+        self.assertEqual(flags_for("Verified no-overage execution through exhaustion"), ["U"] * 4)
         for scope in ("OpenCode isolated empty home", "OpenRouter public access, no key"):
-            self.assertEqual(scopes[scope][:3], ["false", "true", "false"])
+            self.assertEqual(account_evidence(scope)[:3], [False, True, False])
 
 
 if __name__ == "__main__":

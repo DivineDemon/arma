@@ -1,0 +1,127 @@
+{
+  "title": "Runtime supervision, sandbox, tools and workspace isolation",
+  "requires": [
+    "P01",
+    "P02"
+  ],
+  "exit": "Commands/tools run only in authorized scopes; parallel workers cannot silently overwrite one another or leak secrets; destructive operations are blocked by policy.",
+  "tasks": {
+    "P03.01": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement structured permission policy for read/write/execute/network/tool/spend/publish, assessed independently of LLM prompts.",
+      "proof": "Negative tests cover denied paths, network hosts and shell actions; full autonomy cannot bypass grants.",
+      "evidence": [
+        "crates/runtime/tests/permissions.rs"
+      ]
+    },
+    "P03.02": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement project root resolution and path confinement, including symlinks, traversal, nested repos and excluded secrets.",
+      "proof": "Adversarial path tests prove writes outside allowed roots fail.",
+      "evidence": [
+        "crates/runtime/tests/paths.rs",
+        "crates/runtime/src/paths.rs"
+      ],
+      "record": "Linux execution remains unverified locally."
+    },
+    "P03.03": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Create subprocess supervisor with bounded stdout/stderr, timeout, cancellation, child process-group termination and exit evidence.",
+      "proof": "Timeout/cancel fixture leaves no orphan process; output is preserved as bounded artifact with truncation marker.",
+      "evidence": [
+        "crates/runtime/src/subprocess/tests.rs"
+      ]
+    },
+    "P03.04": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement validated tool registry with typed request/response schema and immutable call IDs.",
+      "proof": "Unknown tool, malformed arguments and duplicate call IDs fail before effects.",
+      "evidence": [
+        "crates/runtime/tests/tools.rs"
+      ]
+    },
+    "P03.05": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement read/search/list tools using ignore-aware traversal and chunk/line references; no large unbounded reads.",
+      "proof": "Fixtures verify excluded paths, binary handling, output cap and stable evidence references.",
+      "evidence": [
+        "crates/runtime/tests/project_tools.rs"
+      ]
+    },
+    "P03.06": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement bounded file writes and patch application with base hashes and atomic replacement.",
+      "proof": "Detect stale base/conflict and never partially apply malformed patch.",
+      "evidence": [
+        "crates/runtime/tests/edits.rs"
+      ]
+    },
+    "P03.07": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "Implement enforceable execution sandbox selection and capability checks for local shell/native agent isolation.",
+      "proof": "Verify selected sandbox blocks out-of-scope writes; if OS cannot enforce required scope, disable that route rather than claim isolation.",
+      "evidence": [
+        "crates/runtime/tests/sandbox.rs"
+      ]
+    },
+    "P03.08": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement Git status/diff/base snapshot, repository cleanliness policy and no automatic publication.",
+      "proof": "Preserve existing dirty changes; initialize baseline fingerprint; write operations stay in owned work area.",
+      "evidence": [
+        "crates/runtime/tests/git.rs"
+      ]
+    },
+    "P03.09": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement per-agent Git worktree allocation, unique branch/lease ownership and isolated environment.",
+      "proof": "Two concurrent edits never modify shared working tree; cleanup leaves original repo untouched.",
+      "evidence": [
+        "crates/runtime/tests/worktrees.rs"
+      ]
+    },
+    "P03.10": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement patch/commit-result collection and deterministic conflict detection before coordinator-controlled integration.",
+      "proof": "Conflicting changes block/assign resolution; no silent last-write-wins.",
+      "evidence": [
+        "crates/runtime/tests/worktrees.rs"
+      ]
+    },
+    "P03.11": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement OS keyring/credential references, redaction filters and scoped process environment construction.",
+      "proof": "Tests verify secrets never enter journal, CLI log, prompt, fixture or unrelated child process.",
+      "evidence": [
+        "crates/runtime/src/credentials/tests.rs"
+      ]
+    },
+    "P03.12": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement documented MCP client lifecycle, tool schema discovery, allowlists, timeout and cancellation.",
+      "proof": "Fake MCP server test covers initialization, list/call, errors, cancellation and unauthorized capabilities.",
+      "evidence": [
+        "crates/runtime/tests/mcp.rs"
+      ]
+    },
+    "P03.13": {
+      "done": true,
+      "profile": "AX",
+      "deliverable": "GATE P03: threat-driven sandbox and isolation audit.",
+      "proof": "Attempt traversal, symlink escape, command overrun, concurrent edit, secret injection and unauthorized push; confirm fail-closed or clearly unsupported.",
+      "record": "**Gate verified locally (2026-11-30).** On Apple Silicon macOS with Rust 1.89.0, `CARGO_NET_OFFLINE=true just check` passed all 102 tests. [Path confinement](crates/runtime/tests/paths.rs), [process deadlines and descendant cleanup](crates/runtime/src/subprocess/tests.rs), [competing edits](crates/runtime/tests/edits.rs) and [credential injection](crates/runtime/src/credentials/tests.rs) passed. [Git snapshot checks](crates/runtime/tests/git.rs) reject protected files and hard links before capturing diffs. The [offline shell push](crates/runtime/tests/worktrees.rs) preserved the local commit and bare remote ref. The [recording MCP server](crates/runtime/tests/mcp.rs) received zero publication calls even with a pinned tool and tool grant. The trusted coordinator classifies MCP effects. Tools requiring additional grants, native agents and networked shell execution remain unsupported on their respective routes. Linux shell execution has no verified backend."
+    }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "title": "Tool and skill registry, native PStack integration",
+  "requires": [
+    "P03",
+    "P07",
+    "P10"
+  ],
+  "exit": "Every onboarded project automatically receives verified PStack behavior and selects only relevant trusted tools/skills, without conflicting duplicated policies or manual Markdown maintenance.",
+  "tasks": {
+    "P11.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Inspect upstream cursor/plugins/pstack manifest, license, current playbooks, individual principles, skill dependencies and host-specific instructions.",
+      "proof": "Pin a verified upstream version and record mapping of each supported upstream capability; no assumptions based solely on ports."
+    },
+    "P11.02": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement local/global/project skill sources and discovery of supported SKILL.md/manifest formats, versions, metadata and compatibility.",
+      "proof": "Fixtures detect valid skills, duplicate names, invalid manifests, missing versions and scope; no arbitrary skill code execution on discovery."
+    },
+    "P11.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement trust/provenance, signature/hash pinning where available, license/permission checks and deny/quarantine for unknown executable skills.",
+      "proof": "Inject malicious skill and unsafe script references; discovery cannot auto-grant permissions or leak credentials."
+    },
+    "P11.04": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement skill metadata index (purpose, triggers, inputs, outputs, dependencies, exclusions, token cost, verification, supported roles/providers).",
+      "proof": "Index supports fast candidate selection without loading every skill body; stale hash invalidates cache."
+    },
+    "P11.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement deterministic candidate resolution and optional skill-selection LLM for ambiguous choices, with evidence and budget cap.",
+      "proof": "Gold suite selects relevant skills and avoids unrelated or duplicate instructions; skill body loaded only for selected candidates."
+    },
+    "P11.06": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement skill composition/dependency resolver, conflicting rules precedence, cycle rejection, minimal context injection and capability constraints.",
+      "proof": "Tests for A→B, conflicting skills and duplicate principle references; selection records rationale and loaded versions."
+    },
+    "P11.07": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement native PStack workflow bridge mapping poteto-mode task routing and upstream playbooks to harness plans, role assignments, loop/graph/swarm/council primitives and verification.",
+      "proof": "A simple bug, feature and architecture question compile to validated plans with required steps/roles/verification; execute against the existing fake adapter and test mapped real orchestration in P14–P17/P21."
+    },
+    "P11.08": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement native PStack principles selection by applicability, with per-principle instructions and evidence of use; ensure delegates inherit relevant subset.",
+      "proof": "Tests avoid blanket injection; repeated failed premise triggers explicit premise test, not more superficial edits."
+    },
+    "P11.09": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement automated PStack project setup, role-budget config generated from harness policies, discovery of existing compatible skills and project-local overrides.",
+      "proof": "Onboard fresh and mature repos twice idempotently; preserve user skills and original PStack content."
+    },
+    "P11.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement verification-skill discovery and generator with exact launch/doctor/drive/evidence/cleanup behavior; evaluate generated skill in isolated environment.",
+      "proof": "Generated verification skill actually runs and proves feature behavior; failure retained, not promoted automatically."
+    },
+    "P11.11": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement formal-verification skill detection/generation for high-risk invariants; choose tools only where applicable and tested.",
+      "proof": "Example state machine or concurrency invariant verifies; unavailable tooling yields evidence-backed unresolved requirement or alternative proof."
+    },
+    "P11.12": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement tool discovery/selection from built-in registry and MCP based on task capability, permissions and costs.",
+      "proof": "Only necessary approved tool schemas enter context; selection is auditable; unavailable tool yields fallback or blocker."
+    },
+    "P11.13": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement safe skill install/update/rollback with pinned revisions, staged diff and regression tests; automation preserves local overrides.",
+      "proof": "Broken update fails promotion, previous version remains usable; no silent network execution from untrusted skill."
+    },
+    "P11.14": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P11: PStack and skills interoperability review.",
+      "proof": "Test auto-setup, playbook routing, agent inheritance, selective loading, project verification, hostile skill and upstream update rollback; compare mapped workflow behavior to pinned upstream."
+    }
+  }
+}

@@ -3,11 +3,13 @@
 use std::{
     collections::{BTreeMap, HashSet},
     num::NonZeroU64,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use arma_domain::{
-    AdapterKind, Capability, CatalogSnapshot, Modality, ModelAvailability, ModelDescriptor,
-    ModelId, ModelRoute, PriceQuote, PriceUnit, Provenance, ProviderAccount, Secret,
+    AdapterKind, Capability, CatalogSnapshot, EvidenceSource, EvidenceUnit, Measurement, Modality,
+    ModelAvailability, ModelDescriptor, ModelId, ModelRoute, Observation, PriceQuote, PriceUnit,
+    Provenance, ProviderAccount, Quantity, QuotaEvidence, Secret, UtcTimestamp,
 };
 use reqwest::{
     Method, Request, Url,
@@ -17,7 +19,10 @@ use serde::Deserialize;
 use serde_json::{Number, Value};
 use thiserror::Error;
 
-use crate::transport::{HttpTransport, TransportError, TransportLimits, WirePayload};
+use crate::{
+    adapter::{AdapterError, AdapterFuture, QuotaProvider},
+    transport::{HttpTransport, TransportError, TransportLimits, WirePayload},
+};
 
 mod chat;
 mod eligibility;
@@ -25,6 +30,7 @@ mod telemetry;
 pub use chat::{
     ChatCompletion, ChatError, ChatEvent, ChatMessage, ChatMetadata, ChatRequest, ChatStream,
     ChatTool, ChatToolCall, ChatUsage, CompletionTokenDetails, PromptTokenDetails,
+    build_chat_request_body, seal_chat_prompt_manifest,
 };
 
 pub use eligibility::{EligibilityError, PublicRoutingEvidence};
@@ -139,6 +145,10 @@ impl OpenRouterClient {
             return Err(OpenRouterError::AuthenticationRequired);
         }
         Ok(self.get::<Envelope<KeyObservation>>("key", &[]).await?.data)
+    }
+
+    pub fn account(&self) -> &ProviderAccount {
+        &self.account
     }
 
     pub async fn credits(&self) -> Result<CreditObservation, OpenRouterError> {
@@ -265,6 +275,47 @@ impl OpenRouterClient {
     }
 }
 
+impl QuotaProvider for OpenRouterClient {
+    fn quota(&self) -> AdapterFuture<'_, Vec<QuotaEvidence>> {
+        Box::pin(async {
+            let observed_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+                .map(UtcTimestamp::from_unix_millis)
+                .ok_or_else(|| AdapterError::Failure("invalid quota observation clock".into()))?;
+            let key = self
+                .current_key()
+                .await
+                .map_err(|error| AdapterError::Failure(error.to_string()))?;
+            Ok(key
+                .free_model_daily_requests
+                .map(|meter| QuotaEvidence {
+                    account_id: self.account.id,
+                    bucket: "free_model_daily_requests".into(),
+                    remaining: Observation {
+                        provenance: Provenance {
+                            source: EvidenceSource::ProviderReported,
+                            method: "openrouter GET /key free_model_daily_requests".into(),
+                            observed_at,
+                        },
+                        measurement: meter.remaining.map_or(Measurement::Unknown, |amount| {
+                            Measurement::Exact {
+                                value: Quantity {
+                                    amount,
+                                    unit: EvidenceUnit::Requests,
+                                },
+                            }
+                        }),
+                    },
+                    resets_at: None,
+                })
+                .into_iter()
+                .collect())
+        })
+    }
+}
+
 fn bearer(credential: &Secret) -> Result<HeaderValue, OpenRouterError> {
     let value = credential.expose();
     if value.is_empty() || value.bytes().any(|byte| !byte.is_ascii_graphic()) {
@@ -339,26 +390,7 @@ impl NativeModel {
             })
             .collect()
         });
-        let prices = self
-            .pricing
-            .as_ref()
-            .filter(|value| value.is_object())
-            .map(|prices| {
-                [
-                    ("prompt", PriceUnit::InputToken),
-                    ("completion", PriceUnit::OutputToken),
-                    ("input_cache_read", PriceUnit::CacheReadToken),
-                    ("input_cache_write", PriceUnit::CacheWriteToken),
-                    ("request", PriceUnit::Request),
-                    ("image", PriceUnit::Image),
-                ]
-                .into_iter()
-                .filter_map(|(key, unit)| {
-                    let pico_usd = decimal_pico(prices[key].as_str()?)?;
-                    Some(PriceQuote { unit, pico_usd })
-                })
-                .collect()
-            });
+        let prices = self.pricing.as_ref().and_then(catalog_prices);
         let architecture = self.architecture.unwrap_or_default();
         Ok((
             ModelDescriptor {
@@ -386,6 +418,39 @@ impl NativeModel {
             },
         ))
     }
+}
+
+/// A partially decoded table could make a payable model appear free.
+fn catalog_prices(value: &Value) -> Option<Vec<PriceQuote>> {
+    let prices = value.as_object()?;
+    let units = [
+        ("prompt", PriceUnit::InputToken),
+        ("completion", PriceUnit::OutputToken),
+        ("input_cache_read", PriceUnit::CacheReadToken),
+        ("input_cache_write", PriceUnit::CacheWriteToken),
+        ("request", PriceUnit::Request),
+        ("image", PriceUnit::Image),
+    ];
+    // An unfamiliar zero-priced dimension adds no charge. A nonzero or
+    // malformed one cannot be represented in the canonical quote.
+    for (name, price) in prices {
+        if name != "discount"
+            && !units.iter().any(|(field, _)| field == name)
+            && price.as_str().and_then(decimal_pico) != Some(0)
+        {
+            return None;
+        }
+    }
+    units
+        .into_iter()
+        .filter_map(|(field, unit)| prices.get(field).map(|price| (unit, price)))
+        .map(|(unit, price)| {
+            Some(PriceQuote {
+                unit,
+                pico_usd: decimal_pico(price.as_str()?)?,
+            })
+        })
+        .collect()
 }
 
 fn valid_model_id(id: &str) -> bool {

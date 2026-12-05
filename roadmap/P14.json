@@ -1,0 +1,97 @@
+{
+  "title": "Autonomous task engine, loop and graph engineering",
+  "requires": [
+    "P02",
+    "P03",
+    "P10",
+    "P12",
+    "P13"
+  ],
+  "exit": "Every task runs durably using direct, iterative or dependency graph execution, chooses strategies automatically, and recovers from failures without routine human intervention.",
+  "tasks": {
+    "P14.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define StrategyPlan/StrategyNode contract with roles, dependencies, acceptance, budgets, execution style, evidence requirements and stop conditions.",
+      "proof": "Typed graph accepts versioned direct/loop/graph/swarm/team/council nodes; invalid/cyclic plan rejected."
+    },
+    "P14.02": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement deterministic DAG validation and ready-set calculation with explicit edges, dependency outcomes, resource/lock requirements and stable ordering.",
+      "proof": "Property tests generate graphs and verify topological ordering, no cycles, no dependent-start-before-success."
+    },
+    "P14.03": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement durable scheduler using task leases, quotas, dispatch reservation, cancellation and bounded worker pools.",
+      "proof": "Crash/restart and concurrency tests show only eligible work scheduled, no duplicate leases or starvation of critical units."
+    },
+    "P14.04": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement direct/solo work-unit execution through selected adapter and tool runtime; produce structured attempt result.",
+      "proof": "End-to-end fake repo edit + actual bounded command/assertion proof from P03/P12 returns to root task; cancellation preserves work. Implement the base executable verification contract here; P18 adds broader independent policies and review."
+    },
+    "P14.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement iterative loop controller: plan/act/observe/test/diagnose/revise with bounded attempts and progress fingerprint.",
+      "proof": "Failing test leads to targeted fix; repeated same failed premise terminates/escalates rather than consumes endless tokens."
+    },
+    "P14.06": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement loop progress evaluator using measurable acceptance, diff/test delta, errors and repeated hypothesis detection.",
+      "proof": "Synthetic stagnant and regress cases trigger diagnosis/alternate strategy; no LLM-only success claims."
+    },
+    "P14.07": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement graph planner converting decomposable task into independently verifiable work units with dependencies and resource estimates.",
+      "proof": "Gold tasks produce valid edges; unnecessary decomposition discouraged; planner outputs checked for complete coverage."
+    },
+    "P14.08": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement graph execution and result integration in topological order, including failed prerequisites, selective retry and dependent replan.",
+      "proof": "Branch failure does not run dependent prematurely; unrelated valid work can proceed; merge then reverify affected edges."
+    },
+    "P14.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement strategy selector based on decomposition, complexity, uncertainty, risk, estimated overhead and historical quality; default simplest sufficient route.",
+      "proof": "Trivial task requires one bounded agent and no council/swarm; complex dependency task selects graph with recorded reason."
+    },
+    "P14.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement strategy composition/replanning at checkpoints, including direct → loop → graph or future strategy adapters.",
+      "proof": "Replay switches when verification fails; successful units reused only if inputs/schema/state agree."
+    },
+    "P14.11": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement autonomy policy and escalation handling for denied tool, lost auth, capacity pause, unresolved ambiguity, irreversible action and budget exhaustion.",
+      "proof": "Engine continues independent work and requests human input only for exact unresolved boundary; no bypass."
+    },
+    "P14.12": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement scheduler recovery/reconciliation of native in-flight attempts, orphan leases and uncertain writes.",
+      "proof": "Injected kill during tool/merge avoids blind reexecution; reconcile artifact and workspace revision before resume."
+    },
+    "P14.13": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement root task completion protocol requiring all required nodes plus acceptance result and evidence pointers; reopening invalidates impacted nodes.",
+      "proof": "False positive agent success fails completion; change requests produce new contract revision."
+    },
+    "P14.14": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P14: execution and graph/loop fault-injection review.",
+      "proof": "Prove direct task, cyclic graph rejection, parallel independent paths, failed prerequisite, stagnation, quota pause and resumed task; all state and evidence retained."
+    }
+  }
+}

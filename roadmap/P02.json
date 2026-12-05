@@ -1,0 +1,117 @@
+{
+  "title": "Durable state, event journal and recovery",
+  "requires": [
+    "P01"
+  ],
+  "exit": "Crash/replay tests prove every root task, native thread reference, attempt, decision and evidence link survives restarts without duplicate actions.",
+  "tasks": {
+    "P02.01": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Select project/user state directories and initialize isolated SQLite database with file permissions, WAL, foreign keys and migrations.",
+      "proof": "Temporary test roots never touch user state; permissions, schema version and migration recorded.",
+      "evidence": [
+        "crates/store/tests/state.rs"
+      ]
+    },
+    "P02.02": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement transaction-safe append-only event table with stream sequence, idempotency uniqueness and correlation indexing.",
+      "proof": "Concurrent duplicate inserts settle once; events remain ordered and replayable.",
+      "evidence": [
+        "crates/store/tests/journal.rs"
+      ]
+    },
+    "P02.03": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Create projections for projects, root tasks, work units, attempts and native sessions.",
+      "proof": "Replay identical event streams rebuilds identical state; invalid foreign keys fail.",
+      "evidence": [
+        "crates/store/tests/projections.rs"
+      ]
+    },
+    "P02.04": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Create projections for model/account/usage/reservations and catalog snapshots.",
+      "proof": "Migrations and replay fixtures restore account-scoped observations accurately.",
+      "evidence": [
+        "crates/store/tests/account_projections.rs"
+      ]
+    },
+    "P02.05": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Create projections for decisions, acceptance criteria, outcomes, skills, memory and policy versions.",
+      "proof": "Audit queries trace criterion → verifier run → artifact; policy version survives rollback.",
+      "evidence": [
+        "crates/store/tests/audit_projections.rs"
+      ]
+    },
+    "P02.06": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Build content-addressed artifact store with atomic writes, integrity hashing and metadata.",
+      "proof": "Interrupted writes never expose malformed object; duplicate content deduplicates; corruption detected.",
+      "evidence": [
+        "crates/store/tests/artifacts.rs"
+      ]
+    },
+    "P02.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement transactional outbox and lease/heartbeat tables with idempotent event consumption.",
+      "proof": "Crash between event append and processing resumes without duplicate side effects.",
+      "evidence": [
+        "crates/store/tests/outbox.rs",
+        "crates/store/tests/leases.rs"
+      ]
+    },
+    "P02.08": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement checkpoint and restore API with task-state cursor, artifact locations and native session refs.",
+      "proof": "Fault injection across checkpoint writes proves last committed state is restored.",
+      "evidence": [
+        "crates/store/tests/checkpoints.rs"
+      ]
+    },
+    "P02.09": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement single-writer serialization, concurrency control and DB contention/backoff.",
+      "proof": "Stress test concurrent readers/writers without lost updates, deadlocks or duplicate sequences.",
+      "evidence": [
+        "crates/store/tests/contention.rs"
+      ]
+    },
+    "P02.10": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Add local backup, verify, restore and schema migration dry-run commands.",
+      "proof": "Restore from backup verifies hashes and project state; incompatible migration fails before mutation.",
+      "evidence": [
+        "crates/cli/tests/maintenance.rs"
+      ]
+    },
+    "P02.11": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement retention controls and explicit purge with tombstones; preserve originals until authorized retention policy applies.",
+      "proof": "Purge test deletes only selected artifacts, records deletion and cannot imply missing evidence still exists.",
+      "evidence": [
+        "crates/store/tests/retention.rs",
+        "crates/store/tests/checkpoints.rs"
+      ]
+    },
+    "P02.12": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P02: durability, migration and crash audit.",
+      "proof": "Replay after forced termination, corruption and duplicate events; verify restore, no orphan projections and no unsafe retry claims.",
+      "record": "**Gate verified locally (2026-11-30).** On macOS with Rust 1.89.0, `CARGO_NET_OFFLINE=true just check` passed all 57 Rust tests. The [migration and corruption regressions](crates/store/tests/journal.rs) exercise a populated v2 journal through dry-run, upgrade, duplicate submission and reopen. Task and account migrations now backfill their projections, and backup verification decodes each journal record before publication. [Outbox interruption](crates/store/tests/outbox.rs) and [artifact interruption](crates/store/tests/artifacts.rs) exercise child-process exits without cleanup. [Checkpoint](crates/store/tests/checkpoints.rs), [audit projection](crates/store/tests/audit_projections.rs) and [CLI restore](crates/cli/tests/maintenance.rs) tests cover recovered state and evidence. Exactly-once processing covers effects in the consumer transaction. External effects require independent idempotency, and the [attempt lifecycle](crates/domain/tests/lifecycle.rs) rejects retry after loss of contact."
+    }
+  }
+}

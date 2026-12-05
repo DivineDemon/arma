@@ -1,0 +1,154 @@
+{
+  "title": "Project intelligence, retrieval and lossless handoff",
+  "requires": [
+    "P03",
+    "P09"
+  ],
+  "exit": "Restart and cross-provider transfer preserve all critical task information and allow retrieval of exact historical evidence, without retransmitting irrelevant history.",
+  "tasks": {
+    "P10.01": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Implement project onboarding and repository snapshot manifest (Git revision, file hashes, languages, dependencies, commands, project metadata).",
+      "proof": "Register license-only, mature and non-clean repositories safely; repo changes produce a new immutable snapshot.",
+      "evidence": ["crates/runtime/src/git/onboarding.rs", "crates/runtime/tests/git.rs"],
+      "record": "The project control plane can capture a versioned manifest through Repository::onboard. The fixture covers an unborn license-only repository, a committed project, and a dirty worktree. It stores two captures as distinct content-addressed artifacts and reads back the original. Runtime Git tests and runtime Clippy passed."
+    },
+    "P10.02": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement incremental file/symbol indexing with ignore rules, bounded parser/runtime and stable source anchors.",
+      "proof": "Edited/deleted/renamed files update index; stale citations remain attributable to original snapshot.",
+      "evidence": [
+        "crates/runtime/src/git/index.rs",
+        "crates/runtime/tests/git.rs"
+      ],
+      "record": "Incremental refresh reuses entries by path and digest and applies confined reads and project ignore rules. The file index covers visible manifest entries and the bounded symbol parser supports Rust declarations. Anchors carry the project, snapshot fingerprint, revision, file digest and byte range."
+    },
+    "P10.03": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement lexical/full-text indexing of authorized transcript, evidence, repo symbols, tasks and decisions; enforce global/project access separation.",
+      "proof": "Query retrieves relevant exact snippets with rank, source, revision and authorization; deleted scope excluded.",
+      "evidence": [
+        "crates/store/src/search.rs",
+        "crates/store/src/migrations/0020.sql",
+        "crates/store/tests/search.rs"
+      ],
+      "record": "The coordinator publishes sanitized documents in versioned authorization collections. SQLite FTS5 returns contiguous excerpts, source and revision, and ranks by matches in each document. User and project databases preserve scope isolation. Collection withdrawal persists across reopen and rejects stale refreshes."
+    },
+    "P10.04": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement structured project memory entities: fact, constraint, convention, architecture, user preference, lesson, conflict and expiration.",
+      "proof": "Each fact stores exact evidence pointer, confidence, validation timestamp and scope; contradicted facts get superseded, not silently overwritten.",
+      "evidence": [
+        "crates/domain/src/memory.rs",
+        "crates/store/src/memory.rs",
+        "crates/store/tests/memory.rs"
+      ],
+      "record": "Structured memory is journaled with verified artifact byte ranges and rebuilt from immutable revisions. Callers declare contradictions and identify the current revision when superseding a record. Expired entries and entries backed by purged evidence are excluded from active lookups."
+    },
+    "P10.05": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement context retrieval scoring combining task tags, lexical relevance, recency, authority, dependency and evidence links with diversity/deduplication.",
+      "proof": "Offline gold retrieval suite checks fit, precision, recall and non-retrieval of unrelated projects.",
+      "evidence": [
+        "crates/store/src/retrieval.rs",
+        "crates/store/src/retrieval.sql",
+        "crates/store/src/migrations/0022.sql",
+        "crates/store/tests/retrieval.rs"
+      ],
+      "record": "Context retrieval ranks authorized excerpts using lexical matches, exact metadata matches, source authority and recency. It deduplicates sources and excerpts, diversifies the top 500 unique candidates by source kind and fits the selected snippets to a UTF-8 byte budget. Offline tests verify expected rankings, precision and recall, project isolation, collection withdrawal and compatibility with the previous schema."
+    },
+    "P10.06": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement optional semantic retrieval interface and local embedding/index experiment; keep disabled if evaluation shows no benefit.",
+      "proof": "Compare against lexical baseline on curated corpus; document privacy, cost and measured quality; no compulsory embedding spend.",
+      "evidence": [
+        "crates/store/src/semantic.rs",
+        "crates/store/src/retrieval.rs",
+        "crates/store/tests/semantic.rs",
+        "crates/store/tests/fixtures/semantic-training.txt",
+        "docs/semantic-retrieval.md"
+      ],
+      "record": "Hybrid retrieval is opt-in with a caller-supplied local embedder and a transient index built from granted excerpts in one database snapshot. On 15 curated queries, recall rose from 10/15 to 15/15 while precision across returned hits fell from 10/11 to 15/23. Lexical retrieval remains the default. The built-in experiment makes no network requests and incurs no embedding spend."
+    },
+    "P10.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement deterministic context-pack composer with priority buckets and strict token budget; include source manifests and minimal instructions.",
+      "proof": "Pack tests preserve all pinned constraints and select exact evidence references; overflow becomes explicit planning/retrieval action.",
+      "evidence": [
+        "crates/domain/src/context_assembly/pack.rs",
+        "crates/domain/src/context_assembly.rs",
+        "crates/providers/tests/context_assembly.rs"
+      ],
+      "record": "The verified assembly path retains transcript entry IDs and artifact digests. The composer keeps all mandatory instructions and required evidence, then tries supporting and background evidence in stable order. It counts the entire serialized payload and source manifest for each candidate. Required overflow returns an explicit planning error and omitted optional evidence yields exact on-demand references. Tests cover compacted pins, nonzero tool byte ranges, reproducible order, exact budget fit and unverified counts."
+    },
+    "P10.08": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement context curator configurable LLM role for structured checkpoints, with schema validation, citation and conflict checks.",
+      "proof": "False or missing critical facts reject candidate; raw record remains authoritative and curator budget counted.",
+      "evidence": [
+        "crates/domain/src/curator.rs",
+        "crates/engine/src/curator.rs",
+        "crates/store/src/quota_admission.rs",
+        "crates/providers/tests/context_assembly.rs",
+        "crates/engine/src/direct/tests.rs"
+      ],
+      "record": "The configured Curator role can run one tool-free OpenRouter round with context admission and a role-attributed quota hold. It settles reported usage before candidate validation. Candidates must use the versioned schema, cite the same sealed pack, quote original sources exactly, retain every required fact and respect coordinator-declared conflicts. The validated checkpoint is derived from the original sources. Offline tests cover acceptance, false and missing facts, stale or duplicate citations, conflict rejection, route and task authorization, and exact usage for a rejected candidate."
+    },
+    "P10.09": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement structured Handoff containing root/work ID, objective/requirements/criteria, completed/pending units, decisions, unresolved issues, evidence refs, workspace revision/diff and lease state.",
+      "proof": "Serialize, validate and hash handoff; corrupt, stale or incomplete handoff cannot resume silently.",
+      "evidence": [
+        "crates/domain/src/handoff.rs",
+        "crates/store/src/handoff.rs",
+        "crates/store/tests/handoff.rs"
+      ],
+      "record": "Project stores capture a versioned handoff from current journal and lease state with coordinator-supplied requirements, unresolved issues, retained evidence and workspace observation. Restore verifies the content digest, target, workspace, current task journal and lease and rechecks every referenced artifact. The restart test verifies deterministic bytes, rejection of missing or rehashed incomplete state, changed workspace, expired lease, stale task journal and purged evidence."
+    },
+    "P10.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement native session checkpoint/resume and cross-provider fresh-session migration at safe boundaries.",
+      "proof": "Provider A hits limit; provider B receives equivalent task contract and reconstructs relevant tool evidence without hidden state assumptions."
+    },
+    "P10.11": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement automatic rollover trigger and retry-safe journal transition old session → handoff → new native session; retain lineage and links.",
+      "proof": "Crash at each transition recovers either old checkpoint or new checkpoint without duplicate edits or missing pending task."
+    },
+    "P10.12": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement automatic recovery on native compaction/context error, selecting safer pack or larger model and resolving uncertain in-flight effects first.",
+      "proof": "Injected context error recovers from immutable source; forced oversized critical pack escalates rather than drops constraints."
+    },
+    "P10.13": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement auto-updated generated project summaries and thin compatibility exports for AGENTS.md/skill entry points; protect user-owned files.",
+      "proof": "Files are generated from canonical records with managed marker/version; user content preserved, obsolete facts removed from generated projection."
+    },
+    "P10.14": {
+      "done": false,
+      "profile": "LL",
+      "deliverable": "Implement context/handoff audit CLI and exact archive retrieval by event/task/evidence ID.",
+      "proof": "Demonstrate handoffs and evidence after DB backup/restore and across restarted CLI."
+    },
+    "P10.15": {
+      "done": false,
+      "profile": "AX",
+      "deliverable": "GATE P10: adversarial continuity and privacy audit.",
+      "proof": "Long task spans multiple native contexts, auto-compaction, providers and crashes; final output proves exact critical facts, pending tasks and evidence retained; cross-project leak tests pass."
+    }
+  }
+}

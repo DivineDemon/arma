@@ -70,7 +70,11 @@ pub enum Fact<T> {
     },
 }
 
-/// Recorded eligibility. Classification from prices belongs to a later task.
+/// Recorded eligibility from an observation.
+///
+/// [`crate::classify_free`] decides free-only admission from price and
+/// account entitlement. It does not read this field, so a stored free label
+/// cannot change that decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Eligibility {

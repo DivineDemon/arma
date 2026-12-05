@@ -2,23 +2,31 @@
 
 use std::{
     collections::HashSet,
-    num::{NonZeroU16, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 
-use arma_domain::{AttemptId, FinishReason, ModelRoute, SchemaVersion, ToolCallId};
+use arma_domain::{
+    AttemptId, EvidenceUnit, FinishReason, ModelRoute, Quantity, QuotaSettlement, ReservationId,
+    Role, RolePolicy, SchemaVersion, ToolCallId, UtcTimestamp,
+};
 use arma_providers::openrouter::{
     ChatCompletion, ChatError, ChatEvent, ChatMessage, ChatMetadata, ChatRequest, ChatTool,
-    ChatUsage, OpenRouterClient, PublicRoutingEvidence,
+    ChatUsage, OpenRouterClient, PublicRoutingEvidence, RetryAfter, build_chat_request_body,
 };
 use arma_runtime::{
     permissions::{DataClass, Denial, Effect, NetworkAccess, NetworkOperation, NetworkProtocol},
     tools::{ToolContext, ToolError, ToolRegistry, ToolRequest},
 };
+use arma_store::{QuotaLedger, QuotaRetryAfter, QuotaRoundBounds, StoreError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
+
+use crate::context::{
+    ContextCandidate, ContextDispatchError, ContextEvent, ContextForecast, ContextGuard,
+};
 
 #[derive(Clone, Copy)]
 pub struct ToolLoopLimits {
@@ -57,6 +65,8 @@ pub struct RoundObservation {
 
 #[derive(Debug, Error)]
 pub enum ToolLoopError {
+    #[error(transparent)]
+    Context(#[from] ContextDispatchError),
     #[error("invalid direct model tool loop configuration")]
     InvalidConfiguration,
     #[error("direct model tool loop deadline expired")]
@@ -67,8 +77,6 @@ pub enum ToolLoopError {
     CallLimit,
     #[error("direct model tool loop output exceeded its byte limit")]
     OutputLimit,
-    #[error("direct model round was not admitted")]
-    NotAdmitted,
     #[error("direct model requested an unadvertised tool")]
     UnadvertisedTool,
     #[error("direct model repeated a native tool call ID")]
@@ -83,22 +91,58 @@ pub enum ToolLoopError {
     Permission(#[from] Denial),
     #[error(transparent)]
     Chat(#[from] ChatError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 impl ToolLoop<'_> {
     /// Run one admitted attempt. The coordinator supplies the durable attempt
     /// claim and must reconcile uncertain effects before retrying.
     ///
-    /// `admit` checks or reserves capacity before each model request, including
-    /// continuations. `prepare_output` applies the caller's redaction and
+    /// `reserve` supplies the durable hold for each model request, including
+    /// continuations. The ledger consumes each hold before inference. `prepare_output` applies the caller's redaction and
     /// disclosure policy before a tool result is included in a prompt.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run_openrouter(
         self,
         client: &OpenRouterClient,
         route: OpenRouterRoute<'_>,
         messages: Vec<ChatMessage>,
-        admit: impl FnMut(usize) -> bool,
+        ledger: &mut QuotaLedger,
+        context: &mut ContextGuard<
+            impl FnMut(ContextCandidate<'_>) -> Option<ContextForecast>,
+            impl FnMut(ContextEvent),
+        >,
+        reserve: impl FnMut(&mut QuotaLedger, NonZeroU32) -> Result<ReservationId, StoreError>,
         prepare_output: impl FnMut(&Value) -> Option<Value>,
+    ) -> Result<ToolLoopOutput, ToolLoopError> {
+        self.run_openrouter_with_policy(
+            client,
+            route,
+            messages,
+            ledger,
+            context,
+            reserve,
+            prepare_output,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_openrouter_with_policy(
+        self,
+        client: &OpenRouterClient,
+        route: OpenRouterRoute<'_>,
+        messages: Vec<ChatMessage>,
+        ledger: &mut QuotaLedger,
+        context: &mut ContextGuard<
+            impl FnMut(ContextCandidate<'_>) -> Option<ContextForecast>,
+            impl FnMut(ContextEvent),
+        >,
+        reserve: impl FnMut(&mut QuotaLedger, NonZeroU32) -> Result<ReservationId, StoreError>,
+        prepare_output: impl FnMut(&Value) -> Option<Value>,
+        policy: Option<&RolePolicy>,
     ) -> Result<ToolLoopOutput, ToolLoopError> {
         let network = NetworkAccess {
             protocol: NetworkProtocol::Https,
@@ -117,20 +161,132 @@ impl ToolLoop<'_> {
                 },
             ],
         )?;
+        let bounds = QuotaRoundBounds {
+            output_tokens: route.max_output_tokens.get(),
+            pico_usd: route.upper_bound_pico_usd.ok_or(Denial::UnknownSpend)?,
+        };
+        let admitted_route = route.route;
+        let effort = policy
+            .filter(|policy| policy.preferred_route.as_ref() == Some(admitted_route))
+            .and_then(|policy| policy.reasoning_effort.as_ref());
         let model = OpenRouterModel {
             client,
+            reasoning_effort: effort.map(|effort| effort.0.as_str()),
             route,
             tools: self.tools,
             text_limit: self.limits.output_bytes,
+            context,
         };
-        self.drive(model, messages, admit, prepare_output).await
+        self.run_admitted(
+            model,
+            messages,
+            ledger,
+            reserve,
+            prepare_output,
+            admitted_route,
+            bounds,
+            policy.map(|policy| policy.role),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_admitted(
+        self,
+        model: impl RoundModel,
+        messages: Vec<ChatMessage>,
+        ledger: &mut QuotaLedger,
+        mut reserve: impl FnMut(&mut QuotaLedger, NonZeroU32) -> Result<ReservationId, StoreError>,
+        prepare_output: impl FnMut(&Value) -> Option<Value>,
+        admitted_route: &ModelRoute,
+        bounds: QuotaRoundBounds,
+        role: Option<Role>,
+    ) -> Result<ToolLoopOutput, ToolLoopError> {
+        let subject = self.context.subject;
+        let mut active = None;
+        let result = self
+            .drive(
+                model,
+                messages,
+                |index, completed| {
+                    if let Some(completion) = completed {
+                        let id = active.take().ok_or(ToolLoopError::InvalidConfiguration)?;
+                        if completion.finish_reason != FinishReason::Cancelled {
+                            if matches!(
+                                completion.finish_reason,
+                                FinishReason::Stop
+                                    | FinishReason::OutputLimit
+                                    | FinishReason::ToolCalls
+                            ) {
+                                ledger.record_quota_success(
+                                    id,
+                                    subject.project_id,
+                                    subject.attempt_id,
+                                    u32::try_from(index).map_err(|_| ToolLoopError::RoundLimit)?,
+                                )?;
+                            }
+                            ledger
+                                .settle(id, QuotaSettlement::Reported(round_usage(completion)))?;
+                        }
+                        return Ok(());
+                    }
+                    let round = u32::try_from(index)
+                        .ok()
+                        .and_then(NonZeroU32::new)
+                        .ok_or(ToolLoopError::RoundLimit)?;
+                    let id = reserve(ledger, round)?;
+                    ledger.authorize_role_round(
+                        id,
+                        subject.project_id,
+                        subject.attempt_id,
+                        admitted_route,
+                        round,
+                        bounds,
+                        role,
+                    )?;
+                    active = Some(id);
+                    Ok(())
+                },
+                prepare_output,
+            )
+            .await;
+        if let (
+            Some(id),
+            Err(ToolLoopError::Chat(
+                ChatError::Http {
+                    status: 429,
+                    limits,
+                }
+                | ChatError::Provider {
+                    code: Some(429),
+                    limits,
+                },
+            )),
+        ) = (active, &result)
+            && let Some(meter) = limits.source.shared_meter()
+        {
+            let retry = limits.retry_after.map(|hint| match hint {
+                RetryAfter::Delay(delay) => {
+                    QuotaRetryAfter::DelayMs(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+                }
+                RetryAfter::At(at) => QuotaRetryAfter::At(at),
+            });
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+                .map(UtcTimestamp::from_unix_millis)
+                .ok_or(StoreError::QuotaClock)?;
+            ledger.record_shared_throttle_at(id, "openrouter", meter, now, retry)?;
+        }
+        result
     }
 
     async fn drive(
         self,
         mut model: impl RoundModel,
         mut messages: Vec<ChatMessage>,
-        mut admit: impl FnMut(usize) -> bool,
+        mut account: impl FnMut(usize, Option<&ChatCompletion>) -> Result<(), ToolLoopError>,
         mut prepare_output: impl FnMut(&Value) -> Option<Value>,
     ) -> Result<ToolLoopOutput, ToolLoopError> {
         if self.limits.duration.is_zero() || messages.is_empty() {
@@ -157,13 +313,13 @@ impl ToolLoop<'_> {
         let mut rounds = Vec::new();
 
         for index in 1..=self.limits.rounds.get() {
+            model.check_context(&messages, time_left(deadline)?)?;
             time_left(deadline)?;
-            if !admit(index) {
-                return Err(ToolLoopError::NotAdmitted);
-            }
+            account(index, None)?;
             let round = timeout_at(deadline, model.complete(&messages, time_left(deadline)?))
                 .await
                 .map_err(|_| ToolLoopError::Deadline)??;
+            account(index, Some(&round.completion))?;
             time_left(deadline)?;
             let ChatCompletion {
                 finish_reason,
@@ -242,6 +398,47 @@ impl ToolLoop<'_> {
     }
 }
 
+fn round_usage(completion: &ChatCompletion) -> Vec<Quantity> {
+    let mut amounts = vec![Quantity {
+        amount: 1,
+        unit: EvidenceUnit::Requests,
+    }];
+    if let Some(usage) = &completion.usage {
+        let cached = usage.prompt_tokens_details.as_ref();
+        let output = usage.completion_tokens_details.as_ref();
+        amounts.extend(
+            [
+                (EvidenceUnit::InputTokens, usage.prompt_tokens),
+                (EvidenceUnit::OutputTokens, usage.completion_tokens),
+                (
+                    EvidenceUnit::CacheReadTokens,
+                    cached.and_then(|details| details.cached_tokens),
+                ),
+                (
+                    EvidenceUnit::CacheWriteTokens,
+                    cached.and_then(|details| details.cache_write_tokens),
+                ),
+                (
+                    EvidenceUnit::ReasoningTokens,
+                    output.and_then(|details| details.reasoning_tokens),
+                ),
+                (
+                    EvidenceUnit::PicoUsd,
+                    usage.reported_zero_cost().then_some(0),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(unit, amount)| {
+                Some(Quantity {
+                    unit,
+                    amount: amount?,
+                })
+            }),
+        );
+    }
+    amounts
+}
+
 fn scoped_call_id(attempt: AttemptId, native: &str) -> ToolCallId {
     let mut digest = Sha256::new();
     digest.update(b"arma.direct-tool-call.v1:");
@@ -281,6 +478,12 @@ struct Round {
 }
 
 trait RoundModel {
+    fn check_context(
+        &mut self,
+        messages: &[ChatMessage],
+        deadline: Duration,
+    ) -> Result<(), ToolLoopError>;
+
     async fn complete(
         &mut self,
         messages: &[ChatMessage],
@@ -288,14 +491,50 @@ trait RoundModel {
     ) -> Result<Round, ToolLoopError>;
 }
 
-struct OpenRouterModel<'a> {
+struct OpenRouterModel<'a, F, E> {
     client: &'a OpenRouterClient,
+    reasoning_effort: Option<&'a str>,
     route: OpenRouterRoute<'a>,
     tools: &'a [ChatTool],
     text_limit: NonZeroUsize,
+    context: &'a mut ContextGuard<F, E>,
 }
 
-impl RoundModel for OpenRouterModel<'_> {
+impl<F, E> OpenRouterModel<'_, F, E> {
+    fn request<'a>(&'a self, messages: &'a [ChatMessage], deadline: Duration) -> ChatRequest<'a> {
+        ChatRequest {
+            route: self.route.route,
+            endpoint: self.route.endpoint,
+            workspace: self.route.workspace,
+            max_output_tokens: self.route.max_output_tokens,
+            messages,
+            tools: self.tools,
+            reasoning_effort: self.reasoning_effort,
+            deadline,
+        }
+    }
+}
+
+impl<F, E> RoundModel for OpenRouterModel<'_, F, E>
+where
+    F: FnMut(ContextCandidate<'_>) -> Option<ContextForecast>,
+    E: FnMut(ContextEvent),
+{
+    fn check_context(
+        &mut self,
+        messages: &[ChatMessage],
+        deadline: Duration,
+    ) -> Result<(), ToolLoopError> {
+        let payload = build_chat_request_body(&self.request(messages, deadline))?;
+        self.context.check(ContextCandidate {
+            route: self.route.route,
+            session: None,
+            payload: &payload,
+            min_output_tokens: self.route.max_output_tokens.get(),
+        })?;
+        Ok(())
+    }
+
     async fn complete(
         &mut self,
         messages: &[ChatMessage],
@@ -303,16 +542,7 @@ impl RoundModel for OpenRouterModel<'_> {
     ) -> Result<Round, ToolLoopError> {
         let mut stream = self
             .client
-            .stream_chat(ChatRequest {
-                route: self.route.route,
-                endpoint: self.route.endpoint,
-                workspace: self.route.workspace,
-                max_output_tokens: self.route.max_output_tokens,
-                messages,
-                tools: self.tools,
-                reasoning_effort: None,
-                deadline,
-            })
+            .stream_chat(self.request(messages, deadline))
             .await?;
         let mut text = String::new();
         while let Some(event) = stream.receive().await? {

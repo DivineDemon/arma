@@ -1,0 +1,100 @@
+{
+  "title": "Complete CLI, local service and T3 Code interoperability",
+  "requires": [
+    "P02",
+    "P03",
+    "P07",
+    "P08",
+    "P10",
+    "P11",
+    "P12",
+    "P13",
+    "P14",
+    "P15",
+    "P16",
+    "P17",
+    "P18",
+    "P19"
+  ],
+  "exit": "A user can run, monitor, resume, audit and configure everything from CLI. Optional T3 Code ACP integration must not compromise CLI independence.",
+  "tasks": {
+    "P20.01": {
+      "done": false,
+      "profile": "LL",
+      "deliverable": "Implement CLI command tree with clap (init, config, provider, models, quota, project, task, context, skills, decision, eval, learning, doctor, service).",
+      "proof": "Help, shell completion, concise error codes and human/JSON machine-readable output snapshot tests."
+    },
+    "P20.02": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement project init/register/show/reindex and automatic project bootstrap/PStack setup at first task.",
+      "proof": "Fresh and existing repository demo auto-initializes and never overwrites owner files; repeat is idempotent."
+    },
+    "P20.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement provider setup/auth/status, credential references, account selection and health/doctor commands using supported mechanisms.",
+      "proof": "Offline fixture covers missing executable/auth, unavailable account/model and invalid settings; sensitive output redacted."
+    },
+    "P20.04": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement CLI configuration commands for role models, reasoning policies, quotas, free-only mode, risk/strategy preferences and permission boundaries.",
+      "proof": "Typed config validates unsupported settings and displays effective precedence without exposing keys."
+    },
+    "P20.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement task run (prompt/stdin/file), attach, follow events, status/list/inspect, cancel/pause/resume, revise/reopen and task export.",
+      "proof": "User creates large task once; all subsequent commands use stable root ID across native sessions. Signals handled cleanly."
+    },
+    "P20.06": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement audit CLI commands context count/history/handoff, decisions inspect/challenge, evidence fetch/reproduce, usage ledger and skills inspect/evaluate/rollback.",
+      "proof": "Given task/decision ID, exact evidence chain, provenance and historical context visible without manual Markdown search."
+    },
+    "P20.07": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement user-facing progress events and concise completion summaries, with quiet/default/verbose/JSONL verbosity; stream bounded output.",
+      "proof": "No routine chatter; long tasks report meaningful stage, blocked capacity, ETA confidence, model/effort and failures."
+    },
+    "P20.08": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement authenticated local IPC/daemon only where needed for background catalog refresh, queued tasks and crash-resilient task continuation; single-process foreground remains supported.",
+      "proof": "Socket ownership/access, single instance, lifecycle/health, restart and bounded shutdown tests; no accidental public binding."
+    },
+    "P20.09": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement unattended scheduling for ongoing task execution/catalog polling/learning evaluation with configurable resource limits and secure storage.",
+      "proof": "Virtual-clock and restart tests; queued task resumes at reset; schedule never consumes unapproved paid quota."
+    },
+    "P20.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement optional ACP server facade mapping project/session creation, prompts, cancellation, session events and capability/config reporting to harness root tasks.",
+      "proof": "ACP test client validates protocol and session lineage, not direct fake native agent routing; feature disabled by default."
+    },
+    "P20.11": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Validate T3 Code local ACP command integration using documented installation settings, if user wants harness accessible there beyond development.",
+      "proof": "Live or fixture-based compat test exposes harness as local agent; honest unavailable options; CLI operations still complete without T3 Code."
+    },
+    "P20.12": {
+      "done": false,
+      "profile": "LL",
+      "deliverable": "Implement auto-generated runbook/config example/API schema and ownership-aware generated compatibility instructions from source of truth.",
+      "proof": "Docs generation deterministic, no drift; common usage works from clean config."
+    },
+    "P20.13": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P20: user workflow and integration audit.",
+      "proof": "Demonstrate one-command autonomous task, provider status, live updates, pause/resume, audit/challenge and restart via CLI; optional ACP can be removed without breaking any mandatory feature."
+    }
+  }
+}

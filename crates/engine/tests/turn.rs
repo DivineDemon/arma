@@ -1,21 +1,183 @@
 use std::{
+    collections::HashMap,
     future::{Future, pending, ready},
     num::NonZeroU64,
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Waker},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use arma_domain::*;
+use arma_engine::context::*;
+use arma_engine::quota_refresh::{QuotaMeterBinding, QuotaRefreshError, refresh_adapter_quota};
 use arma_engine::turn::*;
 use arma_providers::{
     adapter::*,
     event::{NativeEventIds, ProviderEvent, ProviderEventPayload},
+    registry::{
+        AdapterContext, AdapterFactory, AdapterRegistry, BillingBinding, ConnectedAdapter,
+        ProtocolVersion,
+    },
 };
 use arma_store::{StateDirs, Store, StoreError, TurnUpdate};
 use futures_util::stream;
 
 const AT: UtcTimestamp = UtcTimestamp::from_unix_millis(1);
+
+fn forecast(candidate: ContextCandidate<'_>, occupied: u64, window: u64) -> ContextForecast {
+    ContextForecast {
+        estimate: ContextEstimate {
+            route: candidate.route.clone(),
+            tokenizer: TokenizerRef::Unknown,
+            native_prompt_digest: None,
+            payload_digest: Some(digest_payload(candidate.payload)),
+            dimensions: ContextDimensions {
+                known_exact: Measurement::Unknown,
+                provider_reported: Measurement::Unknown,
+                estimated_overhead: Measurement::Unknown,
+                hidden_framing: Measurement::Unknown,
+            },
+            occupied: Measurement::Exact { value: occupied },
+            discrepancy: None,
+            provenance: provenance(),
+        },
+        capacity: PromptCapacityBounds {
+            context_window_tokens: NonZeroU64::new(window).unwrap(),
+            auto_compaction_threshold_tokens: None,
+            headroom_tokens: 0,
+        },
+        reserves: PromptReserves::default(),
+        thresholds: PromptBudgetThresholds::default(),
+    }
+}
+
+async fn execute_turn(
+    store: &mut Store,
+    adapter: &dyn ProviderAdapter,
+    dispatch: TurnDispatch,
+    limits: TurnLimits,
+    cancellation: impl Future<Output = ()>,
+    on_event: impl FnMut(&ProviderEvent),
+) -> Result<TurnExecution, TurnExecutionError> {
+    let mut context = ContextGuard::new(|candidate| Some(forecast(candidate, 10, 100)), |_| {});
+    arma_engine::turn::execute_turn(
+        store,
+        adapter,
+        dispatch,
+        limits,
+        &mut context,
+        cancellation,
+        on_event,
+    )
+    .await
+}
+
+#[test]
+fn context_events_follow_capacity_and_the_predicted_next_step_across_model_switches() {
+    let mut route = ModelRoute {
+        provider_id: ProviderId("fixture".into()),
+        account_id: ProviderAccountId::generate(),
+        model_id: ModelId("wide".into()),
+    };
+    let mut events = Vec::new();
+    let mut guard = ContextGuard::new(
+        |candidate: ContextCandidate<'_>| {
+            let window = if candidate.route.model_id.0 == "wide" {
+                200
+            } else {
+                100
+            };
+            Some(forecast(candidate, 65, window))
+        },
+        |event| events.push(event),
+    );
+    for (model, output, allowed) in [
+        ("wide", 10, true),
+        ("small", 10, true),
+        ("small", 20, true),
+        ("small", 30, false),
+        ("wide", 30, true),
+    ] {
+        route.model_id.0 = model.into();
+        assert_eq!(
+            guard
+                .check(ContextCandidate {
+                    route: &route,
+                    session: None,
+                    payload: b"prompt",
+                    min_output_tokens: output,
+                })
+                .is_ok(),
+            allowed
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.current.signal)
+            .collect::<Vec<_>>(),
+        [
+            ContextSignal::Fits,
+            ContextSignal::Warn,
+            ContextSignal::PrepareRollover,
+            ContextSignal::Rollover,
+            ContextSignal::Fits,
+        ]
+    );
+    assert_eq!(events[1].previous.as_ref(), Some(&events[0].current));
+    assert_eq!(events[3].plan.as_ref().unwrap().projected_tokens, 95);
+}
+
+#[tokio::test]
+async fn blocked_native_context_settles_without_calling_the_adapter() {
+    let (mut fixture, mut store) = Fixture::new(AdapterKind::NativeAgent);
+    let attempt = fixture.prepare(&mut store);
+    let adapter = fake(&fixture, &attempt, Script::Complete);
+    let mut events = Vec::new();
+    let mut guard = ContextGuard::new(
+        |candidate| Some(forecast(candidate, 95, 100)),
+        |event| events.push(event),
+    );
+    let result = arma_engine::turn::execute_turn(
+        &mut store,
+        &adapter,
+        attempt.request(),
+        limits(),
+        &mut guard,
+        pending(),
+        |_| {},
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(TurnExecutionError::Context(ContextDispatchError::Budget(
+            PromptBudgetError::DispatchBlocked {
+                projected: 95,
+                limit: 90
+            }
+        )))
+    ));
+    assert_eq!(events[0].current.signal, ContextSignal::Blocked);
+    assert_eq!(adapter.starts.load(Ordering::Relaxed), 0);
+    let replay = execute_turn(
+        &mut store,
+        &adapter,
+        attempt.request(),
+        limits(),
+        pending(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        checkpoint(replay).state,
+        TurnState::Settled {
+            outcome: TurnOutcome::NotExecuted,
+            reconciled_with: None,
+        }
+    );
+    assert_eq!(adapter.starts.load(Ordering::Relaxed), 0);
+}
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -25,6 +187,9 @@ struct Fixture {
     work: WorkUnitId,
     session: SessionId,
     account: ProviderAccount,
+    billing: BillingIdentity,
+    budget: QuotaBudgetId,
+    charges: Vec<QuotaCharge>,
     position: u64,
 }
 
@@ -42,6 +207,56 @@ impl Fixture {
             adapter_kind: kind,
             credential_ref: None,
         };
+        let billing = BillingIdentity {
+            provider_id: account.provider_id.clone(),
+            account_id: BillingAccountId::generate(),
+        };
+        let mut registry = dirs.open_user().unwrap();
+        let mut ledger = dirs.open_quota_ledger().unwrap();
+        let budget = QuotaBudgetId::generate();
+        let mut charges = Vec::new();
+        for (name, unit, amount) in [
+            ("requests", EvidenceUnit::Requests, 1),
+            ("input", EvidenceUnit::InputTokens, 16),
+            ("output", EvidenceUnit::OutputTokens, 8),
+            ("spend", EvidenceUnit::PicoUsd, 0),
+        ] {
+            let key = ScopedQuotaBucketKey {
+                scope: QuotaScope::SharedPool {
+                    billing: billing.clone(),
+                },
+                bucket: name.into(),
+            };
+            registry
+                .register_quota_bucket(&QuotaBucket {
+                    key: key.clone(),
+                    unit: unit.clone(),
+                    reset: None,
+                })
+                .unwrap();
+            ledger
+                .set_capacity(
+                    &key,
+                    &Quantity {
+                        unit: unit.clone(),
+                        amount: amount * 16,
+                    },
+                    UtcTimestamp::from_unix_millis(i64::MAX),
+                )
+                .unwrap();
+            charges.push(QuotaCharge {
+                bucket: key,
+                quantity: Quantity { amount, unit },
+            });
+        }
+        ledger
+            .register_budget(QuotaBudget {
+                id: budget,
+                parent: None,
+                scope: None,
+                limits: vec![],
+            })
+            .unwrap();
         let mut store = dirs.open_project(project).unwrap();
         let mut fixture = Self {
             _temp: temp,
@@ -51,6 +266,9 @@ impl Fixture {
             work,
             session,
             account,
+            billing,
+            budget,
+            charges,
             position: 0,
         };
         fixture.append(
@@ -116,7 +334,9 @@ impl Fixture {
     fn prepare(&mut self, store: &mut Store) -> TestDispatch {
         let attempt = AttemptId::generate();
         let reservation = ReservationId::generate();
-        for payload in [
+        self.append(
+            store,
+            EventStreamId::RootTask(self.root),
             EventPayload::AttemptRecorded {
                 root_task_id: self.root,
                 attempt: Attempt {
@@ -126,20 +346,8 @@ impl Fixture {
                     created_at: AT,
                 },
             },
-            EventPayload::ReservationRecorded(Reservation {
-                id: reservation,
-                account_id: self.account.id,
-                bucket: "requests".into(),
-                amount: Quantity {
-                    amount: 1,
-                    unit: EvidenceUnit::Requests,
-                },
-                state: ReservationState::Held,
-            }),
-        ] {
-            self.append(store, EventStreamId::RootTask(self.root), payload);
-        }
-        TestDispatch {
+        );
+        let dispatch = TestDispatch {
             key: IdempotencyKey::generate(),
             attempt,
             reservation,
@@ -149,8 +357,44 @@ impl Fixture {
                 account_id: self.account.id,
                 model_id: ModelId("fixture-model".into()),
             },
-        }
+        };
+        self.reserve(&dispatch, self.project, dispatch.route.clone());
+        dispatch
     }
+    fn reserve(&self, dispatch: &TestDispatch, project: ProjectId, route: ModelRoute) {
+        self.dirs
+            .open_quota_ledger()
+            .unwrap()
+            .reserve(
+                QuotaReservation {
+                    id: dispatch.reservation,
+                    project,
+                    attempt: dispatch.attempt,
+                    round: 0,
+                    route,
+                    billing: self.billing.clone(),
+                    budget: self.budget,
+                    charges: self.charges.clone(),
+                    admission: QuotaAdmissionClass::Ordinary,
+                    attribution: UsageAttribution::default(),
+                },
+                AT,
+            )
+            .unwrap();
+    }
+}
+
+fn held_reservation(id: ReservationId, account_id: ProviderAccountId) -> EventPayload {
+    EventPayload::ReservationRecorded(Reservation {
+        id,
+        account_id,
+        bucket: "requests".into(),
+        amount: Quantity {
+            amount: 1,
+            unit: EvidenceUnit::Requests,
+        },
+        state: ReservationState::Held,
+    })
 }
 
 struct TestDispatch {
@@ -165,6 +409,7 @@ impl TestDispatch {
     fn request(&self) -> TurnDispatch {
         TurnDispatch {
             request: TurnRequest {
+                model: self.route.model_id.clone(),
                 idempotency_key: self.key,
                 attempt: self.attempt,
                 session: self.session,
@@ -219,6 +464,10 @@ impl ProviderAdapter for Fake {
     }
 
     fn turn_cancellation(&self) -> AdapterResult<&dyn TurnCancellation> {
+        Ok(self)
+    }
+
+    fn quota_provider(&self) -> AdapterResult<&dyn QuotaProvider> {
         Ok(self)
     }
 
@@ -289,8 +538,8 @@ impl ProviderAdapter for Fake {
                         usage: Observation {
                             measurement: Measurement::Exact {
                                 value: Quantity {
-                                    amount: 1,
-                                    unit: EvidenceUnit::Requests,
+                                    amount: 3,
+                                    unit: EvidenceUnit::InputTokens,
                                 },
                             },
                             provenance: provenance(),
@@ -325,7 +574,7 @@ impl TurnCancellation for Fake {
 
 fn provenance() -> Provenance {
     Provenance {
-        source: EvidenceSource::LocallyMeasured,
+        source: EvidenceSource::ProviderReported,
         method: "offline fixture".into(),
         observed_at: AT,
     }
@@ -353,6 +602,151 @@ fn fake(fixture: &Fixture, dispatch: &TestDispatch, script: Script) -> Fake {
         starts: AtomicUsize::new(0),
         cancels: AtomicUsize::new(0),
     }
+}
+
+impl QuotaProvider for Fake {
+    fn quota(&self) -> AdapterFuture<'_, Vec<QuotaEvidence>> {
+        let ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        Box::pin(ready(Ok(vec![QuotaEvidence {
+            account_id: self.route.account_id,
+            bucket: "native-meter".into(),
+            remaining: Observation {
+                provenance: Provenance {
+                    observed_at: UtcTimestamp::from_unix_millis(ms),
+                    ..provenance()
+                },
+                measurement: Measurement::Exact {
+                    value: Quantity {
+                        amount: 4,
+                        unit: EvidenceUnit::Requests,
+                    },
+                },
+            },
+            resets_at: None,
+        }])))
+    }
+}
+
+struct AlreadyConnected;
+
+impl AdapterFactory for AlreadyConnected {
+    fn connect<'a>(
+        &'a self,
+        _: AdapterContext<'a>,
+        _: &'a [ProtocolVersion],
+    ) -> AdapterFuture<'a, ConnectedAdapter> {
+        unreachable!("test supplies a connected adapter")
+    }
+}
+
+#[tokio::test]
+async fn adapter_quota_refresh_uses_the_resolved_payer_and_checks_observation_account() {
+    let (mut fixture, mut store) = Fixture::new(AdapterKind::NativeAgent);
+    let dispatch = fixture.prepare(&mut store);
+    let mut adapter = fake(&fixture, &dispatch, Script::Complete);
+    let mut registry = AdapterRegistry::default();
+    registry
+        .register(
+            fixture.account.clone(),
+            BillingBinding::Fixed(fixture.billing.clone()),
+            AlreadyConnected,
+        )
+        .unwrap();
+    let bucket = &fixture.charges[0].bucket;
+    let bindings = HashMap::from([(
+        "native-meter".into(),
+        QuotaMeterBinding {
+            bucket: bucket.clone(),
+            reset_kind: ResetWindowKind::Unknown,
+        },
+    )]);
+    let mut ledger = fixture.dirs.open_quota_ledger().unwrap();
+    adapter.route.account_id = ProviderAccountId::generate();
+    assert!(matches!(
+        refresh_adapter_quota(
+            &mut ledger,
+            &registry,
+            &dispatch.route,
+            &adapter,
+            &bindings,
+            Duration::from_secs(60),
+        )
+        .await,
+        Err(QuotaRefreshError::ScopeMismatch)
+    ));
+    assert!(ledger.provider_quota(bucket).unwrap().is_none());
+
+    adapter.route.account_id = fixture.account.id;
+    let revisions = refresh_adapter_quota(
+        &mut ledger,
+        &registry,
+        &dispatch.route,
+        &adapter,
+        &bindings,
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    assert_eq!(revisions[0].0, *bucket);
+    assert_eq!(revisions[0].1.reconciled_remaining, Some(3));
+    assert_eq!(adapter.starts.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn dispatch_requires_a_durable_hold_for_its_route_project_and_attempt() {
+    let (mut fixture, mut store) = Fixture::new(AdapterKind::DirectModel);
+    let mut dispatch = fixture.prepare(&mut store);
+    let valid = dispatch.reservation;
+    let adapter = fake(&fixture, &dispatch, Script::Complete);
+
+    dispatch.reservation = ReservationId::generate();
+    fixture.append(
+        &mut store,
+        EventStreamId::Project(fixture.project),
+        held_reservation(dispatch.reservation, fixture.account.id),
+    );
+    let forged = dispatch.request();
+
+    dispatch.reservation = ReservationId::generate();
+    fixture.reserve(&dispatch, ProjectId::generate(), dispatch.route.clone());
+    let wrong_project = dispatch.request();
+
+    let mut other = fixture.prepare(&mut store);
+    // Exercise the actual global hold for another attempt on the same route.
+    other.attempt = dispatch.attempt;
+    let wrong_attempt = other.request();
+
+    // A different model cannot use a hold for the original model.
+    dispatch.reservation = valid;
+    let mut wrong_route = dispatch.request();
+    wrong_route.route.model_id = ModelId("different-model".into());
+    wrong_route.request.model = wrong_route.route.model_id.clone();
+    for request in [forged, wrong_project, wrong_attempt, wrong_route] {
+        assert!(matches!(
+            execute_turn(&mut store, &adapter, request, limits(), pending(), |_| {}).await,
+            Err(TurnExecutionError::Store(StoreError::InvalidTurnScope))
+        ));
+    }
+    assert!(store.turn_checkpoint(dispatch.key).unwrap().is_none());
+    assert_eq!(adapter.starts.load(Ordering::Relaxed), 0);
+
+    execute_turn(
+        &mut store,
+        &adapter,
+        dispatch.request(),
+        limits(),
+        pending(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(adapter.starts.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -541,6 +935,16 @@ async fn cancelling_before_dispatch_and_abandoning_after_dispatch_are_distinct()
             }
         ));
         assert_eq!(adapter.starts.load(Ordering::Relaxed), 0);
+        let user = fixture.dirs.open_user().unwrap();
+        let settled: String = user
+            .connection()
+            .query_row(
+                "SELECT settlement FROM quota_settlements WHERE reservation_id = ?1",
+                [cancelled.reservation.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(settled, r#"{"kind":"not_executed"}"#);
         let mut execution = Box::pin(execute_turn(
             &mut store,
             &adapter,
@@ -568,6 +972,15 @@ async fn cancelling_before_dispatch_and_abandoning_after_dispatch_are_distinct()
         let saved = reopened.turn_checkpoint(abandoned.key).unwrap().unwrap();
         assert_eq!(saved.progress.sequence, Some(sequence(1)));
         assert_eq!(saved.state, TurnState::Dispatched);
+        let settled: bool = user
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_settlements WHERE reservation_id = ?1)",
+                [abandoned.reservation.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!settled);
         assert!(
             matches!(execute_turn(&mut reopened, &adapter, replacement.request(), limits(), pending(), |_| {}).await.unwrap(),
         TurnExecution::Blocked(key) if key == abandoned.key)
@@ -709,5 +1122,142 @@ async fn protocol_gate_preserves_outcomes_after_restart_for_both_adapter_kinds()
             assert_eq!(replay, saved);
             assert_eq!(restarted.starts.load(Ordering::Relaxed), 0);
         }
+    }
+}
+
+#[tokio::test]
+async fn retry_repairs_a_failed_quota_settlement_without_redispatching() {
+    let (mut fixture, mut store) = Fixture::new(AdapterKind::NativeAgent);
+    let dispatch = fixture.prepare(&mut store);
+    let adapter = fake(&fixture, &dispatch, Script::Complete);
+    let user = fixture.dirs.open_user().unwrap();
+    user.connection()
+        .execute_batch(
+            "CREATE TRIGGER fixture_settlement_error BEFORE INSERT ON quota_settlements
+         BEGIN SELECT RAISE(ABORT, 'fixture quota write failed'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        execute_turn(
+            &mut store,
+            &adapter,
+            dispatch.request(),
+            limits(),
+            pending(),
+            |_| {},
+        )
+        .await,
+        Err(TurnExecutionError::Store(StoreError::Sqlite(_)))
+    ));
+    assert!(matches!(
+        store.turn_checkpoint(dispatch.key).unwrap().unwrap().state,
+        TurnState::Settled { .. }
+    ));
+    user.connection()
+        .execute_batch("DROP TRIGGER fixture_settlement_error;")
+        .unwrap();
+    drop(store);
+    let mut reopened = fixture.dirs.open_project(fixture.project).unwrap();
+    execute_turn(
+        &mut reopened,
+        &adapter,
+        dispatch.request(),
+        limits(),
+        pending(),
+        |_| panic!("replayed provider event"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(adapter.starts.load(Ordering::Relaxed), 1);
+    let record: String = user
+        .connection()
+        .query_row(
+            "SELECT settlement FROM quota_settlements WHERE reservation_id = ?1",
+            [dispatch.reservation.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(record.contains(r#""amount":3"#));
+    assert!(record.contains("input_tokens"));
+    let remaining: String = user.connection().query_row(
+        "SELECT remaining FROM quota_capacity WHERE json_extract(bucket_key, '$.bucket') = 'input'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(remaining, "253");
+}
+
+#[test]
+fn native_admission_matches_user_component_and_direct_admission_matches_full_payload() {
+    let route = ModelRoute {
+        provider_id: ProviderId("fixture".into()),
+        account_id: ProviderAccountId::generate(),
+        model_id: ModelId("fixture".into()),
+    };
+    let text = b"hello";
+    let wire = br#"{"event":"user","message":{"content":"hello"}}"#;
+    let manifest = PromptManifest::seal(
+        route.clone(),
+        PromptWireKind::AntigravityUserEvent,
+        None,
+        TokenizerRef::Unknown,
+        wire,
+        vec![PromptComponent::Message {
+            role: PromptMessageRole::User,
+            content: artifact_for_bytes(text, "text/plain", provenance()),
+        }],
+        provenance(),
+    );
+    let count = KnownPayloadCount {
+        count: TokenCount {
+            tokens: 10,
+            tokenizer: TokenizerRef::Named {
+                algorithm: "fixture".into(),
+                revision: None,
+            },
+        },
+        payload_digest: manifest.payload_digest,
+    };
+    let estimate = estimate_context(ContextEstimateRequest {
+        route: route.clone(),
+        known: Some(&count),
+        manifest: Some(&manifest),
+        provider_reported: None,
+        overhead: Some(&OverheadClaim {
+            kind: OverheadKind::HiddenProviderState,
+            measurement: Measurement::Estimated {
+                value: 8,
+                confidence: Confidence::Low,
+            },
+            provenance: provenance(),
+        }),
+        observed_at: AT,
+    })
+    .unwrap();
+    let mut guard = ContextGuard::new(
+        |candidate| {
+            let mut f = forecast(candidate, 0, 100);
+            f.estimate = estimate.clone();
+            Some(f)
+        },
+        |_| {},
+    );
+    let session = Some(SessionId::generate());
+    for (payload, session, allowed) in [
+        (text.as_slice(), session, true),
+        (b"other".as_slice(), session, false),
+        (wire.as_slice(), None, true),
+        (text.as_slice(), None, false),
+    ] {
+        assert_eq!(
+            guard
+                .check(ContextCandidate {
+                    route: &route,
+                    session,
+                    payload,
+                    min_output_tokens: 2
+                })
+                .is_ok(),
+            allowed
+        );
     }
 }

@@ -1,0 +1,97 @@
+{
+  "title": "Automatic model, effort and resource routing",
+  "requires": [
+    "P07",
+    "P08",
+    "P09",
+    "P11",
+    "P12"
+  ],
+  "exit": "A policy engine chooses feasible cost-efficient models and native reasoning settings per work/role, explains every material selection and adapts to evidence and quota.",
+  "tasks": {
+    "P13.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define routing objective and hard constraints: quality/risk floor, context/tool/modalities, data policy, account authorization, free/spend/quota, deadline, health and role overrides.",
+      "proof": "Policy tests verify hard constraints applied before ranking; no price-based override of quality or permissions."
+    },
+    "P13.02": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement normalized task feature vector (category, complexity, risk, estimated tokens, context, tools, expected rework, parallelism, uncertainty).",
+      "proof": "Statically valid profile with missing optional fields; stable feature schema supports evaluation."
+    },
+    "P13.03": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement route eligibility filter against live registry/catalog version, account quotas, price, native capability and projected context fit.",
+      "proof": "Adversarial tests eliminate removed, unavailable, unsupported, paid and stale unknown routes reliably."
+    },
+    "P13.04": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement native reasoning normalization mapping logical levels to actual supported model options; include no-adjustable and default metadata.",
+      "proof": "Test exact mapping for Codex, OpenCode variants, Antigravity effort, OpenRouter supported parameters; avoid silent substitution."
+    },
+    "P13.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement risk-aware initial reasoning policy using task profile, role, confidence, budget and model capability; allow per-turn escalation.",
+      "proof": "Fixtures show mechanical low, moderate medium, critical high/xhigh only when warranted; reason recorded and unsupported effort handled."
+    },
+    "P13.06": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement candidate score estimating probability of verified success, expected tokens/rework/time, quota opportunity cost and switching/cache overhead, using conservative priors.",
+      "proof": "Deterministic score fixtures and tie-breaking produce reproducible choices; uncertainty recorded."
+    },
+    "P13.07": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement free-first/budgeted route preference with protected premium reserve and explicit quality floor.",
+      "proof": "Known capable free model wins low-risk task; high-risk verification selects adequate stronger model when free candidates cannot meet floor."
+    },
+    "P13.08": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement ETA/deadline-aware scheduling and parallel throughput estimates without routinely sacrificing correctness.",
+      "proof": "Deadline-infeasible routes get flagged; policy selects faster eligible route or reports estimate/assumption."
+    },
+    "P13.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement live replanning triggers (quota/exhaustion, price/catalog changes, failures, context, tool mismatch, uncertainty, deadline and progress stagnation).",
+      "proof": "Virtual-clock fault sequence triggers recompute only at safe checkpoint and avoids oscillation."
+    },
+    "P13.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement effort/model/provider escalation and downgrade policy with hysteresis, retry cap and verified stage-specific quality requirements.",
+      "proof": "Repeated poor output escalates; bounded easy follow-up can use cheaper route; failed gate cannot be waived."
+    },
+    "P13.11": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement native in-session reconfiguration where supported and context handoff otherwise; require atomic reservation transfer and no in-flight switching.",
+      "proof": "Fault during switch reconciles old route before new dispatch; root/task lineage and prior evidence preserved."
+    },
+    "P13.12": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement routing explanation record: candidate rejection causes, selected route/effort, estimate, alternatives, data sources, policy/version, actual outcome link.",
+      "proof": "Audit can reconstruct material selection without hidden chain-of-thought; log size bounded via references."
+    },
+    "P13.13": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement router simulator and CLI dry-run for task profile, budget, account availability and policy.",
+      "proof": "Offline scenario shows why model/effort selected and demonstrates changes as quota/model pool changes."
+    },
+    "P13.14": {
+      "done": false,
+      "profile": "AX",
+      "deliverable": "GATE P13: routing/reasoning and efficiency audit.",
+      "proof": "Replay labeled route matrix with simulated outages, quota sharing, free rotation, unknown price, risk, context and deadlines; demonstrate zero unauthorized routes and no unjustified premium usage."
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "title": "Decision Council / Orchestrator mode and evidence-backed research",
+  "requires": [
+    "P11",
+    "P13",
+    "P15",
+    "P16"
+  ],
+  "exit": "Difficult architecture, research and high-level questions receive independent, adversarial, evidence-based recommendations; past decisions can be challenged and superseded.",
+  "tasks": {
+    "P17.01": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Define decision request, stakes, alternatives, evaluation criteria, evidence types, dissent, conflicts of interest, uncertainty and materiality.",
+      "proof": "Record includes explicit decision scope and what would falsify it, without private reasoning transcripts."
+    },
+    "P17.02": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement council configuration and automatic membership selection: chair, independent architect/researcher, critic, domain/security/performance specialists as warranted.",
+      "proof": "High-risk case selects diverse relevant capabilities/model families when available; low-risk task avoids unnecessary panel."
+    },
+    "P17.03": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement structured research tool interface with source URL/path, timestamp, commit/version, quoted excerpt bounds, claim and evidence hash.",
+      "proof": "Research claims cite primary sources and exact code artifacts; inaccessible or contradictory data marked uncertain."
+    },
+    "P17.04": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement independent proposal round with isolated prompts/contexts and fixed shared question/criteria.",
+      "proof": "Proposals do not see others' answers before first submission; retries and cost bounded."
+    },
+    "P17.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement cross-examination round where members challenge assumptions, seek disconfirming evidence and identify unresolved risks.",
+      "proof": "Contradictions and dissent persisted; evidence-free assertion rejected as support."
+    },
+    "P17.06": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement evidence quality grader and deterministic comparison matrix using requirements, benchmarks, reproducibility, risk, complexity and cost.",
+      "proof": "Same inputs yield consistent comparisons; evidence quality ranked, confidence not mistaken for proof."
+    },
+    "P17.07": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Implement chair synthesis role with explicit alternatives, justified recommendation, trade-offs, confidence, dissent and conditions for review.",
+      "proof": "Chair references actual artifact/source IDs; validator rejects fabricated evidence or missing hard constraints."
+    },
+    "P17.08": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement high-level question/architecture/research output mode that answers without modifying code unless objective authorized code changes.",
+      "proof": "Read-only council fixture produces sourced answer and zero unauthorized writes."
+    },
+    "P17.09": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement decision/ADR event persistence and supersession chain; material choices record reason, alternatives, sources, rejected options and residual risk.",
+      "proof": "Audit exact historical choice and policy/version after restart or later code changes."
+    },
+    "P17.10": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement convene-later audit: retrieve original evidence, independent fresh review, reproduce checks, challenge and propose superseding decision.",
+      "proof": "Injected flawed previous ADR can be overturned without altering original record; affected tasks identified."
+    },
+    "P17.11": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement bounded debate stopping criteria, budget/agent cap, disagreement report and escalation only when unresolved stakes justify it.",
+      "proof": "Council terminates with dissent when evidence incomplete; no forced consensus or voting-as-proof."
+    },
+    "P17.12": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "GATE P17: adversarial research and decision audit.",
+      "proof": "Run architecture comparison with deceptive source, missing evidence, conflicting votes and subsequent council challenge; ensure decision defendable from records and unsupported certainty absent."
+    }
+  }
+}

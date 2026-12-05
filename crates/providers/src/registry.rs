@@ -238,46 +238,25 @@ impl AdapterRegistry {
         accepted_protocols: &[ProtocolVersion],
     ) -> Result<AdapterDiagnostics, RegistryError> {
         let entry = self.registration(provider, account)?;
-        let connected = entry
-            .factory
-            .connect(
-                AdapterContext {
-                    account: &entry.account,
-                    credentials: self.credentials.as_ref(),
-                },
-                accepted_protocols,
-            )
+        let connected = self
+            .connect(provider, account, accepted_protocols, &[])
             .await;
         let (protocol, authentication, health, features) = match connected {
-            Ok(connected) if connected.adapter.account() == &entry.account => {
+            Ok(connected) => {
                 let source = DiagnosticSource {
                     interface: provider.0.clone(),
                     version: Some(connected.protocol.0.clone()),
                 };
-                let protocol = if accepted_protocols.contains(&connected.protocol) {
-                    DiagnosticValue::Supported {
-                        value: connected.protocol.clone(),
-                    }
-                } else {
-                    DiagnosticValue::Failed {
-                        error: "incompatible protocol".into(),
-                    }
+                let protocol = DiagnosticValue::Supported {
+                    value: connected.protocol,
                 };
                 let authentication = diagnostic_query(connected.adapter.auth_status().await);
                 let health = diagnostic_query(connected.adapter.health().await);
                 let features = feature_diagnostics(connected.adapter.as_ref(), source).await;
                 (protocol, authentication, health, features)
             }
-            Ok(_) => (
-                DiagnosticValue::Failed {
-                    error: "factory account mismatch".into(),
-                },
-                DiagnosticValue::Unsupported,
-                DiagnosticValue::Unsupported,
-                Vec::new(),
-            ),
             Err(error) => {
-                let error = safe_diagnostic_error(&RegistryError::Adapter(error));
+                let error = safe_diagnostic_error(&error);
                 (
                     DiagnosticValue::Failed {
                         error: error.clone(),

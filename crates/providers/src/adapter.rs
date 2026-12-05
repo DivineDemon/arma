@@ -5,8 +5,9 @@
 use std::{future::Future, pin::Pin};
 
 use arma_domain::{
-    AttemptId, CatalogSnapshot, IdempotencyKey, ModelId, ModelRoute, NativeSessionRef,
-    ProviderAccount, QuotaEvidence, ReasoningEffort, SessionId, UsageEvidence, UsageScope,
+    AssembledContext, AttemptId, CatalogSnapshot, IdempotencyKey, ModelId, ModelRoute,
+    NativeSessionRef, ProviderAccount, QuotaEvidence, ReasoningEffort, SessionId, UsageEvidence,
+    UsageScope,
 };
 use arma_runtime::credentials::CredentialError;
 use thiserror::Error;
@@ -86,10 +87,30 @@ pub struct OpenedSession {
 }
 
 pub struct TurnRequest {
+    /// Model admitted for this turn. Verify against the bound session before sending.
+    pub model: ModelId,
     pub idempotency_key: IdempotencyKey,
     pub session: SessionId,
     pub attempt: AttemptId,
     pub prompt: String,
+}
+
+impl TurnRequest {
+    /// Prepare an admitted native turn using the assembled task context.
+    pub fn from_context(
+        model: ModelId,
+        idempotency_key: IdempotencyKey,
+        attempt: AttemptId,
+        context: &AssembledContext<'_>,
+    ) -> Self {
+        Self {
+            model,
+            idempotency_key,
+            session: context.session(),
+            attempt,
+            prompt: context.render_native_prompt(),
+        }
+    }
 }
 
 pub trait CatalogProvider: Send + Sync {

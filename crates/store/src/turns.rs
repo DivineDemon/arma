@@ -3,9 +3,9 @@
 use std::io;
 
 use arma_domain::{
-    ArtifactRef, FailureKind, IdempotencyKey, NativeSessionRef, Reservation, ReservationState,
-    TurnCheckpoint, TurnIdentity, TurnInterruption, TurnOutcome, TurnProgress, TurnState,
-    UsageScope,
+    ArtifactRef, EvidenceSource, FailureKind, FinishReason, IdempotencyKey, NativeSessionRef,
+    ProjectId, QuotaSettlement, TurnCheckpoint, TurnIdentity, TurnInterruption, TurnOutcome,
+    TurnProgress, TurnState, UsageScope,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -46,12 +46,14 @@ impl Store {
         let tx = begin_write(&mut self.connection)?;
         if let Some(existing) = load(&tx, turn.key)? {
             return if existing.turn == turn {
+                tx.commit()?;
+                self.replay_quota_settlement(&existing)?;
                 Ok(TurnClaim::Existing(existing))
             } else {
                 Err(StoreError::TurnConflict)
             };
         }
-        let (work_unit, native_session) = validate_scope(&tx, &turn)?;
+        let (work_unit, native_session, project) = validate_scope(&tx, &turn)?;
         let active: Option<String> = tx.query_row(
             "SELECT idempotency_key FROM provider_turns WHERE work_unit_id = ?1 AND settled = 0",
             [&work_unit],
@@ -88,6 +90,9 @@ impl Store {
                 serde_json::to_string(&checkpoint)?,
             ],
         )?;
+        // Commit the shared dispatch right first. A failure before the project
+        // commit leaves the hold spent for admission and requires reconciliation.
+        crate::QuotaLedger::authorize_dispatch(&self.directory, project, &checkpoint.turn)?;
         tx.commit()?;
         Ok(TurnClaim::Claimed(checkpoint))
     }
@@ -135,6 +140,8 @@ impl Store {
         };
         if matches!(current.state, TurnState::Settled { .. }) {
             return if current.state == state && current.progress == next {
+                tx.commit()?;
+                self.replay_quota_settlement(&current)?;
                 Ok(current)
             } else {
                 Err(StoreError::InvalidTurnUpdate)
@@ -172,8 +179,75 @@ impl Store {
                 serde_json::to_string(&current)?,
             ],
         )?;
+        // The checkpoint makes settlement replayable after a crash. Keep the
+        // full debit until this project commit is durable.
         tx.commit()?;
+        self.replay_quota_settlement(&current)?;
         Ok(current)
+    }
+    fn replay_quota_settlement(&self, checkpoint: &TurnCheckpoint) -> Result<(), StoreError> {
+        let TurnState::Settled {
+            outcome,
+            reconciled_with,
+        } = &checkpoint.state
+        else {
+            return Ok(());
+        };
+        let project = self
+            .directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|id| id.parse().ok())
+            .ok_or(StoreError::InvalidTurnScope)?;
+        let mut ledger = crate::QuotaLedger::for_project(&self.directory, project)?;
+        if matches!(
+            outcome,
+            TurnOutcome::Finished {
+                reason: FinishReason::Stop | FinishReason::OutputLimit | FinishReason::ToolCalls
+            }
+        ) {
+            ledger.record_quota_success(
+                checkpoint.turn.reservation,
+                project,
+                checkpoint.turn.attempt,
+                0,
+            )?;
+        }
+        let settlement = match outcome {
+            TurnOutcome::NotExecuted => QuotaSettlement::NotExecuted,
+            TurnOutcome::Finished {
+                reason: FinishReason::Cancelled,
+            } if reconciled_with.is_none() => return Ok(()),
+            _ => {
+                let reported: Vec<_> = checkpoint.progress.usage.iter()
+                    .filter(|item| matches!(item.scope, UsageScope::Attempt { id } if id == checkpoint.turn.attempt))
+                    .filter(|item| item.usage.provenance.source == EvidenceSource::ProviderReported)
+                    .filter_map(|item| item.usage.measurement.exact_value())
+                    .collect();
+                let mut actuals = Vec::new();
+                for actual in &reported {
+                    // Repeated identical totals are one observation. Conflicting
+                    // totals leave the dimension unresolved.
+                    if !actuals.contains(actual)
+                        && !reported
+                            .iter()
+                            .any(|other| other.unit == actual.unit && other.amount != actual.amount)
+                    {
+                        actuals.push(*actual);
+                    }
+                }
+                if actuals.is_empty() {
+                    return Ok(());
+                }
+                QuotaSettlement::Reported(actuals.into_iter().cloned().collect())
+            }
+        };
+        ledger.apply_settlement(
+            checkpoint.turn.reservation,
+            settlement,
+            Some((project, &checkpoint.turn)),
+        )?;
+        Ok(())
     }
 }
 
@@ -191,14 +265,21 @@ fn load(db: &Connection, key: IdempotencyKey) -> Result<Option<TurnCheckpoint>, 
 fn validate_scope(
     db: &Connection,
     turn: &TurnIdentity,
-) -> Result<(String, Option<String>), StoreError> {
-    let (work_unit, native): (String, Option<String>) = db
+) -> Result<(String, Option<String>, ProjectId), StoreError> {
+    let (work_unit, native, project): (String, Option<String>, String) = db
         .query_row(
-            "SELECT attempts.work_unit_id, sessions.native_ref_json
+            "SELECT attempts.work_unit_id, sessions.native_ref_json, root_tasks.project_id
          FROM attempts JOIN sessions ON attempts.session_id = sessions.id
-         WHERE attempts.id = ?1 AND sessions.id = ?2",
-            params![turn.attempt.to_string(), turn.session.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+         JOIN root_tasks ON root_tasks.id = attempts.root_task_id
+         JOIN provider_accounts ON provider_accounts.account_id = ?3
+         WHERE attempts.id = ?1 AND sessions.id = ?2 AND provider_accounts.provider_id = ?4",
+            params![
+                turn.attempt.to_string(),
+                turn.session.to_string(),
+                turn.route.account_id.to_string(),
+                turn.route.provider_id.0
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?
         .ok_or(StoreError::InvalidTurnScope)?;
@@ -212,18 +293,12 @@ fn validate_scope(
     {
         return Err(StoreError::InvalidTurnScope);
     }
-    let reservation: String = db
-        .query_row(
-            "SELECT reservation_json FROM reservations WHERE reservation_id = ?1",
-            [turn.reservation.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(StoreError::InvalidTurnScope)?;
-    if serde_json::from_str::<Reservation>(&reservation)?.state != ReservationState::Held {
-        return Err(StoreError::InvalidTurnScope);
-    }
-    Ok((work_unit, native.map(|reference| reference.native_id)))
+    let project = project.parse().map_err(|_| StoreError::InvalidTurnScope)?;
+    Ok((
+        work_unit,
+        native.map(|reference| reference.native_id),
+        project,
+    ))
 }
 
 fn validate_progress(current: &TurnCheckpoint, next: &TurnProgress) -> Result<(), StoreError> {

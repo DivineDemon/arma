@@ -134,7 +134,7 @@ impl Results {
 }
 
 #[derive(Debug, Error)]
-enum InspectError {
+pub(crate) enum InspectError {
     #[error(transparent)]
     Path(#[from] PathError),
     #[error("project inspection I/O failed: {0}")]
@@ -317,7 +317,7 @@ impl Window {
     }
 }
 
-struct Visibility<'a> {
+pub(crate) struct Visibility<'a> {
     root: &'a ProjectRoot,
     context: ToolContext<'a>,
     rules: HashMap<PathBuf, Gitignore>,
@@ -325,7 +325,7 @@ struct Visibility<'a> {
 }
 
 impl<'a> Visibility<'a> {
-    fn new(root: &'a ProjectRoot, context: ToolContext<'a>) -> Self {
+    pub(crate) fn new(root: &'a ProjectRoot, context: ToolContext<'a>) -> Self {
         Self {
             root,
             context,
@@ -334,7 +334,11 @@ impl<'a> Visibility<'a> {
         }
     }
 
-    fn check_ancestry(&mut self, path: &Path, directory: bool) -> Result<(), InspectError> {
+    pub(crate) fn check_ancestry(
+        &mut self,
+        path: &Path,
+        directory: bool,
+    ) -> Result<(), InspectError> {
         let mut prefix = PathBuf::new();
         for component in path.components() {
             prefix.push(component);

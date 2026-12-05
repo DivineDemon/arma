@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "records": [
+    {
+      "kind": "entry",
+      "data": {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "sequence": 1,
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "root_task_id": "00000000-0000-4000-8000-000000000001",
+        "attempt_id": "00000000-0000-4000-8000-000000000003",
+        "kind": {
+          "kind": "instruction_pinned",
+          "layer": "task_constraint",
+          "content": {
+            "digest": [107,210,152,154,251,45,131,212,65,160,229,148,249,226,242,148,209,27,197,60,201,77,24,133,100,254,122,247,22,164,119,251],
+            "byte_length": 36,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000000
+            }
+          }
+        },
+        "authorization": {
+          "source": "locally_derived",
+          "method": "coordinator pin",
+          "observed_at": 1700000000000
+        }
+      }
+    },
+    {
+      "kind": "entry",
+      "data": {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "sequence": 2,
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "root_task_id": "00000000-0000-4000-8000-000000000001",
+        "attempt_id": "00000000-0000-4000-8000-000000000003",
+        "kind": {
+          "kind": "user_turn",
+          "content": {
+            "digest": [24,123,181,230,131,247,102,86,144,156,196,176,83,202,22,106,120,73,116,127,65,25,52,217,223,233,77,113,212,127,36,164],
+            "byte_length": 30,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000001
+            }
+          }
+        },
+        "authorization": {
+          "source": "locally_derived",
+          "method": "user submit",
+          "observed_at": 1700000000001
+        }
+      }
+    },
+    {
+      "kind": "entry",
+      "data": {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "sequence": 3,
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "root_task_id": "00000000-0000-4000-8000-000000000001",
+        "attempt_id": "00000000-0000-4000-8000-000000000003",
+        "kind": {
+          "kind": "tool_call",
+          "id": "00000000-0000-4000-8000-00000000000a",
+          "name": "read_file",
+          "arguments": {
+            "digest": [125,100,65,73,125,42,0,11,129,67,96,42,120,23,201,10,190,125,184,142,19,159,137,192,98,161,195,108,254,10,217,214],
+            "byte_length": 20,
+            "media_type": "application/json",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000002
+            }
+          }
+        },
+        "authorization": {
+          "source": "locally_derived",
+          "method": "tool grant",
+          "observed_at": 1700000000002
+        }
+      }
+    },
+    {
+      "kind": "entry",
+      "data": {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "sequence": 4,
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "root_task_id": "00000000-0000-4000-8000-000000000001",
+        "attempt_id": "00000000-0000-4000-8000-000000000003",
+        "kind": {
+          "kind": "tool_result",
+          "id": "00000000-0000-4000-8000-00000000000a",
+          "output": {
+            "digest": [50,186,25,177,188,182,44,208,165,144,9,0,90,183,29,206,165,7,239,62,114,181,202,52,210,159,48,113,31,122,254,213],
+            "byte_length": 21,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000003
+            }
+          },
+          "failed": false
+        },
+        "authorization": {
+          "source": "locally_derived",
+          "method": "tool result",
+          "observed_at": 1700000000003
+        }
+      }
+    },
+    {
+      "kind": "entry",
+      "data": {
+        "id": "00000000-0000-4000-8000-000000000008",
+        "sequence": 5,
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "root_task_id": "00000000-0000-4000-8000-000000000001",
+        "attempt_id": "00000000-0000-4000-8000-000000000003",
+        "kind": {
+          "kind": "agent_message",
+          "content": {
+            "digest": [240,146,212,212,153,89,172,241,142,74,239,41,46,162,40,229,66,140,1,46,107,121,33,171,47,234,190,30,6,127,229,110],
+            "byte_length": 25,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000004
+            }
+          }
+        },
+        "authorization": {
+          "source": "locally_derived",
+          "method": "turn complete",
+          "observed_at": 1700000000004
+        }
+      }
+    },
+    {
+      "kind": "compacted",
+      "data": {
+        "id": "00000000-0000-4000-8000-000000000009",
+        "session_id": "00000000-0000-4000-8000-000000000002",
+        "root_task_id": "00000000-0000-4000-8000-000000000001",
+        "summary": {
+          "digest": [218,80,71,213,244,86,235,116,253,119,85,206,186,177,139,142,232,109,240,182,184,58,172,18,184,126,134,209,36,86,165,188],
+          "byte_length": 49,
+          "media_type": "text/plain",
+          "provenance": {
+            "source": "locally_derived",
+            "method": "fixture summary",
+            "observed_at": 1700000000010
+          }
+        },
+        "archived_from": 1,
+        "archived_to": 5,
+        "archive_manifest": [
+          {
+            "digest": [107,210,152,154,251,45,131,212,65,160,229,148,249,226,242,148,209,27,197,60,201,77,24,133,100,254,122,247,22,164,119,251],
+            "byte_length": 36,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000000
+            }
+          },
+          {
+            "digest": [24,123,181,230,131,247,102,86,144,156,196,176,83,202,22,106,120,73,116,127,65,25,52,217,223,233,77,113,212,127,36,164],
+            "byte_length": 30,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000001
+            }
+          },
+          {
+            "digest": [125,100,65,73,125,42,0,11,129,67,96,42,120,23,201,10,190,125,184,142,19,159,137,192,98,161,195,108,254,10,217,214],
+            "byte_length": 20,
+            "media_type": "application/json",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000002
+            }
+          },
+          {
+            "digest": [50,186,25,177,188,182,44,208,165,144,9,0,90,183,29,206,165,7,239,62,114,181,202,52,210,159,48,113,31,122,254,213],
+            "byte_length": 21,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000003
+            }
+          },
+          {
+            "digest": [240,146,212,212,153,89,172,241,142,74,239,41,46,162,40,229,66,140,1,46,107,121,33,171,47,234,190,30,6,127,229,110],
+            "byte_length": 25,
+            "media_type": "text/plain",
+            "provenance": {
+              "source": "locally_measured",
+              "method": "fixture",
+              "observed_at": 1700000000004
+            }
+          }
+        ],
+        "active_from": 6
+      }
+    }
+  ]
+}

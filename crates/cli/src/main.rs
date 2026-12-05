@@ -4,21 +4,39 @@ use std::{env, path::Path, process::ExitCode};
 
 use arma_store::{backup_state, dry_run_migrations, restore_state, verify_backup};
 
-const USAGE: &str = "Usage:
-  harness backup <state-dir> <backup-dir>
-  harness verify <backup-dir>
-  harness restore <backup-dir> <new-state-dir>
-  harness migrate --dry-run <state-dir>";
+mod catalog;
+mod context;
+
+fn usage() -> String {
+    format!(
+        "\
+Usage:
+  arma backup <state-dir> <backup-dir>
+  arma verify <backup-dir>
+  arma restore <backup-dir> <new-state-dir>
+  arma migrate --dry-run <state-dir>
+  arma context inspect <report.json>
+  {line}",
+        line = catalog::USAGE_LINE
+    )
+}
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.first().is_some_and(|command| command == "catalog") {
+        return catalog::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "context") {
+        return context::run(&args[1..]);
+    }
+    let usage = usage();
     let result = match args.as_slice() {
         [] => {
-            println!("harness {}", env!("CARGO_PKG_VERSION"));
+            println!("arma {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         [command] if command == "--help" || command == "-h" => {
-            println!("{USAGE}");
+            println!("{usage}");
             return ExitCode::SUCCESS;
         }
         [command, source, destination] if command == "backup" => {
@@ -37,7 +55,7 @@ fn main() -> ExitCode {
                 .map(|(from, to)| format!("Migration dry run passed (schema {from} to {to})"))
         }
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{usage}");
             return ExitCode::from(2);
         }
     };

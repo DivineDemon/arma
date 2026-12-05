@@ -1,8 +1,11 @@
-use std::{num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, path::Path, time::Duration};
 
-use arma_domain::{EventSequence, ModelRoute, ProviderFailure, SchemaVersion};
+use arma_domain::{
+    EventSequence, ModelRoute, PromptComponent, PromptManifest, PromptMessageRole, PromptWireKind,
+    Provenance, ProviderFailure, SchemaVersion, TokenizerRef, UtcTimestamp, artifact_for_bytes,
+};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, timeout_at},
@@ -11,12 +14,76 @@ use tokio::{
 use super::{
     CodexConnection, CodexError, CodexMessage,
     lifecycle::{SessionBinding, failure, parse_notification},
+    profile::WorkspaceMode,
     receive,
 };
 use crate::{
     adapter::{AdapterError, AdapterResult, TurnRequest},
     event::{FinishReason, NativeEventIds, ProviderEvent, ProviderEventPayload},
 };
+
+/// Exact `turn/start` params used for known prompt counting.
+pub fn build_turn_start_params(
+    thread_id: &str,
+    model: &str,
+    workspace: &Path,
+    mode: WorkspaceMode,
+    prompt: &str,
+    reasoning: Option<&str>,
+) -> Value {
+    let mut params = json!({
+        "threadId": thread_id,
+        "model": model,
+        "cwd": workspace,
+        "approvalPolicy": "never",
+        "sandboxPolicy": mode.turn_sandbox(workspace),
+        "serviceTierForTurn": "default",
+        "input": [{"type":"text", "text": prompt, "textElements": []}]
+    });
+    if let Some(effort) = reasoning {
+        params["effort"] = json!(effort);
+    }
+    params
+}
+
+/// Full JSON-RPC request bytes for `turn/start`, matching process transport framing input.
+pub fn build_turn_start_request(id: i64, params: Value) -> Result<Vec<u8>, CodexError> {
+    let request = json!({"id": id, "method": "turn/start", "params": params});
+    serde_json::to_vec(&request).map_err(|_| CodexError::InvalidMethod)
+}
+
+/// Seal the Codex turn/start frame. Digest equals [`build_turn_start_request`] output.
+pub fn seal_turn_start_manifest(
+    route: ModelRoute,
+    prompt: &str,
+    payload: &[u8],
+    observed_at: UtcTimestamp,
+) -> PromptManifest {
+    PromptManifest::seal(
+        route,
+        PromptWireKind::CodexJsonrpcTurnStart,
+        Some("codex-turn-start".into()),
+        TokenizerRef::Unknown,
+        payload,
+        vec![PromptComponent::Message {
+            role: PromptMessageRole::User,
+            content: artifact_for_bytes(
+                prompt.as_bytes(),
+                "text/plain",
+                Provenance {
+                    source: arma_domain::EvidenceSource::LocallyDerived,
+                    method: "codex turn prompt".into(),
+                    observed_at,
+                },
+            ),
+        }],
+        Provenance {
+            source: arma_domain::EvidenceSource::LocallyDerived,
+            method: "codex build_turn_start_request".into(),
+            observed_at,
+        },
+    )
+}
 
 pub(super) type InterruptReply = oneshot::Sender<AdapterResult<()>>;
 
@@ -86,18 +153,18 @@ pub(super) async fn drive(
         request.session,
     ));
     let thread = binding.native.native_id;
-    let mut params = json!({
-        "threadId": thread,
-        "model": binding.request.model,
-        "cwd": binding.workspace,
-        "approvalPolicy": "never",
-        "sandboxPolicy": binding.mode.turn_sandbox(&binding.workspace),
-        "serviceTierForTurn": "default",
-        "input": [{"type":"text", "text": request.prompt, "textElements": []}]
-    });
-    if let Some(effort) = binding.request.reasoning {
-        params["effort"] = json!(effort);
-    }
+    let params = build_turn_start_params(
+        &thread,
+        &binding.request.model.0,
+        &binding.workspace,
+        binding.mode,
+        &request.prompt,
+        binding
+            .request
+            .reasoning
+            .as_ref()
+            .map(|effort| effort.0.as_str()),
+    );
     let started = timeout_at(deadline, connection.call("turn/start", params))
         .await
         .map_err(|_| uncertain())?;

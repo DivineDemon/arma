@@ -1,0 +1,129 @@
+{
+  "title": "Codex and OpenCode integrations",
+  "requires": [
+    "P04"
+  ],
+  "exit": "Both native providers perform bounded real work using available authenticated accounts and report all supported telemetry; mock and live findings are distinct.",
+  "tasks": {
+    "P05.01": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement Codex app-server process handshake, version negotiation and JSON-RPC request correlation using documented schema.",
+      "proof": "Recorded handshake, process restart, malformed message and concurrent request fixtures pass.",
+      "evidence": [
+        "crates/providers/src/codex.rs",
+        "crates/providers/tests/codex.rs"
+      ]
+    },
+    "P05.02": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement supported Codex authentication/credential lifecycle and account identity without copying private tokens.",
+      "proof": "Account status/login prompts documented; no secret logging; explicit unsupported account state handled.",
+      "evidence": [
+        "crates/providers/src/codex/auth.rs",
+        "docs/provider-capabilities.md#codex-authentication"
+      ]
+    },
+    "P05.03": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement Codex catalog/model-option discovery, context metadata and account-specific filtering.",
+      "proof": "Fixture and opt-in probe identify offered models/effort and distinguish cached catalog from authorized catalog.",
+      "evidence": [
+        "crates/providers/src/codex/catalog.rs"
+      ]
+    },
+    "P05.04": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement Codex thread start/resume, turn start, event stream, completion and cancellation mapped to immutable native session refs.",
+      "proof": "Tests preserve root/task IDs through resume and provider restart.",
+      "evidence": [
+        "crates/providers/src/codex/lifecycle.rs",
+        "crates/providers/src/codex/turn.rs"
+      ]
+    },
+    "P05.05": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement Codex rate-limit read/update and usage events including cache/reasoning fields when exposed.",
+      "proof": "Reconcile sparse updates; test missing buckets, rounded percentages and stale timestamps.",
+      "evidence": [
+        "crates/providers/src/codex/telemetry.rs"
+      ]
+    },
+    "P05.06": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement Codex permission/config profiles, account-dependent model/effort selection and bounded workspace execution.",
+      "proof": "Live smoke task confined to disposable worktree; no unapproved tool or billed route.",
+      "evidence": [
+        "crates/providers/src/codex/profile.rs",
+        "tests/fixtures/providers/codex/native_loopback.py"
+      ],
+      "record": "The installed Codex 0.173.0 command probe verified filesystem and loopback restrictions."
+    },
+    "P05.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement OpenCode native integration using supported server/API or ACP for installed version, with documented CLI JSON fallback.",
+      "proof": "Fixture proves transport/auth/session initialization and version-specific behavior; no private DB dependence.",
+      "evidence": [
+        "crates/providers/src/opencode.rs",
+        "tests/fixtures/providers/opencode/2.4.3/protocol.json",
+        "docs/provider-capabilities.md#opencode-initialization-and-cli-json-fallback"
+      ],
+      "record": "The installed 2.4.3 probe passed with an empty home and no inference."
+    },
+    "P05.08": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement OpenCode model discovery across configured providers, account-aware model availability, model variants and explicit refresh path.",
+      "proof": "Model-added/removed and variant changes pass; distinguish Zen/gateway from downstream accounts.",
+      "evidence": [
+        "crates/providers/src/opencode/catalog.rs",
+        "crates/providers/tests/opencode.rs"
+      ],
+      "record": "The installed OpenCode 2.4.3 discovery probe passed in an empty home with no inference."
+    },
+    "P05.09": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement OpenCode native session prompt/stream/resume/cancel and tool event normalization.",
+      "proof": "Fixture and bounded live worktree smoke prove task edit, test execution and result capture.",
+      "evidence": [
+        "crates/providers/src/opencode/lifecycle.rs",
+        "tests/fixtures/providers/opencode/native_loopback.py"
+      ],
+      "record": "The [installed 2.4.3 smoke](tests/fixtures/providers/opencode/native_loopback.py) used a disposable macOS worktree, Seatbelt, and a scripted loopback model. Authenticated execution remains part of the phase gate."
+    },
+    "P05.10": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement OpenCode usage/cost parsing and public quota signals, per underlying billing identity.",
+      "proof": "Unknown quotas remain unknown; downstream aliases are deduplicated in tests.",
+      "evidence": [
+        "crates/providers/src/opencode/telemetry.rs"
+      ],
+      "record": "The installed 2.4.3 local limits endpoint returned null without sign-in."
+    },
+    "P05.11": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Add native model/effort switch capability probe and adapter-specific session continuity rules for Codex/OpenCode.",
+      "proof": "Prove safe native selection or return handoff-required; no inferred portability of opaque state.",
+      "evidence": [
+        "crates/providers/src/adapter.rs"
+      ],
+      "record": "The installed 2.4.3 effort probe and worktree smoke passed, together with 155 offline Rust tests."
+    },
+    "P05.12": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P05: Codex/OpenCode compatibility and real-smoke review.",
+      "proof": "Both offline suites pass; authenticated low-impact smoke and model discovery verified or gate explicitly blocked by missing auth/access.",
+      "record": "**Gate review (2026-12-03): cleared.** Offline suites and both installed native loopback smokes remain green. Codex 0.173.0 still supplies the authenticated restricted-turn and catalog probes. OpenCode 2.4.4 lists free routes through the configured standalone CLI; `installed_opencode_selects_effort_without_prompting` passed on `opencode/deepseek-v4.1-flash-free`. Direct OpenCode Zen free inference later returned `provider.no-route` for every `opencode/*-free` and `opencode/big-pickle` candidate, so the authenticated S06 edit/test used the operator-authorized OpenRouter free route through the same local OpenCode CLI: `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` against verified workspace `5aab3ca4-d135-57c2-b394-9db34a0a75ce`. The disposable repo edit wrote `marker.txt`, `/bin/bash ./fixture-test.sh` returned `arma-opencode-test-ok`, and an independent rerun of that test passed. The OpenRouter payer claim was held for the turn and closed after verification. Diagnostic probes earlier in the session also hit a paid OpenRouter DeepSeek route through OpenCode and left about `$0.003` on `usage_daily`; the claimed edit/test window itself did not increase that counter."
+    }
+  }
+}

@@ -1,0 +1,32 @@
+Operators recover the application using a saved image.
+Operators restore the application using a saved image.
+An encrypted backup retains a copy of durable records.
+An encrypted snapshot retains a copy of durable records.
+Terminate a job once its allotted time elapses.
+Abort a job once its allotted time elapses.
+The deadline bounds the maximum duration of processing.
+A timeout bounds the maximum duration of processing.
+Rename a path while preserving the contents.
+Move a path while preserving the contents.
+Refresh references after changing a filename.
+Refresh anchors after changing a filename.
+Revoke tokens during the periodic security review.
+Rotate credentials during the periodic security review.
+A credential grants access to the service.
+A secret grants access to the service.
+An exclusive lock serializes conflicting updates.
+An exclusive lease serializes conflicting updates.
+Parallel writers can contend for shared resources.
+Simultaneous writers can contend for shared resources.
+Revert the release to the previously deployed version.
+Roll back the release to the previously deployed version.
+Verify integrity before loading archived material.
+Validate integrity before loading archived material.
+A digest identifies the exact bytes of an object.
+A checksum identifies the exact bytes of an object.
+Measure latency during the performance exercise.
+Measure response time during the performance exercise.
+A quota caps the permitted volume of operations.
+An allowance caps the permitted volume of operations.
+Scrub expired records during the nightly maintenance.
+Purge expired records during the nightly maintenance.

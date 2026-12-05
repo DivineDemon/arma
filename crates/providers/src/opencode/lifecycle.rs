@@ -299,6 +299,9 @@ impl ProviderAdapter for OpenCodeAdapter {
                 .get(&request.session)
                 .ok_or_else(|| failure("OpenCode session is unbound"))?
                 .clone();
+            if session.route.model_id != request.model {
+                return Err(classified(FailureKind::PolicyDenied));
+            }
             if state.client.connection.transport.is_none() {
                 return Err(failure("OpenCode connection is closed"));
             }

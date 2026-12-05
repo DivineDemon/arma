@@ -1,0 +1,120 @@
+{
+  "title": "Live model catalog, capability registry and health",
+  "requires": [
+    "P05",
+    "P06"
+  ],
+  "exit": "Registry adapts to changing free-model catalogs and unavailable routes automatically with trustworthy source/provenance and no stale paid routing.",
+  "tasks": {
+    "P07.01": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement composite identity provider/account/upstream/model/revision and canonical metadata merge precedence.",
+      "proof": "Same model through different routes retains distinct latency/pricing/eligibility; aliases sharing billing identity group correctly.",
+      "evidence": [
+        "crates/intelligence/src/identity.rs"
+      ]
+    },
+    "P07.02": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Implement normalized model descriptor: context window, max output, input/output modalities, tool calling, schemas, reasoning variants, pricing, availability, source, freshness.",
+      "proof": "Missing data is explicit and model validation rejects incompatible tasks.",
+      "record": "The normalized descriptor carries input/output modalities, catalog availability and observation provenance. Compatibility tests distinguish missing evidence from unsupported requirements and cover token limits, modalities, tools, schemas, and native reasoning variants. The OpenRouter fixture verifies normalization of reported modalities and prices. `CARGO_NET_OFFLINE=true just check` passed with 192 Rust tests and 14 ignored."
+    },
+    "P07.03": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement catalog refresh scheduler with startup/on-demand/TTL/jitter, conditional caching and exponential backoff.",
+      "proof": "Virtual-clock test refreshes at configured interval and backs off on outage without stampede.",
+      "evidence": [
+        "crates/intelligence/src/catalog_refresh.rs"
+      ],
+      "record": "The virtual-clock test covers an overlapping demand and a timer retry after a pending read fails."
+    },
+    "P07.04": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement atomic catalog snapshots, diffs, change events and version history.",
+      "proof": "Concurrent tasks pin snapshot version; newly removed model becomes ineligible before next dispatch.",
+      "evidence": [
+        "crates/intelligence/src/catalog_history.rs"
+      ],
+      "record": "Price and entitlement classification remain for the next task."
+    },
+    "P07.05": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement free eligibility classification from price and account entitlement evidence, separate from free label and promotional expiration.",
+      "proof": "Unknown or expired promotion fails free-only test; free aliases cannot force paid fallback.",
+      "evidence": [
+        "crates/intelligence/src/free_eligibility.rs",
+        "crates/intelligence/src/catalog_history.rs"
+      ],
+      "record": "The [free-only classifier](crates/intelligence/src/free_eligibility.rs) admits a route only when the provider-reported input and output prices are zero, the account entitlement is included allowance rather than billed API usage, and any promotion has a verified end still in the future."
+    },
+    "P07.06": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement provider capability overlay, validated user overrides and ownership/source precedence.",
+      "proof": "Tests reject impossible override and preserve original observed metadata.",
+      "evidence": [
+        "crates/intelligence/src/capability_overlay.rs",
+        "crates/intelligence/src/catalog_history.rs"
+      ]
+    },
+    "P07.07": {
+      "done": true,
+      "profile": "SH",
+      "deliverable": "Implement cheap capability probes for tool/reasoning/schema behavior with capped sample requests, cooldown and opt-in funds rules.",
+      "proof": "No probes use paid models without budget; registry caches results and marks probe confidence.",
+      "evidence": [
+        "crates/intelligence/src/capability_probe.rs",
+        "crates/intelligence/src/free_eligibility.rs",
+        "crates/intelligence/src/catalog_history.rs"
+      ],
+      "record": "Tests use the virtual clock and an in-memory sampler, with no live network or inference."
+    },
+    "P07.08": {
+      "done": true,
+      "profile": "SM",
+      "deliverable": "Implement health and latency telemetry with decaying success/error statistics, circuit states and stale status.",
+      "proof": "Rate-limit and overload fixtures transition open/half-open/closed without blocking unrelated routes.",
+      "evidence": [
+        "crates/intelligence/src/health.rs",
+        "crates/intelligence/src/free_eligibility.rs",
+        "crates/intelligence/src/catalog_history.rs"
+      ]
+    },
+    "P07.09": {
+      "done": true,
+      "profile": "SL",
+      "deliverable": "Implement live model/status query projections and change notifications consumed by router.",
+      "proof": "Removed and restored free models emit deterministic eligibility updates.",
+      "evidence": [
+        "crates/intelligence/src/status_projection.rs",
+        "crates/intelligence/src/free_eligibility.rs"
+      ],
+      "record": "The [status projection](crates/intelligence/src/status_projection.rs) answers a live query with catalog presence, free-only eligibility, and health."
+    },
+    "P07.10": {
+      "done": true,
+      "profile": "LL",
+      "deliverable": "Implement catalog export, filtering and human/JSON CLI output with pricing units, source and observation age.",
+      "proof": "Snapshot fixture output distinguishes zero, unknown and stale, exposes model-native reasoning options.",
+      "evidence": [
+        "crates/intelligence/src/catalog_export.rs",
+        "crates/cli/src/catalog.rs",
+        "tests/fixtures/catalog-export/snapshot.json"
+      ],
+      "record": "A missing or future timestamp stays an unknown age and is not stale. The [snapshot fixture](tests/fixtures/catalog-export/snapshot.json) locks zero, unknown, stale, future, and native efforts including `xhigh` and `provider-specific-tier`."
+    },
+    "P07.11": {
+      "done": true,
+      "profile": "AH",
+      "deliverable": "GATE P07: dynamic discovery verification.",
+      "proof": "Simulate rotating free list, price change, failed refresh, removed model and account entitlement change; demonstrate no unsafe selection.",
+      "record": "**Gate review (2026-12-03): cleared.** The [dynamic discovery simulation](crates/intelligence/tests/dynamic_discovery.rs) drives the catalog refresh scheduler, catalog history, free-only classifier, and status projection on one virtual clock. It does not sleep, use the network, or run inference. A published rotation removes `author/leaving` and adds `author/arriving`. Dispatch and the status query already reject the removed model, while its old zero price is still on record, before the removal notice and before the next free selection. A zero route that becomes nonzero and a nonzero route that becomes zero follow the published provider price. Replaying the old provider quote, or a later derived zero with a free label, does not make the nonzero route selectable. An outage and a not-modified response publish no version. The last good free route stays free, and an unknown price and an unlisted route stay unsafe. Included allowance flipped to billed API usage and back is decided by the entitlement while the free label stays. A missing entitlement, an unknown entitlement, an unknown promotion, and a promotion at its virtual expiry stay denied. A free label, a derived eligible fact, a healthy dispatchable posture, an open circuit, and a stale success do not admit a paid route or the paid sibling of a free alias. The user directed that every task until Codex quota restores uses Grok 4.7 with reasoning effort xhigh, so that model substituted for the assigned AH profile (GPT-6.2 Astra High). `CARGO_NET_OFFLINE=true just check` passed: fmt, clippy, 269 Rust tests, 14 ignored, 7 Python tests, dependency and license checks.\n\n**Repository audit (2026-12-04).** The original P07 gate fixture synchronized registry prices before querying eligibility. A [separate regression](crates/intelligence/tests/dynamic_discovery.rs) now publishes a payable price while the route registry still holds zero and checks that the production status query denies admission. Fallbacks check the pinned catalog, and [capability probes](crates/intelligence/tests/capability_probe.rs) recheck admission between samples. The [dispatch tests](crates/engine/tests/turn.rs) cover account and task ownership of a held reservation. Schema migration 12 indexes the reservation history used by this check. These tests use local fixtures."
+    }
+  }
+}

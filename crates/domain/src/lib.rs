@@ -4,9 +4,9 @@ mod identity;
 
 pub use identity::{
     AcceptanceCriterionId, AttemptId, BillingAccountId, CommandId, CorrelationId, CredentialRefId,
-    DecisionId, EvaluationCaseId, EventId, IdempotencyKey, LeaseId, ProjectId, ProviderAccountId,
-    ReservationId, RootTaskId, SchemaVersion, SessionId, ToolCallId, UtcTimestamp, VerificationId,
-    WorkUnitId,
+    DecisionId, EvaluationCaseId, EventId, IdempotencyKey, LeaseId, MemoryId, ProjectId,
+    ProviderAccountId, QuotaBudgetId, ReservationId, RootTaskId, SchemaVersion, SessionId,
+    ToolCallId, TranscriptEntryId, UtcTimestamp, VerificationId, WorkUnitId,
 };
 
 mod task;
@@ -38,6 +38,10 @@ pub use evidence::{
     Provenance, Quantity, QuantityError, QuotaEvidence, UsageEvidence, UsageScope,
 };
 
+mod ledger;
+
+pub use ledger::{ConversionError, ConversionRule, ResetWindowEvidence, ResetWindowKind, convert};
+
 mod journal;
 
 pub use journal::{
@@ -58,4 +62,77 @@ mod turn;
 pub use turn::{
     FinishReason, TurnCheckpoint, TurnIdentity, TurnInterruption, TurnOutcome, TurnProgress,
     TurnState,
+};
+
+mod quota;
+pub use quota::{
+    QuotaAdmissionClass, QuotaBucket, QuotaBudget, QuotaBudgetScope, QuotaCharge,
+    QuotaProviderUpdate, QuotaReservation, QuotaResetStatus, QuotaRevision, QuotaScope,
+    QuotaSettlement, ScopedQuotaBucketKey, TaskClass, UsageAttribution,
+};
+
+mod transcript;
+pub use transcript::{
+    AuthorizedItem, AuthorizedTranscript, InstructionLayer, TranscriptCompaction, TranscriptEntry,
+    TranscriptEntryKind, TranscriptError, TranscriptRecord, TranscriptSequence,
+    reconstruct_authorized, validate_transcript,
+};
+
+mod prompt_manifest;
+pub use prompt_manifest::{
+    PromptComponent, PromptManifest, PromptMessageRole, PromptWireKind, TokenizerRef,
+    artifact_for_bytes, digest_payload,
+};
+
+mod tokenizer;
+pub use tokenizer::{
+    FixtureVocabulary, LocalTokenizerFormat, ProviderTokenCountResponse, TokenCount,
+    TokenizerAdapterKind, TokenizerError, TokenizerKey, TokenizerRegistration, TokenizerRegistry,
+};
+
+mod context_accounting;
+pub use context_accounting::{
+    ContextAccountingError, ContextDimensions, ContextEstimate, ContextEstimateRequest,
+    CountDiscrepancy, KnownPayloadCount, OverheadClaim, OverheadKind, estimate_context,
+};
+
+mod prompt_budget;
+pub use prompt_budget::{
+    PromptBudgetError, PromptBudgetPlan, PromptBudgetRequest, PromptBudgetThresholds,
+    PromptCapacityBounds, PromptFitLevel, PromptReserves, authorize_prompt_dispatch,
+    plan_prompt_budget,
+};
+
+mod turn_usage;
+pub use turn_usage::{
+    AccountWeightedBilling, HorizonUsageView, StreamUsageUpdate, TurnContextUsageTracker,
+    TurnUsageError, UsageDimension, UsageHorizon, occupied_from_cumulative,
+};
+
+mod tool_output;
+pub use tool_output::{
+    ArchivedToolOutput, ToolOutputArchive, ToolOutputCap, ToolOutputError, ToolOutputExcerptRef,
+};
+
+mod context_assembly;
+pub use context_assembly::{
+    AssembledContext, ContextAssemblyError, ContextAssemblyRequest, ContextEvidenceInput,
+    ContextEvidencePriority, ContextPack, ContextPackError, ContextPackEvidenceRef,
+    ContextPackManifest, ContextPackRequest, ContextPackTranscriptRef, assemble_context,
+    compose_context_pack,
+};
+
+mod memory;
+pub use memory::{MemoryEvidence, MemoryKind, MemoryRecord, MemoryScope};
+
+mod curator;
+pub use curator::{
+    CheckpointFact, CheckpointSource, CuratedCheckpoint, CuratorError, CuratorInput,
+};
+
+mod handoff;
+pub use handoff::{
+    HANDOFF_MEDIA_TYPE, Handoff, HandoffChanges, HandoffError, HandoffLease, HandoffLeaseRecord,
+    HandoffNotes, HandoffRevision, HandoffTarget, HandoffTask, HandoffWork, HandoffWorkspace,
+    SealedHandoff,
 };

@@ -6,6 +6,9 @@ pub mod telemetry;
 mod turn;
 
 pub use lifecycle::{OpenCodeAdapter, ToolEvidenceSink, ToolOutcome};
+pub use turn::{
+    build_session_prompt_bytes, build_session_prompt_request, seal_session_prompt_manifest,
+};
 
 use std::{path::Path, process::Command};
 

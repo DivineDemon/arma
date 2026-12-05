@@ -1,0 +1,63 @@
+{
+  "title": "Release engineering, operational safety and final acceptance",
+  "requires": [
+    "P21"
+  ],
+  "exit": "A reproducible installable release works from a clean machine/repo, has evidence for every mandatory requirement, and is maintainable without manual agent administration.",
+  "tasks": {
+    "P22.01": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Create reproducible build/release pipeline with artifacts for tested macOS/Linux architectures, checksums, version and dependency/license manifest.",
+      "proof": "Clean CI build produces binary; install verifies hash and launches doctor; do not claim unsupported targets."
+    },
+    "P22.02": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement explicit init/setup, config migration, DB backup/restore and upgrade/rollback workflow for new binaries and schema changes.",
+      "proof": "Upgrade seeded previous version, restore compatible backup and preserve user configuration/history; rollback limitations documented."
+    },
+    "P22.03": {
+      "done": false,
+      "profile": "SL",
+      "deliverable": "Implement safe diagnostic bundle with versions, sanitized protocol errors, event references and opt-in evidence exports.",
+      "proof": "Test scans bundle for seeded secrets; excludes private code/raw prompts unless explicitly authorized."
+    },
+    "P22.04": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Perform final dependency and vulnerability/license audit; review sandbox assumptions, provider terms/public auth, data handling and default spend policy.",
+      "proof": "All severity-critical findings remediated or block release; license-only repository's original license preserved and third-party notices included."
+    },
+    "P22.05": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Perform clean-machine installation and first-run workflow test against real disposable repository, all auth and optional adapters as authorized.",
+      "proof": "Fresh clone → doctor → init → task run → acceptance → context/audit → restart; detailed evidence captured."
+    },
+    "P22.06": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Verify operational runbooks for missing auth, model rotation, quota wait, database corruption, failed skill/policy update, hanging agent, interrupted task and evidence export.",
+      "proof": "Reproduce each recovery path; error messages provide actionable next steps and don't request unnecessary user input."
+    },
+    "P22.07": {
+      "done": false,
+      "profile": "LL",
+      "deliverable": "Generate final architecture and operator guide from implementation/contracts, config examples and commands; keep README concise and single source of truth.",
+      "proof": "Docs match validated CLI output; no instruction duplicate drift; users need not manually maintain project Markdown."
+    },
+    "P22.08": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Reconcile feature traceability matrix, all phase gates, acceptance evidence and known external limitations; classify remaining bugs as remediation tasks or justified constraints.",
+      "proof": "Every F01–F20 has implemented code, verification tests and scenario proof; no mandatory feature marked done by future TODO."
+    },
+    "P22.09": {
+      "done": false,
+      "profile": "AX",
+      "deliverable": "GATE P22: final independent release council-quality evaluation.",
+      "proof": "Reproduce S01–S12, verify actual provider/account integration results, audit all critical invariants and model recommendations, sign off only when mandatory behavior proven."
+    }
+  }
+}

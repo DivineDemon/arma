@@ -23,6 +23,8 @@ pub enum TaskBlockReason {
     MissingPrerequisite,
     NeedsInput,
     UncertainOutcome,
+    /// Shared capacity or budget is exhausted and no safe alternative remains.
+    CapacityExhausted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

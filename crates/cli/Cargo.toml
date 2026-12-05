@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [[bin]]
-name = "harness"
+name = "arma"
 path = "src/main.rs"
 
 [features]
@@ -18,12 +18,15 @@ antigravity = ["arma-providers/antigravity"]
 openrouter = ["arma-providers/openrouter"]
 
 [dependencies]
+arma-intelligence = { version = "0.1.0", path = "../intelligence" }
+arma-domain = { version = "0.1.0", path = "../domain" }
 arma-store = { version = "0.1.0", path = "../store" }
 arma-providers = { version = "0.1.0", path = "../providers", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-arma-domain = { version = "0.1.0", path = "../domain" }
 tempfile = "3.27.0"
