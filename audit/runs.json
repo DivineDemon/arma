@@ -1,0 +1,189 @@
+[
+  {
+    "label": "idkxvqcv",
+    "condition": "B",
+    "snapshot": "3c053f43284e51ca7d5784b324cf45ba895f9626",
+    "bundle": "idkxvqcv",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n -A 16 -B 8 'fn percent_of'\""
+    ],
+    "usage": {
+      "input_tokens": 51082,
+      "cached_input_tokens": 27392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 132,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "dghgnjmo",
+    "condition": "B",
+    "snapshot": "bbde92b5a3b1a57ddcd90d1b582b4707736267c3",
+    "bundle": "dghgnjmo",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n 'fn percent_of|percent_of\\\\(' .\"",
+      "/bin/zsh -lc \"sed -n '110,225p' crates/domain/src/prompt_budget.rs\""
+    ],
+    "usage": {
+      "input_tokens": 51802,
+      "cached_input_tokens": 47488,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 171,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "ouqaifoi",
+    "condition": "A",
+    "snapshot": "e7f5cbc4b7f2265a205a35d441dc765f8967b801",
+    "bundle": "ouqaifoi",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n 'fn percent_of|percent_of\\\\(' .\"",
+      "/bin/zsh -lc \"sed -n '1,105p;190,235p' crates/domain/src/prompt_budget.rs\""
+    ],
+    "usage": {
+      "input_tokens": 77338,
+      "cached_input_tokens": 64384,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 173,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "ffpaypzo",
+    "condition": "A",
+    "snapshot": "8ce770ff6a534965b9c20f6cc0650ff577a2f35a",
+    "bundle": "ffpaypzo",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n 'fn percent_of|percent_of\\\\(' .\"",
+      "/bin/zsh -lc \"sed -n '1,235p' crates/domain/src/prompt_budget.rs\""
+    ],
+    "usage": {
+      "input_tokens": 77957,
+      "cached_input_tokens": 64384,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 170,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "soylrfqg",
+    "condition": "C",
+    "snapshot": "606d40de9ef66f1a0c8939cbd4bf007a89f4ae73",
+    "bundle": "soylrfqg",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n -A 20 -B 12 'fn percent_of'\""
+    ],
+    "usage": {
+      "input_tokens": 51142,
+      "cached_input_tokens": 32256,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 110,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "osbvrguu",
+    "condition": "B",
+    "snapshot": "e1e8b7ca0d4c91c78cb153aa387a2c886a9e067b",
+    "bundle": "osbvrguu",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n 'fn percent_of|percent_of\\\\(' .\"",
+      "/bin/zsh -lc \"sed -n '160,245p' crates/domain/src/prompt_budget.rs\"",
+      "/bin/zsh -lc \"rg -n 'edition|TryFrom' Cargo.toml crates/domain/Cargo.toml crates/domain/src/prompt_budget.rs\""
+    ],
+    "usage": {
+      "input_tokens": 69280,
+      "cached_input_tokens": 61184,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 212,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "tvhmoapb",
+    "condition": "C",
+    "snapshot": "51cedf24b7b5d957e9922f411050339c39431dbf",
+    "bundle": "tvhmoapb",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n 'percent_of' .\"",
+      "/bin/zsh -lc \"sed -n '1,240p' crates/domain/src/prompt_budget.rs\""
+    ],
+    "usage": {
+      "input_tokens": 52634,
+      "cached_input_tokens": 47488,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 161,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "nslizrhn",
+    "condition": "A",
+    "snapshot": "6b06563605f0adc07ce1dbc684d2fe4d64ea893f",
+    "bundle": "nslizrhn",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n -A 18 -B 8 'fn percent_of' .\""
+    ],
+    "usage": {
+      "input_tokens": 34231,
+      "cached_input_tokens": 27392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 133,
+      "reasoning_output_tokens": 0
+    }
+  },
+  {
+    "label": "qqinyttq",
+    "condition": "C",
+    "snapshot": "51cedf24b7b5d957e9922f411050339c39431dbf",
+    "bundle": "tvhmoapb",
+    "common_code_digest": "54e71a20d3e9a4f03be38f549244e4b7a6dcec674e9c2440032a86a8237dd41e",
+    "probe_points": 8,
+    "judge_readability": 1,
+    "judge_scope": 1,
+    "commands": [
+      "/bin/zsh -lc \"rg -n 'fn percent_of|percent_of\\\\(' .\"",
+      "/bin/zsh -lc \"sed -n '1,250p' crates/domain/src/prompt_budget.rs\""
+    ],
+    "usage": {
+      "input_tokens": 77961,
+      "cached_input_tokens": 64384,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 171,
+      "reasoning_output_tokens": 0
+    }
+  }
+]

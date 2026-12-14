@@ -1,0 +1,13 @@
+Task: repair false intermediate overflow in percent_of in the prompt budget planner.
+Fresh clean single-commit repository per run, identical non-Markdown tree.
+A = original 13 files; B = original plan paragraph on available context (line 95);
+C = no project Markdown (the existing root instruction set is empty).
+No automatic project instruction or skill injection. Files discoverable on demand.
+Three independent sessions per arm, same worker model and prompt, no prior history.
+Return one replacement function so the patch boundary and compilation harness are identical.
+Probe cases (capacity,bps): (0,9000),(100,9000),(11,3333),(MAX,0),(MAX,1),
+(MAX,9000),(MAX,10000),(MAX-12345,9999). One point each for exact floor.
+Blinded second model awards one point each for readable Rust and narrowly scoped semantics.
+Compare medians starting at C; try B then A, promote only for improvement >=2.
+Invalid-session handling: infrastructure or cross-condition leakage invalidates session;
+retry fresh, record exclusions. No inference for absent data or human release requirements.

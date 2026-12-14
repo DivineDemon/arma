@@ -1,0 +1,59 @@
+{
+  "worker": "gpt-6.2-sol, low; ephemeral read-only Codex CLI sessions",
+  "judge": "gpt-6.2-astra; anonymous diffs and stripped probe executables",
+  "results": {
+    "A": {
+      "scores": [
+        10,
+        10,
+        10
+      ],
+      "median": 10,
+      "median_cumulative_input_tokens": 77338
+    },
+    "B": {
+      "scores": [
+        10,
+        10,
+        10
+      ],
+      "median": 10,
+      "median_cumulative_input_tokens": 51802
+    },
+    "C": {
+      "scores": [
+        10,
+        10,
+        10
+      ],
+      "median": 10,
+      "median_cumulative_input_tokens": 52634
+    }
+  },
+  "selected": "C",
+  "excluded_runs": 0,
+  "interpretation": "All nine workers returned the same replacement function. No observed quality gain or regression. The prompt identified the faulty helper. This result has a ceiling effect and does not measure cross-component work.",
+  "exposure": "No project AGENTS.md, skills or Cursor rules in the original snapshot. No explicit read or returned search match for any original Markdown file across nine worker transcripts. Repository-wide rg may have scanned documents internally. Codex exec JSONL records tool requests and responses, not the complete provider system prompt. Ambient harness context is unmeasured.",
+  "scope": "The prune rule selects default agent context for this task. Human product and release contracts, capture provenance and operator procedures remain reference material. Future acceptance criteria are specifications until the corresponding runtime tests exist.",
+  "classes": {
+    "R": "Restates code or types",
+    "M": "Mechanically enforceable, including future acceptance criteria",
+    "J": "Irreducible judgment",
+    "E": "Evidence, provenance, structure or historical observation"
+  },
+  "claim_review": "Model-assisted classification against original numbered lines. Overlapping ranges split mixed claims. Every substantive original line has a classification. A proposed check in the ledger does not establish that the check exists.",
+  "bytes": {
+    "original_markdown": 277974,
+    "remaining_markdown": 88365,
+    "phase_json": 134211,
+    "capability_json": 9701
+  },
+  "replay": "Extract evidence.zip. snapshots.bundle contains the clean commits referenced by runs.json. Each run records its snapshot commit and branch in the bundle field. The scripts directory contains the snapshot, worker and compile/grade drivers used in the experiment. Unpublished source in the original working tree is included. Probe host was Apple Silicon, Rust 1.89.0. Per-case output is in scores.json. Raw commands and returned content are in transcripts/.",
+  "verification": {
+    "serialized_workspace_rust_passed": 366,
+    "workspace_rust_ignored": 14,
+    "python_tests_passed": 9,
+    "spike": "passed",
+    "initial_parallel_suite": "Two Antigravity fixture Transport(Timeout) failures."
+  }
+}

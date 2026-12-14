@@ -1,0 +1,14 @@
+source_path,original_bytes,current_markdown_bytes,runs_returning_document_content,disposition
+IMPLEMENTATION_PLAN.md,185536,28929,0,Removed execution template and duplicate indices. Phase contracts and historical qualifications moved to validated per-phase records.
+README.md,962,884,0,Human entry point and build prerequisites.
+docs/adr/0001-standalone-rust-cli.md,6091,4552,0,"Removed crate descriptions. Retained alternatives, migration criteria and sidecar rationale."
+docs/adr/0002-rust-platforms-and-dependencies.md,7727,7426,0,"Reproduction commands moved to just spike. Retained measurements, license decisions and platform limits."
+docs/benchmark-budgets.md,12251,12251,0,"Retained release thresholds, measurements, live prerequisites and future evaluation criteria."
+docs/bootstrap.md,1230,0,0,Deleted. Manifest and bootstrap script own configuration; prerequisites in README.
+docs/provider-capabilities.md,35145,14547,0,Capability and account tables moved to a tested JSON fixture. Removed adapter implementation descriptions; retained operator procedures and evidence limits.
+docs/rust-style.md,922,0,0,Deleted. Existing fmt and Clippy checks plus new workspace policy test.
+docs/threat-model.md,9490,9490,0,Retained threat assumptions and future acceptance cases. Owner references now resolve against phase records.
+tests/fixtures/providers/antigravity/1.5.20/README.md,3496,1878,0,"Removed duplicate capture tables. Retained scope, sources and reproduction details."
+tests/fixtures/providers/codex/0.172.0/README.md,4641,2257,0,"Removed duplicate capture tables. Retained scope, sources and reproduction details."
+tests/fixtures/providers/opencode/2.4.2/README.md,4280,2064,0,"Removed duplicate capture tables. Retained scope, sources and reproduction details."
+tests/fixtures/providers/openrouter/v1/README.md,6203,4087,0,"Removed duplicate capture tables. Retained scope, sources and reproduction details."
