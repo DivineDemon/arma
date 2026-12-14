@@ -1,4 +1,4 @@
-use arma_domain::{EventPayload, EventStreamId, RunEvent};
+use arma_domain::{EventPayload, EventStreamId, NativeSessionRef, RootTaskId, RunEvent, Session};
 use rusqlite::{Transaction, params};
 
 use crate::{Store, StoreError, journal::read_event};
@@ -48,13 +48,20 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &RunEvent) -> Result<(), StoreE
             params![unit.id.to_string(), unit.root_task_id.to_string(), unit.parent_id.map(|id| id.to_string()),
                 unit.objective, unit.created_at.unix_millis()],
         )?,
-        EventPayload::SessionRecorded { root_task_id, session, native } => tx.execute(
-            "INSERT INTO sessions (id, work_unit_id, root_task_id, predecessor_id, created_at_ms, native_ref_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![session.id.to_string(), session.work_unit_id.to_string(), root_task_id.to_string(),
-                session.predecessor_id.map(|id| id.to_string()), session.created_at.unix_millis(),
-                native.as_ref().map(serde_json::to_string).transpose()?],
-        )?,
+        EventPayload::SessionRecorded { root_task_id, session, native } => {
+            insert_session(tx, *root_task_id, session, native.as_ref())?
+        }
+        EventPayload::NativeRolloverRecorded(record) => {
+            insert_session(tx, record.source.root_task, &record.successor, Some(&record.native))?
+        }
+        EventPayload::NativeRolloverRebound(record) => {
+            let updated = tx.execute("UPDATE sessions SET native_ref_json = ?1 WHERE id = ?2 AND root_task_id = ?3",
+                params![serde_json::to_string(&record.native)?, record.successor.id.to_string(), record.source.root_task.to_string()])?;
+            if updated != 1 {
+                return Err(StoreError::RolloverConflict);
+            }
+            updated
+        }
         EventPayload::AttemptRecorded { root_task_id, attempt } => tx.execute(
             "INSERT INTO attempts (id, work_unit_id, root_task_id, session_id, created_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -77,6 +84,23 @@ pub(crate) fn apply(tx: &Transaction<'_>, event: &RunEvent) -> Result<(), StoreE
         _ => return Ok(()),
     };
     Ok(())
+}
+
+fn insert_session(
+    tx: &Transaction<'_>,
+    root: RootTaskId,
+    session: &Session,
+    native: Option<&NativeSessionRef>,
+) -> Result<usize, StoreError> {
+    Ok(tx.execute(
+        "INSERT INTO sessions (id, work_unit_id, root_task_id, predecessor_id, created_at_ms, native_ref_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            session.id.to_string(), session.work_unit_id.to_string(), root.to_string(),
+            session.predecessor_id.map(|id| id.to_string()), session.created_at.unix_millis(),
+            native.map(serde_json::to_string).transpose()?,
+        ],
+    )?)
 }
 
 fn root_id(event: &RunEvent) -> Result<String, StoreError> {

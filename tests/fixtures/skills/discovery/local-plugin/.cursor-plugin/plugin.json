@@ -1,0 +1,7 @@
+{
+  "name": "fixture-plugin",
+  "displayName": "fixture-plugin",
+  "version": "0.1.0",
+  "license": "MIT",
+  "skills": "./skills/"
+}

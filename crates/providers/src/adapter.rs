@@ -25,6 +25,8 @@ pub enum OptionalOperation {
     CancelTurn,
     Usage,
     SelectSessionModel,
+    /// Retarget model or effort on the same native session.
+    ReconfigureSession,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -145,6 +147,33 @@ pub trait SessionSelection: Send + Sync {
     ) -> AdapterFuture<'_, OpenedSession>;
 }
 
+/// In-session model or effort change on an idle native session.
+///
+/// Absence of this capability means the coordinator must hand off to a fresh
+/// session. A `true` answer from [`SessionReconfiguration::supports_reconfigure`]
+/// is only valid for the same provider account; the engine still rejects a
+/// different account before calling [`SessionReconfiguration::reconfigure_session`].
+pub trait SessionReconfiguration: Send + Sync {
+    fn supports_reconfigure(
+        &self,
+        session: SessionId,
+        current: &ModelRoute,
+        current_effort: Option<&ReasoningEffort>,
+        target: &ModelRoute,
+        target_effort: Option<&ReasoningEffort>,
+    ) -> bool;
+
+    /// Apply `target` on the open native session. Fail without mutating when
+    /// the provider cannot keep the same native id.
+    fn reconfigure_session(
+        &self,
+        session: SessionId,
+        native: &NativeSessionRef,
+        target: &ModelRoute,
+        reasoning: Option<ReasoningEffort>,
+    ) -> AdapterFuture<'_, OpenedSession>;
+}
+
 #[cfg(any(feature = "opencode", feature = "codex"))]
 pub(crate) fn check_continuity(
     native: &NativeSessionRef,
@@ -200,6 +229,12 @@ pub trait ProviderAdapter: Send + Sync {
     fn session_selection(&self) -> AdapterResult<&dyn SessionSelection> {
         Err(AdapterError::Unsupported(
             OptionalOperation::SelectSessionModel,
+        ))
+    }
+
+    fn session_reconfiguration(&self) -> AdapterResult<&dyn SessionReconfiguration> {
+        Err(AdapterError::Unsupported(
+            OptionalOperation::ReconfigureSession,
         ))
     }
 }

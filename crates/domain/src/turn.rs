@@ -28,8 +28,19 @@ pub struct TurnProgress {
     pub sequence: Option<EventSequence>,
     pub native_session: Option<String>,
     pub native_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_context_issue: Option<NativeContextIssue>,
     pub usage: Vec<UsageEvidence>,
     pub evidence: Vec<ArtifactRef>,
+}
+
+/// Context problems observed within a native turn. A limit supersedes any
+/// earlier compaction observation when the turn encounters both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeContextIssue {
+    Compacted,
+    Limit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

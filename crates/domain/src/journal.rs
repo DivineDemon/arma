@@ -158,6 +158,8 @@ pub enum EventPayload {
         session: Session,
         native: Option<NativeSessionRef>,
     },
+    NativeRolloverRecorded(Box<crate::NativeRollover>),
+    NativeRolloverRebound(Box<crate::NativeRollover>),
     RootTaskState {
         state: TaskState,
     },
@@ -242,6 +244,10 @@ impl RunEvent {
             EventPayload::AttemptRecorded { root_task_id, .. }
             | EventPayload::SessionRecorded { root_task_id, .. } => {
                 self.stream_id == EventStreamId::RootTask(*root_task_id)
+            }
+            EventPayload::NativeRolloverRecorded(record)
+            | EventPayload::NativeRolloverRebound(record) => {
+                self.stream_id == EventStreamId::RootTask(record.source.root_task)
             }
             EventPayload::DecisionRecorded(record) => {
                 self.stream_id == EventStreamId::RootTask(record.root_task_id)

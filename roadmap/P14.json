@@ -10,88 +10,219 @@
   "exit": "Every task runs durably using direct, iterative or dependency graph execution, chooses strategies automatically, and recovers from failures without routine human intervention.",
   "tasks": {
     "P14.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define StrategyPlan/StrategyNode contract with roles, dependencies, acceptance, budgets, execution style, evidence requirements and stop conditions.",
-      "proof": "Typed graph accepts versioned direct/loop/graph/swarm/team/council nodes; invalid/cyclic plan rejected."
+      "proof": "Typed graph accepts versioned direct/loop/graph/swarm/team/council nodes; invalid/cyclic plan rejected.",
+      "evidence": [
+        "crates/domain/src/strategy.rs",
+        "crates/domain/src/identity.rs",
+        "crates/domain/src/routing.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/tests/strategy.rs",
+        "crates/domain/tests/routing.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. StrategyPlan schema_version 1 is a DAG of StrategyNodes. ExecutionStyle direct/loop/graph/swarm/team/council maps onto StrategyKind solo/iterative_loop/dependency_graph/collaborative_swarm/hierarchical_team/decision_council. CompetitiveExecution is SwarmMode::Competitive, not a seventh style. validate rejects unsupported schemas, duplicate ids, unknown and duplicate prerequisites, cycles (Kahn), unlisted roots, entry nodes with prerequisites, empty acceptance and evidence (required for every v1 style), style/role mismatches (single direct agent, council chair plus participant, team lead plus member, swarm size, competitive executors, loop stagnation), and token/attempt/time/spend ceilings that exceed a known parent or task SpendLimit. Absent ceilings stay unknown rather than zero. Role, RoleBudget, and StrategyKind wire names are unchanged. No execution engine and no live model calls."
     },
     "P14.02": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement deterministic DAG validation and ready-set calculation with explicit edges, dependency outcomes, resource/lock requirements and stable ordering.",
-      "proof": "Property tests generate graphs and verify topological ordering, no cycles, no dependent-start-before-success."
+      "proof": "Property tests generate graphs and verify topological ordering, no cycles, no dependent-start-before-success.",
+      "evidence": [
+        "crates/domain/src/strategy.rs",
+        "crates/domain/src/strategy_schedule.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/tests/strategy_schedule.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. topological_order is the author-stable Kahn order validate uses for acyclicity. ResourceRequirement is a workspace lock or an exact named key, each with an explicit shared or exclusive LockMode; empty keys, duplicate claims on one node, and unknown kinds or fields fail closed. Omitted resources stay an empty claim list. ready_set returns pending nodes whose required outcomes are all satisfied and whose claims do not conflict with running nodes, in nodes order. Running, succeeded, failed, and cancelled nodes are omitted. Terminal accepts success or failure only, so cancellation blocks dependents. Conflicting pending nodes may both be ready; the scheduler must grant in that order and recompute. StartedBeforePrerequisite and RunningResourceConflict are corrupt snapshots. 256-case property tests cover stable topological order, cycle rejection, and the ready-set invariant. No leases and no live model calls."
     },
     "P14.03": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement durable scheduler using task leases, quotas, dispatch reservation, cancellation and bounded worker pools.",
-      "proof": "Crash/restart and concurrency tests show only eligible work scheduled, no duplicate leases or starvation of critical units."
+      "proof": "Crash/restart and concurrency tests show only eligible work scheduled, no duplicate leases or starvation of critical units.",
+      "evidence": [
+        "crates/domain/src/lifecycle.rs",
+        "crates/store/src/migrations/0024.sql",
+        "crates/store/src/scheduler.rs",
+        "crates/store/src/lib.rs",
+        "crates/store/src/migrations.rs",
+        "crates/store/src/state.rs",
+        "crates/engine/src/scheduler.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/scheduler.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. schedule grants only ready_set nodes and recomputes after each start. Critical admissions run before ordinary ones; ordinary work cannot take critical_reserve slots or a resource a still-ready critical node needs. A grant commits one attempt lease, a dispatch reservation, and a running observation together. Quota is reserved before authorize_dispatch consumes the hold. Expired undispatched grants and orphan leases are reclaimed, so an attempt has one live lease. Dispatched work stays running across lease expiry and restart, so it is not leased again. Cancel before consume releases the lease, settles the hold as not executed, and satisfies no prerequisite. Cancel after consume keeps the node running. StartedBeforePrerequisite and RunningResourceConflict block new grants; undispatched rows that cause them are rolled back. Schema 24. 12 scheduler tests, plus store migration and maintenance tests, all offline. No live model calls."
     },
     "P14.04": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement direct/solo work-unit execution through selected adapter and tool runtime; produce structured attempt result.",
-      "proof": "End-to-end fake repo edit + actual bounded command/assertion proof from P03/P12 returns to root task; cancellation preserves work. Implement the base executable verification contract here; P18 adds broader independent policies and review."
+      "proof": "End-to-end fake repo edit + actual bounded command/assertion proof from P03/P12 returns to root task; cancellation preserves work. Implement the base executable verification contract here; P18 adds broader independent policies and review.",
+      "evidence": [
+        "crates/engine/src/solo.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/src/scheduler.rs",
+        "crates/engine/Cargo.toml",
+        "crates/engine/tests/solo.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. execute_solo runs one ExecutionStyle::Direct node (StrategyKind::Solo). Any other style, or a contract that does not cover every acceptance id and evidence key, is rejected before authorize_dispatch. The selected AttemptAdapter, native or direct, then makes bounded typed tool calls through the P03 registry. Each committed write is read back and retained. The base executable verification contract is one local-shell command per criterion: exit 0 and a required stdout sequence, stored as artifacts. Model text is not a verdict. Passing checks append VerificationRecorded on the root-task stream and finish Succeeded, which moves the work unit to Verifying and does not complete the root. A failing command finishes Failed and is not retryable on that attempt. Cancel after a committed edit stays DeferredInFlight until finish Cancelled; the edit and its artifact remain, the command does not run, and a later schedule grants neither that node nor a second attempt. The executor settles a dispatched hold as Reported. Root completion stays P14.13. Uncertain writes stay P14.12. P14.05 should call this once per new attempt. 5 solo tests and 12 scheduler tests, offline, on macOS for the seatbelt command. No live model calls."
     },
     "P14.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement iterative loop controller: plan/act/observe/test/diagnose/revise with bounded attempts and progress fingerprint.",
-      "proof": "Failing test leads to targeted fix; repeated same failed premise terminates/escalates rather than consumes endless tokens."
+      "proof": "Failing test leads to targeted fix; repeated same failed premise terminates/escalates rather than consumes endless tokens.",
+      "evidence": [
+        "crates/engine/src/iterative.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/src/solo.rs",
+        "crates/engine/tests/iterative.rs",
+        "crates/store/src/scheduler.rs",
+        "crates/store/src/lib.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. run_iterative_loop drives one ExecutionStyle::Loop node (StrategyKind::IterativeLoop) through plan, act, observe, test, diagnose, and revise. Act calls execute_attempt once per scheduler grant. That is the solo attempt body; execute_solo still rejects a loop node before dispatch and does not loop. A failed attempt finishes Failed with retryable false. admit_next_loop_attempt then returns the node to pending, reopens the work unit, releases the live dispatch row, and inserts a new attempt. The next objective is a targeted fix naming the failed evidence key, criterion, attempt, and required stdout. The progress fingerprint is the failed premise: criterion, evidence key, required stdout, and the measured stdout digest. The same digest again stops the loop: Escalation when the node lists that stop, otherwise Stagnation. No further attempt is admitted. The attempt ceiling is the tightest known node, plan, or parent ceiling; absent ceilings use DEFAULT_LOOP_ATTEMPTS (3). Hitting the ceiling stops BudgetExhausted without another act. Cancel keeps the committed edit and does not admit another attempt. An already dispatched grant is left running for P14.12. FingerprintProgress leaves acceptance delta, regression, and alternate strategy unset for P14.06; the controller already halts when an evaluator reports a repeated premise or a stagnation, escalation, or budget stop. Root completion stays P14.13. 2 loop unit tests and 7 loop tests, plus the existing 5 solo tests, offline, on macOS for the seatbelt command. No live model calls."
     },
     "P14.06": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement loop progress evaluator using measurable acceptance, diff/test delta, errors and repeated hypothesis detection.",
-      "proof": "Synthetic stagnant and regress cases trigger diagnosis/alternate strategy; no LLM-only success claims."
+      "proof": "Synthetic stagnant and regress cases trigger diagnosis/alternate strategy; no LLM-only success claims.",
+      "evidence": [
+        "crates/engine/src/iterative.rs",
+        "crates/engine/tests/iterative.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. MeasurableProgress scores an attempt from verification verdicts and preserved edits. Acceptance is passed checks over the list, in millionths. Errors are failed plus inconclusive verdicts. The diff is a digest of preserved edit paths and content digests. The failed-premise fingerprint remains the hypothesis: the same digest is repeated, and a new digest supersedes it. The first sample is a delta from zero and does not stall. After that, a lost pass, a lower acceptance ratio, or more errors is regression and stops Stagnation. The same fingerprint stops through the existing repeated-premise path, so a listed Escalation stop still escalates. A flat acceptance, error count, and diff, with a new fingerprint, stops Stagnation. Both name StrategyKind::DependencyGraph as alternate_strategy and record a LoopDiagnosis. A higher pass count, fewer errors, or a changed diff keeps the loop and revises with the measured delta. LoopObservation.objective is never read, so model prose cannot raise acceptance or mark success. FingerprintProgress still leaves the hooks unset. Solo attempt body and scheduler admit path are unchanged. P14.07 should plan the dependency graph this alternate names; this task does not decompose work. 6 loop unit tests and 8 loop tests, offline, on macOS for the seatbelt command. No live model calls."
     },
     "P14.07": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement graph planner converting decomposable task into independently verifiable work units with dependencies and resource estimates.",
-      "proof": "Gold tasks produce valid edges; unnecessary decomposition discouraged; planner outputs checked for complete coverage."
+      "proof": "Gold tasks produce valid edges; unnecessary decomposition discouraged; planner outputs checked for complete coverage.",
+      "evidence": [
+        "crates/intelligence/src/graph_plan.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/Cargo.toml",
+        "crates/intelligence/tests/graph_plan.rs",
+        "tests/fixtures/graph_plan/gold.json",
+        "Cargo.lock"
+      ],
+      "record": "Offline proof, 2026-12-06. plan_graph turns an objective, a requirements contract, and an acceptance contract into a StrategyPlan of ExecutionStyle::Direct units (StrategyKind::Solo). Each unit carries the criteria that cite one linkable requirement, the evidence text for those checks, a stable work-unit id, and token, attempt, and time ceilings. Explicit edges are the phrases depends on <id> and after <id>, matched on an identifier boundary so M1 does not match M10, and they require PrerequisiteOutcome::Succeeded. A sequential profile chains linkable requirements in contract order only when the text names no dependency. Parallel profiles, and objectives with no ordering cue, leave independent units as entries. The plan stays one coarse unit for a single criterion, a single requirement, or an atomic, unclear, or trivial profile, so criteria that share a requirement are not split and objective prose is not coverage. A linkable requirement with no criterion fails closed. Cycles are rejected before a plan is emitted. Unit ceilings are 8000 tokens, 1 attempt, and 120000 ms per criterion. The plan token and attempt ceilings are the sums, and the plan time ceiling is the critical path. Known parent caps clamp those ceilings before StrategyPlan::validate. Spend stays RoleBudget::Inherit. A coarse plan holds the workspace exclusively. A multi-node plan holds only the named lock req:<key>, so unrelated ready units do not block on the workspace. 10 gold tasks plus boundary, cycle, coverage, clamp, and stability tests, all offline. No live model calls. P14.08 executes this plan in ready-set order through the solo attempt path; failed prerequisites, selective retry, and dependent replan stay there."
     },
     "P14.08": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement graph execution and result integration in topological order, including failed prerequisites, selective retry and dependent replan.",
-      "proof": "Branch failure does not run dependent prematurely; unrelated valid work can proceed; merge then reverify affected edges."
+      "proof": "Branch failure does not run dependent prematurely; unrelated valid work can proceed; merge then reverify affected edges.",
+      "evidence": [
+        "crates/engine/src/graph.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/src/solo.rs",
+        "crates/engine/tests/graph.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. execute_graph runs a plan_graph StrategyPlan of ExecutionStyle::Direct units (StrategyKind::Solo) in ready-set order. Each grant is one execute_solo attempt under a scheduler lease. One top-level work unit is journaled per PlannedWorkUnit using that unit's id and an empty parent id; order is the plan edges. A dependent is not admitted until every prerequisite has succeeded. The executor then merges those attempts' evidence and preserved edits and re-runs the prerequisite checks, including negative cases that reuse the criterion UUID already on the unit. A failed edge records DependentReplan::EdgeReverifyFailed and does not lease the dependent. A failed attempt is not retryable in place. Selective retry admits a new attempt for that node only, through the existing loop-attempt admission, while the started count is below the tightest node, plan, and parent attempt ceiling. Siblings are not reset. When the ceiling is exhausted, or a prerequisite is cancelled, every still-pending dependent that needs that success is recorded as FailedPrerequisite and is not started. Unrelated ready units are granted in the same wave. The lease must fit the tightest known time ceiling. Absent ceilings stay unknown. This path does not call a model and does not raise a token ceiling. execute_solo accepts more than one evidence key for one criterion UUID so a negative case can be checked with the planned binding. Root completion stays P14.13. An already dispatched grant stays in flight for P14.12. 8 graph tests and the existing 5 solo tests, offline, on macOS for the seatbelt command. No live model calls. P14.09 selects the strategy: a coarse plan is one direct unit, and PlanShape::Graph is this executor. The nodes stay Direct/Solo. A DependentReplan is an input for P14.10, not a replacement plan."
     },
     "P14.09": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement strategy selector based on decomposition, complexity, uncertainty, risk, estimated overhead and historical quality; default simplest sufficient route.",
-      "proof": "Trivial task requires one bounded agent and no council/swarm; complex dependency task selects graph with recorded reason."
+      "proof": "Trivial task requires one bounded agent and no council/swarm; complex dependency task selects graph with recorded reason.",
+      "evidence": [
+        "crates/intelligence/src/strategy_select.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/strategy_select.rs",
+        "tests/fixtures/strategy_select/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. select_strategy chooses one StrategyKind and does not plan or execute it. The ladder is solo, iterative loop, dependency graph, then team, swarm, and council, and it stops at the simplest kind that covers the task. A trivial profile is one ExecutionStyle::Direct agent (StrategyKind::Solo) with agent ceiling 1. Council, swarm, team, loop, and a recorded multi-unit split are rejected, including when risk is critical, uncertainty conflicts, and the task type is architecture. A plan_graph coarse plan for trivial complexity selects the same solo route, and that plan's nodes stay Direct/Solo. A complex dependency task selects StrategyKind::DependencyGraph and records the decomposition reason: a Graph view (explicit, sequential, objective ordering, parallel, or independent) or, when no view was supplied, a moderate or high sequential or parallel profile. The explicit-dependency plan_graph fixture selects that graph, records explicit_dependencies, leaves historical quality unknown, and still emits Direct/Solo nodes for execute_graph. Known graph coordination that exceeds solo_attempt times the unit count vetoes the split back to one agent. Absent overhead stays unknown and does not veto. Historical quality is caller-supplied. Empty history, zero samples, and samples without an acceptance ratio stay unknown or unscored and do not move the ladder. Acceptance below 500000 millionths is known-poor; at or above 800000 is known-adequate; above 1000000 fails closed, as does a duplicate kind. Known-poor solo quality on a non-trivial single unit steps to one IterativeLoop. It does not add agents on a trivial task, and a loop with zero extra attempts stays direct. A known-poor graph with dependency edges stays a graph and records that replanning owns the switch. Collaborative or competitive swarm replaces only a high-complexity, low or elevated risk, independent parallel split of at least three units when the graph is known-poor, the replacement is known-adequate, and known multi-agent overhead does not exceed unit work plus coordination. Council is critical conflicting architecture or migration with no dependency split. Team is that same shape with low or moderate uncertainty and no conflict. When a dependency graph already covers those units, the warrant is deferred for composition rather than selected. A failed graph edge is not an input. 20 strategy-select tests, including 4 gold cases, all offline. No live model calls. P14.10 composes and replans from the deferred list, the recorded quality, and a DependentReplan; this selector does not reuse units or switch at a checkpoint."
     },
     "P14.10": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement strategy composition/replanning at checkpoints, including direct → loop → graph or future strategy adapters.",
-      "proof": "Replay switches when verification fails; successful units reused only if inputs/schema/state agree."
+      "proof": "Replay switches when verification fails; successful units reused only if inputs/schema/state agree.",
+      "evidence": [
+        "crates/intelligence/src/strategy_compose.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/src/strategy_select.rs",
+        "crates/intelligence/tests/strategy_compose.rs",
+        "crates/engine/src/graph.rs",
+        "crates/engine/tests/strategy_compose.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. compose_at_checkpoint and replay_checkpoints decide the next strategy at a checkpoint and do not execute it, call a model, or emit a replacement StrategyPlan. The ladder is solo, iterative loop, then dependency graph. A failed verification at a safe checkpoint promotes one step. Replaying three failures moves solo to iterative loop, then dependency graph, then holds hierarchical team because that adapter is not registered. A deferred council is the proposal when a graph fails: the graph continues and the hook records that the council has no executor, and the same checkpoint switches to the council only when that adapter is marked available. An unavailable loop skips to the graph. When loop and graph are both unavailable, solo stays and both skips are recorded. Decision council, the last kind, records that the ladder has no further strategy. Composition never demotes. In-flight failure records DeferSwitch, leaves the executing kind unchanged, and does not apply unit dispositions until the next safe checkpoint. Passed verification stays, including when recorded quality is known-poor; quality is not the switch signal. A successful unit is reused only when its input, schema, and state digests agree. Differing inputs with the same schema and state rerun that unit. A schema or state difference replans it. A failed unit is not reused. A success with no current digests is replanned. composition_replan copies a graph DependentReplan, including its reason, nodes, objective, attempt count, and edges. Those named nodes are replanned even when the three digests agree, and that input does not by itself switch the strategy. A dependency graph keeps ExecutionStyle::Graph for the strategy and ExecutionStyle::Direct for each unit. Duplicate units, a replan that names one node twice, an empty replan detail, and a verification report that both passes and names a failure fail closed. 13 intelligence tests and 1 engine test, all offline. No live model calls. P14.11 owns autonomy and escalation. This checkpoint proposes the switch and does not ask a human, continue unrelated work, or bypass a denied tool, lost auth, capacity pause, ambiguity, irreversible action, or budget exhaustion."
     },
     "P14.11": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement autonomy policy and escalation handling for denied tool, lost auth, capacity pause, unresolved ambiguity, irreversible action and budget exhaustion.",
-      "proof": "Engine continues independent work and requests human input only for exact unresolved boundary; no bypass."
+      "proof": "Engine continues independent work and requests human input only for exact unresolved boundary; no bypass.",
+      "evidence": [
+        "crates/intelligence/src/autonomy.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/autonomy.rs",
+        "crates/engine/src/autonomy.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/autonomy.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. decide_autonomy reads a unit graph and boundary reports. The six boundaries are denied tool, lost auth, capacity pause, unresolved ambiguity, irreversible action, and budget exhaustion. A report escalates that unit. The human question names the boundary kind, its subject, and the unit, and no other unit's subject. A unit that depends on an escalated unit is held on that ancestor and adds no human request. Every other unit stays eligible, including a prerequisite of the blocked unit and a sibling branch. A bypass report is the same escalation with bypass_refused set, and the unit stays ineligible. drive_autonomy runs eligible units after their prerequisites succeed, including the next unit on an independent branch, and does not dispatch a held dependent. An open boundary is not dispatched. A worker bypass or force_blocked does not mark the boundary unit succeeded and does not dispatch it again, so a capacity pause and a budget exhaustion are not retried. Empty subjects, duplicate units, repeated prerequisites, unknown prerequisites, unknown reports, duplicate reports, and cycles fail closed before dispatch. 9 intelligence tests and 6 engine tests, all offline. No live model calls. P14.12 owns scheduler recovery of native in-flight attempts, orphan leases, and uncertain writes. This drive does not resume a boundary, repair a lease, or reconcile a killed tool call."
     },
     "P14.12": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement scheduler recovery/reconciliation of native in-flight attempts, orphan leases and uncertain writes.",
-      "proof": "Injected kill during tool/merge avoids blind reexecution; reconcile artifact and workspace revision before resume."
+      "proof": "Injected kill during tool/merge avoids blind reexecution; reconcile artifact and workspace revision before resume.",
+      "evidence": [
+        "crates/store/src/migrations/0025.sql",
+        "crates/store/src/migrations.rs",
+        "crates/store/src/recovery.rs",
+        "crates/store/src/lib.rs",
+        "crates/engine/src/recovery.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/src/solo.rs",
+        "crates/engine/src/graph.rs",
+        "crates/engine/src/scheduler.rs",
+        "crates/engine/tests/recovery.rs",
+        "crates/engine/tests/graph.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. reconcile releases a lease that no schedule row and no consumed dispatch still owns, and lists every dispatched running attempt. A session with a native ref is marked native. Those attempts are not leased again. A tool call and a merge each insert a schedule_flights row before the side effect. The same attempt and idempotency key is not executed again while that row is open or divergent. Resume requires a visible artifact digest listed by the observation and read back from the store, a workspace fingerprint equal to the binding of the observed revision and that digest, a diff that is the same artifact when a diff is present, and a workspace that is not the pre-image. No visible digest with the original workspace is an unwritten hold. Any other mismatch is divergent. Both keep the attempt running and refuse reexecution. A dispatched attempt with no flight stays running and is not resumed. Committed flights on finished attempts are left in place. An injected kill before the tool runs leaves the file unwritten, and a later execute_solo does not call the tool. An injected kill after the tool bytes are retained resumes only when the revision binds that digest, and the continuation reuses the retained bytes with an empty tool registry. An injected kill before merge reverify runs no edge checks, and a second admit does not run them. An injected kill after merge evidence is retained likewise resumes only on that binding and does not reverify again. Schema 25. 3 recovery tests and 2 graph recovery tests, plus the existing 12 scheduler, 5 solo, and 8 iterative tests, all offline. No live model calls. P14.13 owns root completion. A reconciled flight is not a root success. An open, divergent, or flight-less dispatched attempt must not complete the root. Reopening and a new contract revision stay there."
     },
     "P14.13": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement root task completion protocol requiring all required nodes plus acceptance result and evidence pointers; reopening invalidates impacted nodes.",
-      "proof": "False positive agent success fails completion; change requests produce new contract revision."
+      "proof": "False positive agent success fails completion; change requests produce new contract revision.",
+      "evidence": [
+        "crates/store/src/migrations/0026.sql",
+        "crates/store/src/migrations.rs",
+        "crates/store/src/completion.rs",
+        "crates/store/src/lib.rs",
+        "crates/store/src/state.rs",
+        "crates/engine/src/completion.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/completion.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. complete_root closes a root only when the latest acceptance revision covers every plan node, every node has succeeded, and each criterion has a journaled Passed verification whose artifacts were measured locally and are still readable. Evidence pointers must name those artifacts. An agent success flag, a provider-reported pass, a missing verification, and a failed verdict leave the root open and record no outcome. A dispatched running attempt does not close the root: no flight is flightless, an open flight stays open, a divergent flight stays divergent, and a reconciled flight on an attempt that is still running is unfinished. A reconciled flight on a finished attempt is not success by itself; the measured pass is still required. pin_contract stores revision 1. request_change rejects an unchanged contract, appends the next revision, and invalidates nodes whose criterion text changed plus nodes that depend on them. Those schedule rows are removed, verifying work units return to planning, and a completed root is reopened. The prior revision stays readable. Closing an already closed root does not record another outcome. Schema 26. 5 engine tests, all offline. No live model calls. P14.14 owns the execution fault-injection gate. This protocol does not inject those faults, and a direct run, a rejected cycle, a parallel path, a failed prerequisite, stagnation, a quota pause, or a resumed task is not root success until this protocol passes."
     },
     "P14.14": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "GATE P14: execution and graph/loop fault-injection review.",
-      "proof": "Prove direct task, cyclic graph rejection, parallel independent paths, failed prerequisite, stagnation, quota pause and resumed task; all state and evidence retained."
+      "proof": "Prove direct task, cyclic graph rejection, parallel independent paths, failed prerequisite, stagnation, quota pause and resumed task; all state and evidence retained.",
+      "evidence": [
+        "crates/engine/tests/execution_gate.rs",
+        "crates/engine/src/solo.rs",
+        "crates/engine/src/graph.rs",
+        "crates/engine/src/iterative.rs",
+        "crates/engine/src/autonomy.rs",
+        "crates/engine/src/recovery.rs",
+        "crates/engine/src/completion.rs",
+        "crates/engine/src/scheduler.rs",
+        "crates/domain/src/strategy.rs",
+        "crates/domain/src/strategy_schedule.rs",
+        "crates/intelligence/src/graph_plan.rs",
+        "crates/intelligence/src/autonomy.rs"
+      ],
+      "record": "Offline audit, 2026-12-07. One engine suite injects faults into direct execution, graph execution, the iterative loop, the scheduler, autonomy, recovery, and root completion. A loop-styled node is NotSolo before any write. A direct grant writes note.txt, journals a locally measured Passed stdout artifact, leaves the root open, and refuses completion when there is no contract, the pointer is missing, or the pointer names a planted provider-reported artifact. The root closes once when the pointer names the measured artifact, including when the agent success flag is false, and a second close does not record another outcome. StrategyPlan::validate, topological_order, and ready_set reject a two-node cycle and a self-cycle, including after a JSON round trip. An unknown prerequisite and empty acceptance fail closed. execute_graph on a mutual cycle, and on an entry node that gained a dependency, returns the plan error before any adapter call, work unit, attempt, verification, or file. drive_autonomy rejects a cycle and an unknown prerequisite with zero worker calls. Independent branches A and B are the ready set and the first wave. merged.txt is absent and the merge adapter has not run until both branch files exist. The merge is the second wave. All three Passed verifications and the graph.execution artifact stay readable. Completion refuses missing pointers and then closes on the measured pointers. When A fails, ready_set is empty, a snapshot that shows the merge already running is StartedBeforePrerequisite, the merge adapter is never called, the merge has no attempt, B's file and Passed stdout remain, and complete_root stays IncompleteNode. A loop with an attempt ceiling of 8 stops Stagnation after two identical failed premises, records a DependencyGraph diagnosis, does not admit a third attempt or a second work unit, keeps note.txt and both Failed verifications, and does not complete. Scheduler quota with a full premium reserve grants the privileged unit, leaves the ordinary unit without a lease on a second pass, and does not spend the held capacity again. A capacity pause is dispatched once, is not retried when a later call would succeed, does not run its dependent, and lets an independent branch finish. An open pause with force_blocked and a worker bypass both set bypass_refused and still run only eligible work. A killed visible write keeps one schedule.flight.tool artifact and note.txt. The same key is Unreconciled while the flight is open or divergent, complete_root reports OpenFlight then DivergentFlight, and a reschedule does not replace the lease. Resume requires the binding fingerprint, returns the stored bytes, finishes the same attempt without a second tool artifact, and closes the root only through the measured pointer. Shell cases use the macOS seatbelt. 7 gate tests, plus the existing solo, graph, iterative, autonomy, recovery, completion, scheduler, strategy, and strategy_schedule suites, all offline. No live model calls. Residuals: the autonomy capacity pause is a decision rather than a journaled task block; a new idempotency key on a running attempt can open another flight; team, swarm, and council still have no executor; stagnation names a graph and does not launch it."
     }
   }
 }

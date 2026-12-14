@@ -1,0 +1,289 @@
+//! P11.10: verification-skill discovery, generation, isolated evaluation, promotion.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use arma_intelligence::{
+    EvaluationStatus, SkillRoots, VerificationFeature, VerificationHelper, VerificationInterview,
+    VerificationSurface, discover_skills, discover_verification_skills,
+    evaluate_verification_skill, feature_map_sections_present, generate_evaluate_and_maybe_promote,
+    generate_verification_skill, promote_verification_skill, verification_skill_complete,
+};
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/pstack/verify")
+        .canonicalize()
+        .unwrap()
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+fn notes_bin() -> PathBuf {
+    fixtures().join("app/bin/notes")
+}
+
+fn helper_body(name: &str) -> String {
+    let notes = notes_bin().display().to_string();
+    format!(
+        "#!/usr/bin/env sh\nNOTES_BIN=\"{notes}\"\nexport NOTES_BIN\n{}",
+        read(&fixtures().join("helpers").join(name))
+            .trim_start_matches("#!/usr/bin/env sh")
+            .trim_start()
+    )
+}
+
+fn interview() -> VerificationInterview {
+    VerificationInterview {
+        app_name: "Notes".into(),
+        skill_slug: "notes".into(),
+        surface: VerificationSurface::Cli,
+        description: "Drive the Notes CLI the way a user does and prove create/show behavior."
+            .into(),
+        launch_command: "scripts/launch".into(),
+        ready_signal: "ready.txt contains notes-fixture 1.0.0".into(),
+        teardown_command: "scripts/cleanup".into(),
+        doctor_command: "scripts/doctor".into(),
+        doctor_ok_signal: "ok data_dir=… version=1.0.0".into(),
+        drive_harness: "notes".into(),
+        evidence_dir: "$VERIFY_EVIDENCE_DIR".into(),
+        evidence_standards: vec![
+            "Exercise the real CLI create/show path.".into(),
+            "Capture create stdout and a second show of stored values.".into(),
+            "proof.txt must include feature id and PASS.".into(),
+        ],
+        cleanup_command: "scripts/cleanup".into(),
+        isolate_note: "Use VERIFY_DATA_DIR under the isolation root; never share the user session."
+            .into(),
+        features: vec![
+            VerificationFeature {
+                id: "create-note".into(),
+                title: "Create a note".into(),
+                summary: "Create a titled note from the CLI and confirm it from a second view."
+                    .into(),
+                sub_features: vec![
+                    ("create-cli".into(), "persists a title and body".into()),
+                    ("create-show".into(), "reopens the saved note".into()),
+                ],
+                entry_points: vec![
+                    "Run `notes create --title <t> --body <b>`.".into(),
+                    "Run `notes show <t>`.".into(),
+                ],
+                preconditions: vec![
+                    "Launch and doctor succeeded for this isolation root.".into(),
+                    "No note titled `Release checklist`.".into(),
+                ],
+                drive_steps: vec![
+                    "**Create.** Run `notes create --title \"Release checklist\" --body \"Tag and publish\"`. Exit 0 and stdout contain the id.".into(),
+                    "**Confirm.** Run `notes show \"Release checklist\"`. Output contains both saved values.".into(),
+                    "**Proof.** Write `proof.txt` with feature id and PASS under the evidence dir.".into(),
+                ],
+                gotchas: vec![
+                    "A create stdout alone is insufficient; reopen with show.".into(),
+                    "Cleanup must keep evidence artifacts.".into(),
+                ],
+                evaluate_command: "scripts/drive create-note".into(),
+            },
+            VerificationFeature {
+                id: "broken-note".into(),
+                title: "Broken note lookup".into(),
+                summary: "Deliberate failing journey used to prove non-promotion.".into(),
+                sub_features: vec![("broken-show".into(), "looks up a missing note".into())],
+                entry_points: vec!["Run `notes show \"Does Not Exist\"`.".into()],
+                preconditions: vec!["Launch and doctor succeeded.".into()],
+                drive_steps: vec![
+                    "**Fail.** Show a missing note and exit non-zero.".into(),
+                ],
+                gotchas: vec!["Do not weaken the journey to make it pass.".into()],
+                evaluate_command: "scripts/drive broken-note".into(),
+            },
+        ],
+        helpers: vec![
+            VerificationHelper {
+                name: "launch".into(),
+                relative_path: "scripts/launch".into(),
+                body: helper_body("launch"),
+                invocation: "scripts/launch".into(),
+            },
+            VerificationHelper {
+                name: "doctor".into(),
+                relative_path: "scripts/doctor".into(),
+                body: helper_body("doctor"),
+                invocation: "scripts/doctor".into(),
+            },
+            VerificationHelper {
+                name: "drive".into(),
+                relative_path: "scripts/drive".into(),
+                body: helper_body("drive"),
+                invocation: "scripts/drive <feature-id>".into(),
+            },
+            VerificationHelper {
+                name: "cleanup".into(),
+                relative_path: "scripts/cleanup".into(),
+                body: helper_body("cleanup"),
+                invocation: "scripts/cleanup".into(),
+            },
+        ],
+    }
+}
+
+fn prepare_project(temp: &Path) -> PathBuf {
+    let project = temp.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let seed = fixtures().join("project-seed");
+    copy_tree(&seed, &project);
+    project
+}
+
+fn copy_tree(src: &Path, dest: &Path) {
+    fs::create_dir_all(dest).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        if from.is_dir() {
+            copy_tree(&from, &to);
+        } else {
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+#[test]
+fn discovers_verify_skills_and_flags_incomplete_sections() {
+    let root = fixtures().join("project-seed");
+    let discovery = discover_skills(&SkillRoots::from_parts(Some(root), None, None)).unwrap();
+    let found = discover_verification_skills(&discovery);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "verify-incomplete");
+    assert!(!found[0].missing_sections.is_empty());
+    assert!(!verification_skill_complete(&found[0]));
+    assert!(
+        discovery
+            .skills
+            .iter()
+            .any(|skill| skill.metadata.name == "other-skill")
+    );
+}
+
+#[test]
+fn generates_skill_with_exact_sections_and_feature_map() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let generated = generate_verification_skill(&project, &interview()).unwrap();
+
+    assert_eq!(generated.name, "verify-notes");
+    assert!(generated.staged);
+    assert!(
+        generated
+            .skill_dir
+            .starts_with(project.join(".arma/pstack/verify-staging"))
+    );
+
+    let body = read(&generated.skill_file);
+    for section in [
+        "## Launch",
+        "## Doctor",
+        "## Drive",
+        "## Evidence",
+        "## Cleanup",
+        "## Helpers",
+    ] {
+        assert!(body.contains(section), "missing {section}");
+    }
+    assert!(body.contains("name: verify-notes"));
+    assert!(generated.skill_dir.join("scripts/launch").is_file());
+    assert!(generated.skill_dir.join("scripts/doctor").is_file());
+    assert!(generated.skill_dir.join("scripts/drive").is_file());
+    assert!(generated.skill_dir.join("scripts/cleanup").is_file());
+
+    let feature = read(&generated.features_dir.join("create-note.md"));
+    assert!(feature_map_sections_present(&feature));
+    assert!(feature.contains("## Driving it with notes"));
+    assert!(generated.features_dir.join("README.md").is_file());
+    assert!(
+        !project.join(".cursor/skills/verify-notes").exists(),
+        "generation must not auto-promote"
+    );
+}
+
+#[test]
+fn generated_skill_runs_and_proves_feature_then_promotes() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let isolation = temp.path().join("iso-pass");
+    fs::create_dir_all(&isolation).unwrap();
+
+    let (generated, report, promotion) =
+        generate_evaluate_and_maybe_promote(&project, &interview(), "create-note", &isolation)
+            .unwrap();
+
+    assert_eq!(report.status, EvaluationStatus::Passed);
+    assert!(report.evidence_survived_cleanup);
+    assert!(report.evidence_path.as_ref().unwrap().is_file());
+    assert!(report.retained_draft.is_none());
+    assert!(promotion.promoted);
+    assert_eq!(
+        promotion.destination.as_ref().unwrap(),
+        &project.join(".cursor/skills/verify-notes")
+    );
+    assert!(
+        project
+            .join(".cursor/skills/verify-notes/SKILL.md")
+            .is_file()
+    );
+
+    let discovery =
+        discover_skills(&SkillRoots::from_parts(Some(project.clone()), None, None)).unwrap();
+    let found = discover_verification_skills(&discovery);
+    assert!(
+        found
+            .iter()
+            .any(|skill| skill.name == "verify-notes" && verification_skill_complete(skill))
+    );
+    assert!(generated.skill_dir.join("evaluation.json").is_file());
+}
+
+#[test]
+fn failed_evaluation_is_retained_and_not_promoted() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let isolation = temp.path().join("iso-fail");
+    fs::create_dir_all(&isolation).unwrap();
+
+    let generated = generate_verification_skill(&project, &interview()).unwrap();
+    let report =
+        evaluate_verification_skill(&project, &generated.skill_dir, "broken-note", &isolation)
+            .unwrap();
+    let promotion = promote_verification_skill(&project, &generated.skill_dir, &report).unwrap();
+
+    assert_eq!(report.status, EvaluationStatus::Failed);
+    assert!(!promotion.promoted);
+    assert!(
+        report.retained_draft.as_ref().unwrap().is_dir(),
+        "failure draft must be retained"
+    );
+    assert!(
+        report
+            .retained_draft
+            .as_ref()
+            .unwrap()
+            .join("failure-phases.json")
+            .is_file()
+    );
+    assert!(
+        !project.join(".cursor/skills/verify-notes").exists(),
+        "failed skill must not be promoted automatically"
+    );
+    assert!(
+        report
+            .phases
+            .iter()
+            .any(|phase| phase.status == EvaluationStatus::Failed)
+    );
+}

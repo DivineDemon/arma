@@ -3,7 +3,7 @@ use std::{collections::HashMap, fmt, num::NonZeroU64, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{CredentialRefId, ModelDescriptor, ModelRoute, Role, RolePolicy};
+use crate::{CredentialRefId, ModelDescriptor, ModelRoute, Role, RoleBudget, RolePolicy};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -50,6 +50,12 @@ pub enum ConfigError {
     EffortWithoutRoute(Role),
     #[error("role {0:?} selects an effort that the preferred model does not advertise")]
     UnsupportedEffort(Role),
+    #[error("role {role:?} authorizes {requested} pico-USD, above the task ceiling of {ceiling}")]
+    RoleBudgetOverCap {
+        role: Role,
+        requested: u64,
+        ceiling: u64,
+    },
     #[error("credential must be an environment reference of the form ${{NAME}}")]
     InvalidEnvironmentRef,
     #[error("the credential environment variable is missing or empty")]
@@ -115,8 +121,40 @@ impl Config {
                     return Err(ConfigError::UnknownModelRoute(policy.role));
                 }
             }
+            policy.effective_pico_usd(config.spend)?;
         }
         Ok(config)
+    }
+}
+
+impl RolePolicy {
+    /// Pico-USD this role may authorize on the task.
+    ///
+    /// [`RoleBudget::Inherit`] adopts the task ceiling: `task_pico_usd` when
+    /// spend is capped, and `0` when spend is free-only. An explicit cap at or
+    /// below that ceiling is kept. A larger cap is rejected, so role policy
+    /// cannot authorize spend the task spend limit forbids. Day and month
+    /// account windows stay on [`SpendLimit`] and are not raised here.
+    pub fn effective_pico_usd(&self, spend: SpendLimit) -> Result<u64, ConfigError> {
+        let ceiling = match spend {
+            SpendLimit::FreeOnly => 0,
+            SpendLimit::Capped { task_pico_usd, .. } => task_pico_usd.get(),
+        };
+        match self.budget {
+            RoleBudget::Inherit {} => Ok(ceiling),
+            RoleBudget::Capped { pico_usd } => {
+                let requested = pico_usd.get();
+                if requested > ceiling {
+                    Err(ConfigError::RoleBudgetOverCap {
+                        role: self.role,
+                        requested,
+                        ceiling,
+                    })
+                } else {
+                    Ok(requested)
+                }
+            }
+        }
     }
 }
 

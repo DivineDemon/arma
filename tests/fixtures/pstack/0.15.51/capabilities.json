@@ -1,0 +1,712 @@
+{
+  "pin": {
+    "source": "https://github.com/cursor/plugins",
+    "path": "pstack",
+    "version": "0.15.51",
+    "commit": "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb",
+    "commit_date": "2026-12-03T20:00:21-0600",
+    "commit_subject": "feat(pstack): add /no-prose skill, eval playbook controls, and /reframe recipe (#1422)",
+    "license": {
+      "spdx": "MIT",
+      "copyright": "Copyright (c) 2026 Lauren Tan",
+      "file": "LICENSE"
+    },
+    "author": "Lauren Tan",
+    "observed_at": "2026-12-06",
+    "method": "Sparse git fetch of commit aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb; inventory from local tree. No ports-only assumptions.",
+    "counts": {
+      "tree_entries_under_pstack": 787,
+      "skills": 60,
+      "playbooks": 22,
+      "principles": 24,
+      "agents": 2,
+      "guide_docs": 11,
+      "host_docs": 1
+    },
+    "generated_claude_code_tree": {
+      "path": "harness/pstack/claude-code",
+      "present_at_pin": true,
+      "version": "0.15.51",
+      "skill_count": 60,
+      "file_count": 629,
+      "includes_automations": false,
+      "includes_assets": false,
+      "license_sha256_matches_source": true,
+      "manifest": ".claude-plugin/plugin.json",
+      "note": "Generated install tree for Claude Code. Source of truth for content remains pstack/; regenerate with node scripts/generate-pstack-harness-trees.mjs."
+    }
+  },
+  "file_digests": {
+    "plugin.json": {
+      "sha256": "2c873f28bbb638662ccbf5fcd9600c26fe872b63eb04a1fb29e773fe4044a622",
+      "bytes": 619
+    },
+    ".cursor-plugin/plugin.json": {
+      "sha256": "3e01703abde9e1449ce20e3cc89d206c75462eeed91e70518895c57c997356d4",
+      "bytes": 722
+    },
+    "LICENSE": {
+      "sha256": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
+      "bytes": 1067
+    },
+    "README.md": {
+      "sha256": "d748ce1975d7055beb10d8c50af9801cd7c5867c94b597b51cce6650ef7fe688",
+      "bytes": 28946
+    },
+    "docs/harness/claude-code.md": {
+      "sha256": "289a9127a3597d7b3fbbe10c40aea4aea3f15cd5361a75be43806a07b96f634f",
+      "bytes": 6020
+    },
+    "docs/guide/01-setup.md": {
+      "sha256": "86f1343beb84df874b9f31b9ad53dc85852a68b004cd974fb37ee130f252de0c",
+      "bytes": 5601
+    },
+    "docs/guide/02-poteto-mode.md": {
+      "sha256": "264e3127a8fdfa6e3e2ac64645ae81e4f5fb8a3e6f00d5f98f7ffc528c8da8ff",
+      "bytes": 8678
+    },
+    "docs/guide/06-verify-and-ship.md": {
+      "sha256": "994366cec9bd2ad73e32ab3bcea516d0f063f848602efb32c51ebf801e526a8b",
+      "bytes": 13484
+    },
+    "docs/guide/08-principles.md": {
+      "sha256": "0b26b85292f0c09768abe727c9e92987dbf81f5b439a4871034c2fd1c4cb1723",
+      "bytes": 5868
+    },
+    "skills/setup-pstack/SKILL.md": {
+      "sha256": "9347e6a17d41c92fd9d57e689c63d81defbd63df18dbcd5e9858ab03de5994ea",
+      "bytes": 8751
+    },
+    "skills/poteto-mode/SKILL.md": {
+      "sha256": "7aa026dc1fad7db0ea1ff39171e6b768ee99d03a7f46d0b9cd38973511251d81",
+      "bytes": 11238
+    },
+    "agents/poteto-agent.md": {
+      "sha256": "369065b46c217a5898cb1a400652c3399449252f4d5dbf8937eb8d4922d3cf6b",
+      "bytes": 1350
+    },
+    "agents/comment-sicko.md": {
+      "sha256": "0fb37221ab2a9159714d38f1528898e82b9758b5750f244bbe2e575bb593a1de",
+      "bytes": 2219
+    }
+  },
+  "capabilities": {
+    "plugin_manifest": {
+      "agent_plugins_schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+      "cursor_plugin_manifest": ".cursor-plugin/plugin.json",
+      "fields_observed": [
+        "name",
+        "displayName",
+        "version",
+        "description",
+        "author",
+        "homepage",
+        "repository",
+        "license",
+        "logo",
+        "keywords",
+        "category",
+        "tags",
+        "skills",
+        "agents"
+      ]
+    },
+    "workflow_router": {
+      "entry_skill": "poteto-mode",
+      "playbook_count": 22,
+      "fallback_skill": "figure-it-out",
+      "disable_model_invocation": true
+    },
+    "principles": {
+      "count": 24,
+      "selection": "applicability index in poteto-mode; leaf SKILL.md required before citation",
+      "ids": [
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline"
+      ]
+    },
+    "skills": {
+      "count": 60,
+      "workflow": [
+        "architect",
+        "arena",
+        "automate-me",
+        "benchmark-checklist",
+        "blast-radius",
+        "bro",
+        "correct",
+        "create-formal-verification-skill",
+        "create-verification-skill",
+        "figure-it-out",
+        "how",
+        "in-your-own-words",
+        "interrogate",
+        "ketchup",
+        "ketchup-video",
+        "maintain-formal-verification-skill",
+        "maintain-verification-skill",
+        "make-bot-ui",
+        "no-comments",
+        "no-prose",
+        "poteto-help",
+        "poteto-mode",
+        "recall",
+        "reflect",
+        "reframe",
+        "setup-pstack",
+        "sharpen",
+        "show-me-your-work",
+        "statechart",
+        "swarm",
+        "tdd",
+        "teach",
+        "technical-writing",
+        "typescript-best-practices",
+        "unslop",
+        "why"
+      ],
+      "principle_skills": [
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline"
+      ],
+      "slash_only": [
+        "architect",
+        "arena",
+        "automate-me",
+        "benchmark-checklist",
+        "blast-radius",
+        "bro",
+        "correct",
+        "create-formal-verification-skill",
+        "create-verification-skill",
+        "figure-it-out",
+        "how",
+        "in-your-own-words",
+        "interrogate",
+        "ketchup",
+        "ketchup-video",
+        "maintain-formal-verification-skill",
+        "maintain-verification-skill",
+        "make-bot-ui",
+        "no-comments",
+        "no-prose",
+        "poteto-help",
+        "poteto-mode",
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline",
+        "recall",
+        "reflect",
+        "reframe",
+        "sharpen",
+        "show-me-your-work",
+        "statechart",
+        "swarm",
+        "tdd",
+        "teach",
+        "technical-writing",
+        "typescript-best-practices",
+        "unslop",
+        "why"
+      ]
+    },
+    "agents": {
+      "poteto-agent": "default code/helper delegate; model claude-opus-5-5-xhigh-fast; reads poteto-mode first",
+      "comment-sicko": "comment deletion specialist used by no-comments flow"
+    },
+    "setup": {
+      "skill": "setup-pstack",
+      "writes_cursor_rule": "~/.cursor/rules/pstack-models.mdc",
+      "writes_claude_rule": "~/.claude/rules/pstack-models.md",
+      "budgets": [
+        "large",
+        "medium",
+        "small"
+      ],
+      "role_labels": [
+        "feature, refactoring",
+        "bug-fix",
+        "perf-issue",
+        "hillclimb",
+        "judgment and prose",
+        "arena runners",
+        "arena cross-judge pool",
+        "swarm workers",
+        "interrogate reviewers"
+      ]
+    },
+    "verification_generators": {
+      "behavioral": "create-verification-skill \u2192 project-local verify-*",
+      "formal": "create-formal-verification-skill",
+      "maintain": [
+        "maintain-verification-skill",
+        "maintain-formal-verification-skill"
+      ]
+    },
+    "host_adapters": {
+      "cursor": "native plugin install via /add-plugin pstack; Task/AskQuestion/rules/.mdc",
+      "claude_code": "docs/harness/claude-code.md maps tools, models, paths; Cursor-only features skipped with explicit line",
+      "claude_code_generated_tree": "harness/pstack/claude-code at same commit; version 0.15.51; omits Cursor automations/assets"
+    },
+    "external_dependencies_observed": {
+      "cursor_team_kit": [
+        "/deslop",
+        "control-ui",
+        "control-cli"
+      ],
+      "note": "Referenced from poteto-mode non-negotiables; not vendored inside pstack. Harness must not assume availability."
+    },
+    "executable_tooling": {
+      "packages": [
+        {
+          "path": "skills/poteto-mode/scripts/package.json",
+          "name": "@cursor-skill/poteto-mode-tools",
+          "dependencies": {
+            "commander": "14.0.0"
+          },
+          "devDependencies": {
+            "bun-types": "latest",
+            "typescript": "latest"
+          },
+          "scripts": {
+            "test": "bun test watch-pr",
+            "typecheck": "tsc --project watch-pr/tsconfig.json --noEmit --strict"
+          }
+        },
+        {
+          "path": "skills/statechart/scripts/package.json",
+          "name": "@cursor-skill/statechart",
+          "dependencies": {},
+          "devDependencies": {
+            "fast-check": "4.5.3"
+          },
+          "scripts": {
+            "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+          }
+        }
+      ],
+      "shell": [
+        "skills/poteto-mode/scripts/worktree-audit.sh"
+      ]
+    },
+    "automations": {
+      "benny": "optional Cursor Automations package under automations/benny; Claude Code skips Automations"
+    },
+    "unsupported_or_host_specific": [
+      "Cursor Automations / SendToUser / Bugbot / built-in PR tool (Claude Code adapter skips)",
+      "Always-applied .mdc rules (Claude Code uses CLAUDE.md/AGENTS.md except pstack-models.md)",
+      "Custom Mode stickiness for /poteto-mode (Cursor Agents Window/CLI)",
+      "Cloud subagents (Claude Code maps environment:cloud \u2192 worktree isolation only)"
+    ]
+  },
+  "playbooks": [
+    {
+      "id": "authoring-a-skill",
+      "title": "authoring-a-skill",
+      "referenced_skills": []
+    },
+    {
+      "id": "autonomous-run",
+      "title": "autonomous-run",
+      "referenced_skills": [
+        "show-me-your-work"
+      ]
+    },
+    {
+      "id": "autopilot-full",
+      "title": "autopilot-full",
+      "referenced_skills": [
+        "ketchup",
+        "no-comments",
+        "show-me-your-work",
+        "swarm"
+      ]
+    },
+    {
+      "id": "autopilot-stack",
+      "title": "autopilot-stack",
+      "referenced_skills": []
+    },
+    {
+      "id": "babysit",
+      "title": "babysit",
+      "referenced_skills": []
+    },
+    {
+      "id": "bug-fix",
+      "title": "bug-fix",
+      "referenced_skills": [
+        "tdd",
+        "why"
+      ]
+    },
+    {
+      "id": "eval",
+      "title": "eval",
+      "referenced_skills": [
+        "arena"
+      ]
+    },
+    {
+      "id": "feature",
+      "title": "feature",
+      "referenced_skills": [
+        "arena",
+        "principle-model-the-domain"
+      ]
+    },
+    {
+      "id": "hillclimb",
+      "title": "hillclimb",
+      "referenced_skills": [
+        "benchmark-checklist",
+        "show-me-your-work"
+      ]
+    },
+    {
+      "id": "investigation",
+      "title": "investigation",
+      "referenced_skills": [
+        "unslop",
+        "why"
+      ]
+    },
+    {
+      "id": "multi-phase-plan",
+      "title": "multi-phase-plan",
+      "referenced_skills": []
+    },
+    {
+      "id": "opening-a-pr",
+      "title": "opening-a-pr",
+      "referenced_skills": []
+    },
+    {
+      "id": "pause-safely",
+      "title": "pause-safely",
+      "referenced_skills": []
+    },
+    {
+      "id": "perf-issue",
+      "title": "perf-issue",
+      "referenced_skills": [
+        "benchmark-checklist"
+      ]
+    },
+    {
+      "id": "prototype",
+      "title": "prototype",
+      "referenced_skills": []
+    },
+    {
+      "id": "refactoring",
+      "title": "refactoring",
+      "referenced_skills": [
+        "architect",
+        "figure-it-out",
+        "principle-foundational-thinking",
+        "principle-laziness-protocol",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-subtract-before-you-add"
+      ]
+    },
+    {
+      "id": "runtime-forensics",
+      "title": "runtime-forensics",
+      "referenced_skills": []
+    },
+    {
+      "id": "session-pickup",
+      "title": "session-pickup",
+      "referenced_skills": [
+        "principle-guard-the-context-window",
+        "principle-prove-it-works"
+      ]
+    },
+    {
+      "id": "shipping",
+      "title": "shipping",
+      "referenced_skills": []
+    },
+    {
+      "id": "trace-forensics",
+      "title": "trace-forensics",
+      "referenced_skills": [
+        "principle-guard-the-context-window"
+      ]
+    },
+    {
+      "id": "visual-parity",
+      "title": "visual-parity",
+      "referenced_skills": []
+    },
+    {
+      "id": "worktree-cleanup",
+      "title": "worktree-cleanup",
+      "referenced_skills": []
+    }
+  ],
+  "principles": [
+    {
+      "id": "principle-attack-the-premise",
+      "title": "attack the premise"
+    },
+    {
+      "id": "principle-boundary-discipline",
+      "title": "boundary discipline"
+    },
+    {
+      "id": "principle-build-the-lever",
+      "title": "build the lever"
+    },
+    {
+      "id": "principle-encode-lessons-in-structure",
+      "title": "encode lessons in structure"
+    },
+    {
+      "id": "principle-exhaust-the-design-space",
+      "title": "exhaust the design space"
+    },
+    {
+      "id": "principle-experience-first",
+      "title": "experience first"
+    },
+    {
+      "id": "principle-explain-the-number",
+      "title": "explain the number"
+    },
+    {
+      "id": "principle-fix-root-causes",
+      "title": "fix root causes"
+    },
+    {
+      "id": "principle-foundational-thinking",
+      "title": "foundational thinking"
+    },
+    {
+      "id": "principle-guard-the-context-window",
+      "title": "guard the context window"
+    },
+    {
+      "id": "principle-laziness-protocol",
+      "title": "laziness protocol"
+    },
+    {
+      "id": "principle-make-operations-idempotent",
+      "title": "make operations idempotent"
+    },
+    {
+      "id": "principle-migrate-callers-then-delete-legacy-apis",
+      "title": "migrate callers then delete legacy apis"
+    },
+    {
+      "id": "principle-minimize-reader-load",
+      "title": "minimize reader load"
+    },
+    {
+      "id": "principle-model-the-domain",
+      "title": "model the domain"
+    },
+    {
+      "id": "principle-never-block-on-the-human",
+      "title": "never block on the human"
+    },
+    {
+      "id": "principle-outcome-oriented-execution",
+      "title": "outcome oriented execution"
+    },
+    {
+      "id": "principle-prove-it-works",
+      "title": "prove it works"
+    },
+    {
+      "id": "principle-redesign-from-first-principles",
+      "title": "redesign from first principles"
+    },
+    {
+      "id": "principle-separate-before-serializing-shared-state",
+      "title": "separate before serializing shared state"
+    },
+    {
+      "id": "principle-sequence-verifiable-units",
+      "title": "sequence verifiable units"
+    },
+    {
+      "id": "principle-subtract-before-you-add",
+      "title": "subtract before you add"
+    },
+    {
+      "id": "principle-test-behavior-not-implementation",
+      "title": "test behavior not implementation"
+    },
+    {
+      "id": "principle-type-system-discipline",
+      "title": "type system discipline"
+    }
+  ],
+  "workflow_skills": [
+    "architect",
+    "arena",
+    "automate-me",
+    "benchmark-checklist",
+    "blast-radius",
+    "bro",
+    "correct",
+    "create-formal-verification-skill",
+    "create-verification-skill",
+    "figure-it-out",
+    "how",
+    "in-your-own-words",
+    "interrogate",
+    "ketchup",
+    "ketchup-video",
+    "maintain-formal-verification-skill",
+    "maintain-verification-skill",
+    "make-bot-ui",
+    "no-comments",
+    "no-prose",
+    "poteto-help",
+    "poteto-mode",
+    "recall",
+    "reflect",
+    "reframe",
+    "setup-pstack",
+    "sharpen",
+    "show-me-your-work",
+    "statechart",
+    "swarm",
+    "tdd",
+    "teach",
+    "technical-writing",
+    "typescript-best-practices",
+    "unslop",
+    "why"
+  ],
+  "agents": [
+    {
+      "id": "comment-sicko",
+      "path": "agents/comment-sicko.md",
+      "frontmatter": {
+        "name": "comment-sicko",
+        "description": "A deranged comment-hater that savors deletion and condemns workaround code."
+      },
+      "sha256": "0fb37221ab2a9159714d38f1528898e82b9758b5750f244bbe2e575bb593a1de",
+      "bytes": 2219
+    },
+    {
+      "id": "poteto-agent",
+      "path": "agents/poteto-agent.md",
+      "frontmatter": {
+        "name": "poteto-agent",
+        "description": "Delegate subagent for code-writing and helper tasks spawned during a `/poteto-mode` run. Use for delegates, not as the runner for `/poteto-mode` itself. Spawn a fresh `poteto-agent` for each new task, and resume one only in the strict cases that poteto-mode's Subagents section names. Reads the `poteto-mode` skill's `SKILL.md` in full before any work, including its inline Principles index. Substituting `generalPurpose` skips that read and drifts.",
+        "is_background": "true",
+        "model": "claude-opus-5-5-xhigh-fast"
+      },
+      "sha256": "369065b46c217a5898cb1a400652c3399449252f4d5dbf8937eb8d4922d3cf6b",
+      "bytes": 1350
+    }
+  ],
+  "script_packages": [
+    {
+      "path": "skills/poteto-mode/scripts/package.json",
+      "name": "@cursor-skill/poteto-mode-tools",
+      "dependencies": {
+        "commander": "14.0.0"
+      },
+      "devDependencies": {
+        "bun-types": "latest",
+        "typescript": "latest"
+      },
+      "scripts": {
+        "test": "bun test watch-pr",
+        "typecheck": "tsc --project watch-pr/tsconfig.json --noEmit --strict"
+      }
+    },
+    {
+      "path": "skills/statechart/scripts/package.json",
+      "name": "@cursor-skill/statechart",
+      "dependencies": {},
+      "devDependencies": {
+        "fast-check": "4.5.3"
+      },
+      "scripts": {
+        "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+      }
+    }
+  ],
+  "external_reference_mentions": {
+    "/deslop": 2,
+    "control-cli": 2,
+    "control-ui": 2,
+    "cursor-team-kit": 3
+  }
+}

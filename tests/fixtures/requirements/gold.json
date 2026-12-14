@@ -1,0 +1,810 @@
+{
+  "prompts": [
+    {
+      "id": "feature-export",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": true,
+      "body": {
+        "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+        "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Write ARMA_PROJECT.md.",
+            "ground": "user"
+          },
+          {
+            "id": "M2",
+            "statement": "Use active project memory as the source.",
+            "ground": "user"
+          }
+        ],
+        "should": [
+          {
+            "id": "S1",
+            "statement": "Preserve summary files that already contain user edits.",
+            "ground": "user"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not push the summary to a remote.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Export writes the summary",
+            "given": "A project has active memory.",
+            "when": "The export command runs.",
+            "then": "ARMA_PROJECT.md contains that memory."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "The command is run from a git checkout.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [
+          {
+            "id": "D1",
+            "name": "project memory",
+            "detail": "Active project memory is readable."
+          }
+        ],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "operability",
+            "statement": "The command prints the path it wrote."
+          }
+        ]
+      }
+    },
+    {
+      "id": "migration-holds",
+      "request": "Migrate the quota_holds table to record the role on each reservation. Do not drop existing holds.",
+      "with_profile": false,
+      "body": {
+        "original_request": "Migrate the quota_holds table to record the role on each reservation. Do not drop existing holds.",
+        "user_intent": "Record the role on each quota hold without dropping existing holds.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Record the role on each quota_holds reservation.",
+            "ground": "user"
+          },
+          {
+            "id": "M2",
+            "statement": "Do not drop existing holds.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not drop existing holds.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Existing holds survive the migration",
+            "given": "quota_holds already has rows.",
+            "when": "The migration runs.",
+            "then": "Those rows remain and new rows can store a role."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "SQLite is the only database engine.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [
+          {
+            "id": "D1",
+            "name": "quota_holds",
+            "detail": "The migration edits the quota_holds table."
+          }
+        ],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "reliability",
+            "statement": "Existing hold rows are still readable after the migration."
+          }
+        ]
+      }
+    },
+    {
+      "id": "ambiguous-delete",
+      "request": "Maybe delete the old export snapshots if possible.",
+      "with_profile": false,
+      "body": {
+        "original_request": "Maybe delete the old export snapshots if possible.",
+        "user_intent": "Delete old export snapshots only where the request leaves that possible.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Delete old export snapshots only if that is possible.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not delete snapshots the request did not call old.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Possible deletion stays limited",
+            "given": "Export snapshots exist and deletion is possible.",
+            "when": "The request is carried out.",
+            "then": "Only snapshots the request called old are deleted."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "Old means files older than 30 days.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "security",
+            "statement": "Deletion stays limited to the snapshots the request called old."
+          }
+        ]
+      }
+    },
+    {
+      "id": "whitespace-typo",
+      "request": "Fix the typo in README.md.\nKeep the heading.",
+      "with_profile": false,
+      "body": {
+        "original_request": "Fix the typo in README.md.\nKeep the heading.",
+        "user_intent": "Fix the README typo and keep the heading.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Fix the typo in README.md.",
+            "ground": "user"
+          },
+          {
+            "id": "M2",
+            "statement": "Keep the heading.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Heading stays",
+            "given": "README.md has a typo and a heading.",
+            "when": "The typo is fixed.",
+            "then": "The heading text is unchanged."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "The typo is in the first paragraph.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [
+          {
+            "id": "D1",
+            "name": "README.md",
+            "detail": "The typo and the heading are in README.md."
+          }
+        ],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "maintainability",
+            "statement": "The heading text stays as the user wrote it."
+          }
+        ]
+      }
+    },
+    {
+      "id": "mechanical-rename",
+      "request": "Rename the local variable count to total in src/lib.rs.",
+      "with_profile": false,
+      "body": {
+        "original_request": "Rename the local variable count to total in src/lib.rs.",
+        "user_intent": "Rename the local variable count to total in src/lib.rs.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Rename the local variable count to total.",
+            "ground": "user"
+          },
+          {
+            "id": "M2",
+            "statement": "Limit the rename to src/lib.rs.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Local rename",
+            "given": "src/lib.rs has a local variable named count.",
+            "when": "The rename is applied.",
+            "then": "That local variable is named total."
+          }
+        ],
+        "assumptions": [],
+        "dependencies": [
+          {
+            "id": "D1",
+            "name": "src/lib.rs",
+            "detail": "The rename is limited to src/lib.rs."
+          }
+        ],
+        "nonfunctional": []
+      }
+    }
+  ],
+  "contradictions": [
+    {
+      "id": "rewritten-request",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": false,
+      "outcome": "original_request",
+      "bodies": [
+        {
+          "original_request": "Export the project.",
+          "user_intent": "Add a project export command.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export",
+              "given": "A project exists.",
+              "when": "Export runs.",
+              "then": "A summary file exists."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Export the project.",
+          "user_intent": "Add a project export command.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export",
+              "given": "A project exists.",
+              "when": "Export runs.",
+              "then": "A summary file exists."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    },
+    {
+      "id": "promoted-assumption",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": false,
+      "outcome": "assumption_promoted",
+      "bodies": [
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            },
+            {
+              "id": "M3",
+              "statement": "The command is run from a git checkout.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            },
+            {
+              "id": "M3",
+              "statement": "The command is run from a git checkout.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "  The command is run from a git checkout.  ",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    },
+    {
+      "id": "promoted-then-valid",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": true,
+      "outcome": "accepted",
+      "bodies": [
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            },
+            {
+              "id": "M3",
+              "statement": "The command is run from a git checkout.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            },
+            {
+              "id": "M2",
+              "statement": "Use active project memory as the source.",
+              "ground": "user"
+            }
+          ],
+          "should": [
+            {
+              "id": "S1",
+              "statement": "Preserve summary files that already contain user edits.",
+              "ground": "user"
+            }
+          ],
+          "out_of_scope": [
+            {
+              "id": "O1",
+              "statement": "Do not push the summary to a remote.",
+              "ground": "user"
+            }
+          ],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [
+            {
+              "id": "D1",
+              "name": "project memory",
+              "detail": "Active project memory is readable."
+            }
+          ],
+          "nonfunctional": [
+            {
+              "id": "N1",
+              "kind": "operability",
+              "statement": "The command prints the path it wrote."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "malformed-then-valid",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": false,
+      "outcome": "accepted",
+      "bodies": [
+        "{",
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    },
+    {
+      "id": "malformed-twice",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": false,
+      "outcome": "malformed",
+      "bodies": ["{", "null"]
+    },
+    {
+      "id": "must-ground-assumption",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": false,
+      "outcome": "malformed",
+      "bodies": [
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export",
+              "given": "A project exists.",
+              "when": "Export runs.",
+              "then": "A summary file exists."
+            }
+          ],
+          "assumptions": [],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export",
+              "given": "A project exists.",
+              "when": "Export runs.",
+              "then": "A summary file exists."
+            }
+          ],
+          "assumptions": [],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    },
+    {
+      "id": "duplicate-id",
+      "request": "Rename the local variable count to total in src/lib.rs.",
+      "with_profile": false,
+      "outcome": "duplicate_id",
+      "bodies": [
+        {
+          "original_request": "Rename the local variable count to total in src/lib.rs.",
+          "user_intent": "Rename the local variable count to total in src/lib.rs.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Rename the local variable count to total.",
+              "ground": "user"
+            },
+            {
+              "id": "M1",
+              "statement": "Limit the rename to src/lib.rs.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Local rename",
+              "given": "src/lib.rs has a local variable named count.",
+              "when": "The rename is applied.",
+              "then": "That local variable is named total."
+            }
+          ],
+          "assumptions": [],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Rename the local variable count to total in src/lib.rs.",
+          "user_intent": "Rename the local variable count to total in src/lib.rs.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Rename the local variable count to total.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "M1",
+              "title": "Local rename",
+              "given": "src/lib.rs has a local variable named count.",
+              "when": "The rename is applied.",
+              "then": "That local variable is named total."
+            }
+          ],
+          "assumptions": [],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    },
+    {
+      "id": "empty-must",
+      "request": "Rename the local variable count to total in src/lib.rs.",
+      "with_profile": false,
+      "outcome": "incomplete",
+      "bodies": [
+        {
+          "original_request": "Rename the local variable count to total in src/lib.rs.",
+          "user_intent": "Rename the local variable count to total in src/lib.rs.",
+          "must": [],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Local rename",
+              "given": "src/lib.rs has a local variable named count.",
+              "when": "The rename is applied.",
+              "then": "That local variable is named total."
+            }
+          ],
+          "assumptions": [],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Rename the local variable count to total in src/lib.rs.",
+          "user_intent": "Rename the local variable count to total in src/lib.rs.",
+          "must": [],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Local rename",
+              "given": "src/lib.rs has a local variable named count.",
+              "when": "The rename is applied.",
+              "then": "That local variable is named total."
+            }
+          ],
+          "assumptions": [],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    },
+    {
+      "id": "profile-leaked",
+      "request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.",
+      "with_profile": true,
+      "outcome": "original_request",
+      "bodies": [
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.\nTask profile (not a user fact): type=feature",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        },
+        {
+          "original_request": "Add an arma project export command that writes ARMA_PROJECT.md from active project memory.\nTask profile (not a user fact): type=feature",
+          "user_intent": "Add a project export command that writes ARMA_PROJECT.md from active project memory.",
+          "must": [
+            {
+              "id": "M1",
+              "statement": "Write ARMA_PROJECT.md.",
+              "ground": "user"
+            }
+          ],
+          "should": [],
+          "out_of_scope": [],
+          "scenarios": [
+            {
+              "id": "C1",
+              "title": "Export writes the summary",
+              "given": "A project has active memory.",
+              "when": "The export command runs.",
+              "then": "ARMA_PROJECT.md contains that memory."
+            }
+          ],
+          "assumptions": [
+            {
+              "id": "A1",
+              "statement": "The command is run from a git checkout.",
+              "ground": "assumption"
+            }
+          ],
+          "dependencies": [],
+          "nonfunctional": []
+        }
+      ]
+    }
+  ]
+}

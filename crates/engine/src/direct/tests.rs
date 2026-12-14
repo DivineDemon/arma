@@ -706,6 +706,7 @@ async fn curator_requires_configured_route_and_checks_tool_free_payload() {
             preferred_route: Some(route.clone()),
             reasoning_effort: Some(ReasoningEffort("high".into())),
             fallback_routes: Vec::new(),
+            budget: Default::default(),
         }],
         ..Default::default()
     };

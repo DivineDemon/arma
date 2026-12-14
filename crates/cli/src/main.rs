@@ -4,8 +4,11 @@ use std::{env, path::Path, process::ExitCode};
 
 use arma_store::{backup_state, dry_run_migrations, restore_state, verify_backup};
 
+mod audit;
 mod catalog;
 mod context;
+mod project_export;
+mod route;
 
 fn usage() -> String {
     format!(
@@ -16,7 +19,13 @@ Usage:
   arma restore <backup-dir> <new-state-dir>
   arma migrate --dry-run <state-dir>
   arma context inspect <report.json>
+  {audit}
+  {project}
+  {route}
   {line}",
+        project = project_export::USAGE,
+        audit = audit::USAGE,
+        route = route::USAGE,
         line = catalog::USAGE_LINE
     )
 }
@@ -28,6 +37,15 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|command| command == "context") {
         return context::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "audit") {
+        return audit::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "project") {
+        return project_export::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "route") {
+        return route::run(&args[1..]);
     }
     let usage = usage();
     let result = match args.as_slice() {

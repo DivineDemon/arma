@@ -81,6 +81,13 @@ where
     }
 
     pub fn check(&mut self, candidate: ContextCandidate<'_>) -> Result<(), ContextDispatchError> {
+        self.assess(candidate).1
+    }
+
+    pub(crate) fn assess(
+        &mut self,
+        candidate: ContextCandidate<'_>,
+    ) -> (ContextSignal, Result<(), ContextDispatchError>) {
         let route = candidate.route;
         let min_output_tokens = candidate.min_output_tokens;
         let native = candidate.session.is_some();
@@ -148,6 +155,6 @@ where
             plan,
             estimate: forecast.map(|value| value.estimate),
         });
-        authorization
+        (signal, authorization)
     }
 }

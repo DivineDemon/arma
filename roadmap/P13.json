@@ -10,88 +10,194 @@
   "exit": "A policy engine chooses feasible cost-efficient models and native reasoning settings per work/role, explains every material selection and adapts to evidence and quota.",
   "tasks": {
     "P13.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define routing objective and hard constraints: quality/risk floor, context/tool/modalities, data policy, account authorization, free/spend/quota, deadline, health and role overrides.",
-      "proof": "Policy tests verify hard constraints applied before ranking; no price-based override of quality or permissions."
+      "proof": "Policy tests verify hard constraints applied before ranking; no price-based override of quality or permissions.",
+      "evidence": [
+        "crates/intelligence/src/route_policy.rs",
+        "crates/intelligence/src/classifier.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/route_policy.rs",
+        "crates/domain/src/routing.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. RoutingObjective::CostEfficientAmongFeasible ranks only after HardConstraints. apply_hard_constraints checks quality/risk floor (RiskLevel::satisfies_floor), ModelRequirements fit (context/tools/modalities/effort), DataPolicy allow/deny providers, AccountAuthorization, free-only or capped SpendConstraint with verified upper bounds, optional DeadlineConstraint latency, HealthConstraint open-circuit blocks, and RolePolicy preferred-plus-fallback overrides. rank_eligible and select_route never see rejected candidates, so a free/cheap route that fails the quality floor or permissions cannot win. ProviderId and ModelId are Ord for stable policy sets. Six policy tests cover quality-before-price, account/data permissions, role/health/deadline gates, free-only spend, and context fit. No live model calls."
     },
     "P13.02": {
-      "done": false,
+      "done": true,
       "profile": "SL",
       "deliverable": "Implement normalized task feature vector (category, complexity, risk, estimated tokens, context, tools, expected rework, parallelism, uncertainty).",
-      "proof": "Statically valid profile with missing optional fields; stable feature schema supports evaluation."
+      "proof": "Statically valid profile with missing optional fields; stable feature schema supports evaluation.",
+      "evidence": [
+        "crates/intelligence/src/task_features.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/task_features.rs",
+        "tests/fixtures/task_features/minimal.json"
+      ],
+      "record": "Offline proof, 2026-12-06. TaskFeatureVector schema_version 1 records category (TaskType), complexity, risk, uncertainty, and parallelism, with optional estimated_tokens, context, tools, and expected_rework. Missing optionals deserialize and validate. Unknown fields fail closed. from_profile maps TaskProfile required fields and leaves optionals absent. evaluation_row aligns with TASK_FEATURE_COLUMNS (14 stable cells) and marks absent optionals as Missing. Unsupported schema versions are rejected. No model calls."
     },
     "P13.03": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement route eligibility filter against live registry/catalog version, account quotas, price, native capability and projected context fit.",
-      "proof": "Adversarial tests eliminate removed, unavailable, unsupported, paid and stale unknown routes reliably."
+      "proof": "Adversarial tests eliminate removed, unavailable, unsupported, paid and stale unknown routes reliably.",
+      "evidence": [
+        "crates/intelligence/src/route_eligibility.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/route_eligibility.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. filter_live_routes evaluates each RouteIdentity against CatalogHistory::admit_dispatch, IdentityRegistry free/price classification, account quota, stale unknown metadata (observation age above stale_after_ms with missing required caps/window/prices), and ModelDescriptor::validate_task for native capability plus projected context fit. Free-only rejects payable routes as Paid; unknown prices fail closed; capped spend requires a verified upper bound within remaining pico-USD. Adversarial suite eliminates removed, unavailable, unsupported, paid, and stale-unknown candidates while keeping one listed free capable route. Separate coverage for UnknownPrice and QuotaExhausted. No live model calls."
     },
     "P13.04": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement native reasoning normalization mapping logical levels to actual supported model options; include no-adjustable and default metadata.",
-      "proof": "Test exact mapping for Codex, OpenCode variants, Antigravity effort, OpenRouter supported parameters; avoid silent substitution."
+      "proof": "Test exact mapping for Codex, OpenCode variants, Antigravity effort, OpenRouter supported parameters; avoid silent substitution.",
+      "evidence": [
+        "crates/intelligence/src/reasoning_normalize.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/reasoning_normalize.rs",
+        "tests/fixtures/reasoning/normalize.json"
+      ],
+      "record": "Offline proof, 2026-12-06. LogicalEffort (none/low/medium/high/xhigh/max/ultra) maps through normalize_reasoning onto NativeReasoningSurface without silent substitution. Codex offers low–ultra with default low; OpenCode offers low/medium/high/default and uses native default only when no logical request is set; Antigravity offers low–xhigh; OpenRouter requires both the reasoning supported_parameter and a verified effort list before Exact mapping, else UnverifiedEffortList or NotAdjustable. Missing levels, unknown labels, and non-adjustable surfaces fail closed. Gold fixture covers all four families. No live model calls."
     },
     "P13.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement risk-aware initial reasoning policy using task profile, role, confidence, budget and model capability; allow per-turn escalation.",
-      "proof": "Fixtures show mechanical low, moderate medium, critical high/xhigh only when warranted; reason recorded and unsupported effort handled."
+      "proof": "Fixtures show mechanical low, moderate medium, critical high/xhigh only when warranted; reason recorded and unsupported effort handled.",
+      "evidence": [
+        "crates/intelligence/src/reasoning_policy.rs",
+        "crates/intelligence/src/reasoning_normalize.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/reasoning_policy.rs",
+        "tests/fixtures/reasoning/policy.json"
+      ],
+      "record": "Offline proof, 2026-12-06. select_reasoning proposes LogicalEffort from TaskProfile (mechanical/trivial/low→low, moderate feature→medium, critical→high, critical with residual uncertainty or migration/architecture→xhigh), role bumps (reviewer/chair +1, critical verification floors at xhigh), and ReasoningBudget ceilings. Per-turn escalate steps one tier with escalated_from. resolve uses normalize_reasoning; unsupported preferred levels downgrade to the highest offered logical ≤ request with downgraded_from and an explicit reason. Gold fixtures cover mechanical/moderate/critical/reviewer paths; separate tests cover escalation, budget caps, and OpenCode xhigh→high handling. No live model calls."
     },
     "P13.06": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement candidate score estimating probability of verified success, expected tokens/rework/time, quota opportunity cost and switching/cache overhead, using conservative priors.",
-      "proof": "Deterministic score fixtures and tie-breaking produce reproducible choices; uncertainty recorded."
+      "proof": "Deterministic score fixtures and tie-breaking produce reproducible choices; uncertainty recorded.",
+      "evidence": [
+        "crates/intelligence/src/candidate_score.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/candidate_score.rs",
+        "tests/fixtures/score/candidates.json"
+      ],
+      "record": "Offline proof, 2026-12-06. score_candidate estimates success_millionths, expected_tokens, expected_rework_millionths, expected_time_ms, quota_opportunity_cost_pico_usd, and switching_cache_overhead_ms from TaskFeatureVector plus route facts under ScorePriors (conservative defaults). Missing optionals raise ScoreUncertainty and substitute priors; unknown paid price uses a high opportunity cost. utility is a fixed integer mix; rank_candidates sorts by ScoreRankKey (utility, certainty, cheapness, speed, thrift, ascending candidate id via Reverse) for reproducible ties. Gold ranking prefers free-strong over paid/weak; alpha-tie beats beta-tie on id; sparse inputs record High uncertainty. No live model calls."
     },
     "P13.07": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement free-first/budgeted route preference with protected premium reserve and explicit quality floor.",
-      "proof": "Known capable free model wins low-risk task; high-risk verification selects adequate stronger model when free candidates cannot meet floor."
+      "proof": "Known capable free model wins low-risk task; high-risk verification selects adequate stronger model when free candidates cannot meet floor.",
+      "evidence": [
+        "crates/intelligence/src/route_preference.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/route_preference.rs",
+        "tests/fixtures/preference/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. prefer_route applies PreferencePolicy after eligibility/hard constraints: QualityFloor is never waived for price. Free survivors that meet the floor win (FreeFirst). Otherwise paid that fit remaining−premium_reserve are preferred (DiscretionaryPaid); only when that ceiling is too tight may spend dip into the reserve (PremiumQualityFallback). Paid cost must be known and ≤ the active ceiling. Proofs: capable free wins low-risk vs stronger paid; free below Critical floor is rejected and adequate paid is selected; reserve-protected discretionary path vs quality fallback when cost exceeds discretionary ceiling; cheap free below High floor cannot beat adequate paid. No live model calls."
     },
     "P13.08": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement ETA/deadline-aware scheduling and parallel throughput estimates without routinely sacrificing correctness.",
-      "proof": "Deadline-infeasible routes get flagged; policy selects faster eligible route or reports estimate/assumption."
+      "proof": "Deadline-infeasible routes get flagged; policy selects faster eligible route or reports estimate/assumption.",
+      "evidence": [
+        "crates/intelligence/src/deadline_schedule.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/deadline_schedule.rs",
+        "tests/fixtures/deadline_schedule/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. schedule_for_deadline applies QualityFloor before deadline ranking so a faster weak route cannot win. resolve_route_estimate prefers ETA high_ms, then point, then measured latency, else a conservative prior, recording ScheduleAssumption. Quality-adequate routes whose estimate exceeds DeadlineConstraint::remaining_ms are FlaggedInfeasible; among feasible survivors the fastest wins. When none fit, NoneFeasible reports the best estimate/assumption instead of silent selection. estimate_parallel_throughput scales wall_ms by waves under ParallelismHint (parallel uses min(units, concurrency); sequential/none/unclear force concurrency 1) and emits units_per_hour_millionths. Gold fixture proves slow-adequate flagged, fast-adequate selected, faster-weak rejected; tight deadline yields estimate report; ETA high bound is conservative; parallel 8×10s/4 slots → 20s wall vs 80s serial. No live model calls."
     },
     "P13.09": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement live replanning triggers (quota/exhaustion, price/catalog changes, failures, context, tool mismatch, uncertainty, deadline and progress stagnation).",
-      "proof": "Virtual-clock fault sequence triggers recompute only at safe checkpoint and avoids oscillation."
+      "proof": "Virtual-clock fault sequence triggers recompute only at safe checkpoint and avoids oscillation.",
+      "evidence": [
+        "crates/intelligence/src/replan_triggers.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/replan_triggers.rs",
+        "tests/fixtures/replan/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. ReplanEngine evaluates ReplanCause faults (quota, price, catalog, failure, context, tool mismatch, uncertainty, deadline, progress stagnation) on a caller-supplied virtual clock. WorkBoundary::InFlight always defers and queues; SafeCheckpoint either recomputes or suppresses within min_interval_ms without queueing, so fault storms cannot oscillate. tick drains deferred pending only at a safe boundary after cooldown. observe_progress synthesizes ProgressStagnation after stagnation_elapsed_ms with completed_millionths below the floor. Gold sequence: quota recomputes at t=0; failure at t=100 suppressed; catalog change in-flight deferred; safe tick at t=5200 recomputes catalog; price change suppressed. Separate VirtualClock test proves in-flight never recomputes until safe. No live model calls."
     },
     "P13.10": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement effort/model/provider escalation and downgrade policy with hysteresis, retry cap and verified stage-specific quality requirements.",
-      "proof": "Repeated poor output escalates; bounded easy follow-up can use cheaper route; failed gate cannot be waived."
+      "proof": "Repeated poor output escalates; bounded easy follow-up can use cheaper route; failed gate cannot be waived.",
+      "evidence": [
+        "crates/intelligence/src/route_escalate.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/route_escalate.rs",
+        "tests/fixtures/escalate/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. observe_outcome walks a caller-ordered ladder (weakest/cheapest to strongest; efforts increase within a candidate) under verified per-stage QualityFloor and min LogicalEffort. Poor output and verification failures share a streak and escalate only after poor_streak_to_escalate consecutive misses, so one poor outcome holds. The gold sequence climbs effort, then model, then provider, then Exhausted with escalate-to-human at max_escalation_steps instead of looping. EasySuccess may step one rung cheaper only after easy_successes_to_downgrade and downgrade_cooldown_ms, and only when that rung still meets the active stage; a later single poor outcome does not flap upward. GateFailed (default threshold 1) cannot waive the stage: the free/cheap candidate is rejected and the policy escalates to a floor-meeting route, or FloorUnmet when none exists or the retry cap would have to keep an inadequate binding. Plain success does not downgrade. A missing stage requirement fails closed. No live model calls."
     },
     "P13.11": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement native in-session reconfiguration where supported and context handoff otherwise; require atomic reservation transfer and no in-flight switching.",
-      "proof": "Fault during switch reconciles old route before new dispatch; root/task lineage and prior evidence preserved."
+      "proof": "Fault during switch reconciles old route before new dispatch; root/task lineage and prior evidence preserved.",
+      "evidence": [
+        "crates/engine/src/route_switch.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/turn/route_switch.rs",
+        "crates/store/src/quota_admission.rs",
+        "crates/store/src/lib.rs",
+        "crates/store/src/journal.rs",
+        "crates/store/src/turns.rs",
+        "crates/store/tests/quota_transfer.rs",
+        "crates/providers/src/adapter.rs",
+        "crates/providers/src/registry.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. switch_route refuses WorkBoundary::InFlight and any unsettled turn before quota or provider changes. Same-account destinations use SessionReconfiguration when supports_reconfigure is true; every other change, including a different account, is a context handoff through continue_native_session and commit_native_rollover. QuotaLedger::transfer_reservation settles the old hold as NotExecuted and inserts the destination under one writer lock, with valid_until_ms 0 blocking dispatch until authorize_transfer. A shortfall or conflict rolls back. CrashAfterTransfer and a failed reconfigure reconcile the old hold and admit no new-route turn; CrashAfterBind reconfigures the provider back before that restore. Handoff commits a successor with predecessor_id, the same root task and work unit, and the prior evidence digest. In-session reconfigure keeps the session id and the evidence artifact. No live model calls."
     },
     "P13.12": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement routing explanation record: candidate rejection causes, selected route/effort, estimate, alternatives, data sources, policy/version, actual outcome link.",
-      "proof": "Audit can reconstruct material selection without hidden chain-of-thought; log size bounded via references."
+      "proof": "Audit can reconstruct material selection without hidden chain-of-thought; log size bounded via references.",
+      "evidence": [
+        "crates/intelligence/src/route_explain.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/route_explain.rs",
+        "tests/fixtures/route_explain/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. RoutingExplanation schema_version 1 records rejection causes by stage, selected route/effort (logical + native), estimate, bounded alternatives, data-source references, policy_version (route-policy/v1), and an optional OutcomeLink. build_explanation clips reasons and fails closed on oversize lists; encode/decode keep payloads ≤16KiB. Data sources and outcomes are digests/ids only, so audit reconstruct_material_selection rebuilds the material choice without embedded CoT. Gold fixture proves free-first selection, low effort, rejections, alternatives, and reference-only sources. No live model calls."
     },
     "P13.13": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement router simulator and CLI dry-run for task profile, budget, account availability and policy.",
-      "proof": "Offline scenario shows why model/effort selected and demonstrates changes as quota/model pool changes."
+      "proof": "Offline scenario shows why model/effort selected and demonstrates changes as quota/model pool changes.",
+      "evidence": [
+        "crates/intelligence/src/route_simulate.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/route_simulate.rs",
+        "crates/cli/src/route.rs",
+        "crates/cli/src/main.rs",
+        "crates/cli/tests/route.rs",
+        "tests/fixtures/route_sim/scenario.json"
+      ],
+      "record": "Offline proof, 2026-12-06. simulate_route loads a schema_version 1 scenario (task profile, quality floor/budget, account availability, candidate pool, reasoning surface) and emits RoutingExplanation plus MaterialSelection for the base run. Named variants mutate remaining spend, remove/add pool members, or mark accounts unavailable; diffs record whether selection changed. Gold scenario selects free-capable free-first with logical/native low; quota-tight (free removed, spend 500) selects none; free-unavailable falls back to paid-stronger; pool-without-free selects paid-stronger. arma route dry-run [--json] <scenario.json> prints the human/JSON report without modifying the file. No live model calls."
     },
     "P13.14": {
-      "done": false,
+      "done": true,
       "profile": "AX",
       "deliverable": "GATE P13: routing/reasoning and efficiency audit.",
-      "proof": "Replay labeled route matrix with simulated outages, quota sharing, free rotation, unknown price, risk, context and deadlines; demonstrate zero unauthorized routes and no unjustified premium usage."
+      "proof": "Replay labeled route matrix with simulated outages, quota sharing, free rotation, unknown price, risk, context and deadlines; demonstrate zero unauthorized routes and no unjustified premium usage.",
+      "evidence": [
+        "crates/intelligence/tests/routing_gate.rs",
+        "tests/fixtures/route_gate/matrix.json"
+      ],
+      "record": "Offline audit, 2026-12-06. One labeled matrix replays outage, shared-quota exhaustion, free rotation (leaving→arriving), unknown price, risk floor, context misfit, deadline, unauthorized account, and premium-guard cases through hard constraints then free-first preference (plus deadline scheduling). Free-capable wins low-risk; open-circuit free forces justified discretionary paid; foreign account never survives; unknown-price paid fails closed; undersized context is fit-rejected; critical floor rejects weak free for adequate paid; deadline hard-rejects slow and schedule flags it while selecting fast-adequate; free rotation keeps free-first after pool change; shared remaining after an 8k spend blocks a 95k route and admits a 5k paid. Gate counters stay at zero unauthorized selections and zero unjustified premium. Mechanical reasoning stays logical/native low. No live model calls."
     }
   }
 }

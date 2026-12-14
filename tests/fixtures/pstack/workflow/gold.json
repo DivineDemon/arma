@@ -1,0 +1,28 @@
+{
+  "cases": [
+    {
+      "id": "bug",
+      "task": "users get two notifications after a retry. repro first, then fix and verify.",
+      "expect_playbook": "bug-fix",
+      "expect_strategy": "iterative_loop",
+      "require_roles": ["lead", "executor", "reviewer"],
+      "require_verification": true
+    },
+    {
+      "id": "feature",
+      "task": "add a --json flag to this command. text output stays byte-identical. verify both.",
+      "expect_playbook": "feature",
+      "expect_strategy": "dependency_graph",
+      "require_roles": ["lead", "executor", "reviewer"],
+      "require_verification": true
+    },
+    {
+      "id": "architecture",
+      "task": "how does the quota reservation graph work across billing aliases? don't change any code yet.",
+      "expect_playbook": "investigation",
+      "expect_strategy": "solo",
+      "require_roles": ["lead", "researcher"],
+      "require_verification": false
+    }
+  ]
+}

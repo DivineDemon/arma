@@ -7,76 +7,176 @@
   "exit": "Natural-language objectives become concise, validated, traceable task contracts through independently configurable planning roles.",
   "tasks": {
     "P12.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define role-policy schema for classifier, requirements planner, acceptance planner, executor, lead, reviewer, researcher, council chair, curator and learner (provider/model/effort/budget/fallback).",
-      "proof": "Different roles independently configure models and inherit task caps; unsupported roles/options fail validation."
+      "proof": "Different roles independently configure models and inherit task caps; unsupported roles/options fail validation.",
+      "evidence": [
+        "crates/domain/src/routing.rs",
+        "crates/domain/src/config.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/tests/config.rs",
+        "crates/domain/tests/routing.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. RolePolicy.budget is inherit or a capped pico-USD ceiling, alongside preferred ModelRoute (provider, account, model), reasoning effort, and ordered fallbacks. Omitted budgets deserialize as inherit. effective_pico_usd adopts task_pico_usd when spend is capped and 0 under FreeOnly; Config::resolve rejects a role cap above that ceiling, including when a later layer lowers the task cap or switches to free-only. A cap equal to the task ceiling is kept. Unknown role names, duplicate roles, unknown preferred or fallback routes, effort without a preferred route, effort the model does not offer, unknown fields, and unsupported budget modes fail closed. One config gives classifier, reviewer, and executor different providers, models, efforts, budgets, and fallbacks. PStack BudgetTier stays a separate host label."
     },
     "P12.02": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement role invocation abstraction using native or direct adapter with strict structured-output schema and minimal context.",
-      "proof": "Fake responses show identical role output shape; use explicit configured eligible role route and existing quota reservation initially (automatic ranking arrives in P13); malformed output retried once under bounded policy, then escalated."
+      "proof": "Fake responses show identical role output shape; use explicit configured eligible role route and existing quota reservation initially (automatic ranking arrives in P13); malformed output retried once under bounded policy, then escalated.",
+      "evidence": [
+        "crates/engine/src/role_invoke.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/role_invoke.rs",
+        "crates/engine/Cargo.toml"
+      ],
+      "record": "Offline proof, 2026-12-06. invoke_role takes an explicit preferred or fallback ModelRoute and does not rank. Any other route, a descriptor missing Capability::StructuredOutput, or a reservation whose route or role disagrees is rejected before QuotaLedger::reserve and before the adapter. FakeRoleAdapter scripts for NativeAgent and DirectModel both return RoleInvocationOutput (role, route, adapter, payload, attempts) with the same JSON shape from the same body. The adapter sees only the objective, the role JSON Schema, the selected route, and reasoning effort when that route is preferred. Object schemas default additionalProperties to false. Each attempt reserves the caller hold (a retry gets a new id and the next round) and settles Reported after authorize_role_round, or NotExecuted if the adapter fails before a body. Invalid JSON or a schema miss is retried once, then RoleInvokeError::Escalated. A second successful body is accepted on that retry."
     },
     "P12.03": {
-      "done": false,
+      "done": true,
       "profile": "SL",
       "deliverable": "Implement deterministic task preflight (repo size/churn, task category, affected areas, prerequisites, available skills/tools, risk signals).",
-      "proof": "Mechanical tasks get cheap fast path; unknown or high-risk findings route to planning role."
+      "proof": "Mechanical tasks get cheap fast path; unknown or high-risk findings route to planning role.",
+      "evidence": [
+        "crates/intelligence/src/preflight.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/preflight.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. preflight reads only the objective plus a caller-supplied repo summary and skill/tool name lists (filled from discover_skills and ToolCatalog). It records file count, bytes, dirty-file churn, a keyword task category, affected path areas, prerequisites, catalogs, and risk signals. Known categories with no risk signal take PreflightRoute::FastPath. Unknown category, destructive/auth/irreversible keywords, dirty_file_count >= 200, or a repo at or above 8000 files or 80 MiB route to Role::RequirementsPlanner with an explicit rationale. No model calls."
     },
     "P12.04": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement dedicated classifier for complexity, risk, ambiguity, task type, dependencies, decomposition potential, confidence and uncertainty.",
-      "proof": "Curated labeled cases produce useful profiles; uncertain cases explicitly escalate, not assume low risk."
+      "proof": "Curated labeled cases produce useful profiles; uncertain cases explicitly escalate, not assume low risk.",
+      "evidence": [
+        "crates/intelligence/src/classifier.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/src/preflight.rs",
+        "crates/intelligence/tests/classifier.rs",
+        "tests/fixtures/classifier/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. classify_task builds a TaskProfile from the objective and an optional PreflightReport. It records complexity, risk, ambiguity, task type (migration and architecture refine preflight categories), dependencies, decomposition, confidence, and uncertainty. Assessed means the reading is trustworthy, including a confident high-risk reading, and is not a fast path. Conflicting signals escalate as ConflictingSignals and floor risk at high. A missing preflight report escalates as MissingSignals without inventing an empty repo, so risk stays unassessed. Unknown task type and high ambiguity need planning. Escalated profiles never use low risk, trivial complexity, or an atomic decomposition. The gold suite covers mechanical, feature, migration, architecture, ambiguous, high-risk, conflicting, and missing-signal cases. Hedged mechanical wording still needs planning when preflight would take the fast path. No model calls."
     },
     "P12.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement dedicated ETA estimator using task profile, historical comparable tasks, queue/concurrency, model latency, confidence interval and unknown fallback.",
-      "proof": "Evaluation measures calibration error; ETA updated with execution observations, not presented as a guarantee."
+      "proof": "Evaluation measures calibration error; ETA updated with execution observations, not presented as a guarantee.",
+      "evidence": [
+        "crates/intelligence/src/eta.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/eta.rs",
+        "tests/fixtures/eta/calibration.json"
+      ],
+      "record": "Offline proof, 2026-12-06. estimate_eta builds a provisional remaining-time range from a TaskProfile, comparable completed tasks (task type, complexity, risk), queue depth divided by concurrency, and measured model-round latency. guarantee is always false: the range is not a deadline. Fewer than three comparables, a spread wider than 6x, an escalated or unassessed profile, high or conflicting uncertainty, or zero concurrency returns EstimateKind::Unknown with a reason and no point. update_eta revises remaining time from elapsed milliseconds and remaining work without appending the observation to history and without raising confidence. calibration_error reports mean absolute percentage error and interval coverage; on the leave-one-out fixture both stay within the test bounds (error under 15%, coverage at least 75%). No model calls."
     },
     "P12.06": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement requirements formulation role producing user intent, must/should/out-of-scope constraints, scenarios, assumptions, dependencies and nonfunctional requirements.",
-      "proof": "Gold prompts and contradiction fixtures preserve original request and distinguish assumptions from user facts."
+      "proof": "Gold prompts and contradiction fixtures preserve original request and distinguish assumptions from user facts.",
+      "evidence": [
+        "crates/intelligence/src/requirements.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/requirements.rs",
+        "crates/engine/src/requirements.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/Cargo.toml",
+        "crates/engine/tests/requirements.rs",
+        "tests/fixtures/requirements/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. formulate_requirements invokes Role::RequirementsPlanner through invoke_role. The adapter sees the user request, an optional one-line task profile, and the requirements JSON Schema. RequirementsContract records user_intent, must/should/out_of_scope constraints grounded as user facts, scenarios, assumptions grounded as assumptions, dependencies, and nonfunctional requirements. original_request must equal the user text byte for byte; a rewrite, a dropped request, or a profile line copied into it is rejected and not repaired. Copying an assumption into a user constraint is rejected, including when only surrounding whitespace differs. A constraint labeled assumption fails the schema. Schema misses and those contradictions are retried once, then escalated. Gold prompts cover export, migration, ambiguous deletion, a newline-preserving typo fix, and a rename with no assumptions. Native and direct fakes return the same contract. No live model calls."
     },
     "P12.07": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement acceptance formulation role producing criterion IDs, specific observable outcomes, test methods, security/negative cases and required evidence.",
-      "proof": "Reject unverifiable/ambiguous criteria; link each testable criterion to requirement and include failed-condition tests."
+      "proof": "Reject unverifiable/ambiguous criteria; link each testable criterion to requirement and include failed-condition tests.",
+      "evidence": [
+        "crates/intelligence/src/acceptance.rs",
+        "crates/intelligence/src/requirements.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/acceptance.rs",
+        "crates/engine/src/acceptance.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/acceptance.rs",
+        "tests/fixtures/acceptance/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. formulate_acceptance invokes Role::AcceptancePlanner through invoke_role. The adapter sees a summary of must, should, scenario, and nonfunctional ids plus the acceptance JSON Schema, not the transcript, original request, assumptions, dependencies, or out-of-scope items. AcceptanceContract records stable criterion ids, a requirement_id, an observable outcome, a test method, and required evidence, plus failed_condition and security negative cases. accept_acceptance rejects the payload as given: outcomes such as works well or should be fast without a digit or quoted result, stub methods, and n/a evidence; a blank link; a link to an assumption, dependency, out-of-scope, or other unknown id; a negative case citing an unknown criterion; a repeated id; a criterion without a failed_condition case; and a security nonfunctional id without a security negative case on a criterion that cites it. A measured should-be-fast outcome under 200 ms is accepted. Schema misses and those rejections are retried once, then escalated. Native and direct fakes return the same contract. No live model calls."
     },
     "P12.08": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement requirements/criteria validators and coverage matrix; detect contradictions, missing criteria and objective drift.",
-      "proof": "Mutated plan drops a requirement and validation fails; user change supersedes prior version explicitly."
+      "proof": "Mutated plan drops a requirement and validation fails; user change supersedes prior version explicitly.",
+      "evidence": [
+        "crates/intelligence/src/contract_validate.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/contract_validate.rs",
+        "tests/fixtures/plan/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. validate_plan builds a coverage matrix from must, should, scenario, and nonfunctional ids to the criterion ids that cite them. It fails when a linkable requirement has no criterion, when a criterion cites an id outside that set, when a must matches or negates an out-of-scope item, when one must negates another, and when a criterion outcome negates a must. Failed-condition wording is not an outcome, so a negative case may say does not. A pinned PlanVersion is the objective baseline. Changing original_request or user_intent, or dropping a linkable requirement, fails unless a UserAmendment names that version, restates the candidate request and intent, and changes at least one of those from the prior version. An amendment does not excuse a missing criterion. PlanHistory::pin and PlanHistory::supersede append snapshots; recording an id that already exists leaves the stored text in place. The gold pair covers M1, S1, C1, and N1. Dropping S1 fails closed. A user amendment that removes S1 supersedes v1, validates against the new request, and leaves v1 readable with S1 still present. No model calls."
     },
     "P12.09": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement uncertainty-resolution policy: use code/docs/research and reversible assumptions before user clarification; gate irreversible/authorization decisions.",
-      "proof": "Tests: simple inferred defaults proceed, consequential ambiguous data deletion blocks with exact reason."
+      "proof": "Tests: simple inferred defaults proceed, consequential ambiguous data deletion blocks with exact reason.",
+      "evidence": [
+        "crates/intelligence/src/uncertainty.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/uncertainty.rs",
+        "tests/fixtures/uncertainty/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. resolve_uncertainty applies findings from code/docs/research, then reversible assumptions, then clarification. Destructive, auth, and irreversible objectives hard-gate even when findings or requirements assumptions exist. Simple mechanical defaults proceed with a recorded formatting-preservation assumption. Consequential ambiguous data deletion blocks with the exact reason AMBIGUOUS_DELETION_REASON. Authorization-gated work without an explicit user authorization statement blocks with MISSING_AUTHORIZATION_REASON. Gold cases cover typo defaults, ambiguous deletion, deletion with findings still blocked, research-resolved hedges, auth without authorization, and authorized deletion. No model calls."
     },
     "P12.10": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement planning fast path for trivial tasks with compact deterministic requirements/criteria; no mandatory three extra LLM calls.",
-      "proof": "Compare routing overhead on mechanical fixtures; configured role behavior invoked when task warrants and evidence recorded."
+      "proof": "Compare routing overhead on mechanical fixtures; configured role behavior invoked when task warrants and evidence recorded.",
+      "evidence": [
+        "crates/intelligence/src/plan_fast_path.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/plan_fast_path.rs",
+        "crates/engine/src/plan.rs",
+        "crates/engine/src/lib.rs",
+        "crates/engine/tests/plan.rs",
+        "tests/fixtures/plan_fast_path/gold.json"
+      ],
+      "record": "Offline proof, 2026-12-06. try_compact_plan builds compact RequirementsContract and AcceptanceContract only when preflight is FastPath for mechanical, docs, or test work; the contracts pass accept_requirements, accept_acceptance, and validate_plan. plan_task uses that path with role_invocations 0 and no adapter calls. Non-fast-path work invokes configured RequirementsPlanner then AcceptancePlanner, records both roles, and sets role_invocations to 2. Mechanical gold fixtures show zero role overhead; a feature fixture shows role planning evidence. No live model calls."
     },
     "P12.11": {
-      "done": false,
+      "done": true,
       "profile": "SL",
       "deliverable": "Persist task profile, role inputs/outputs, contracts and versioned amendments, with user-readable plan on demand.",
-      "proof": "Restart/replan never rewrites original objective; unfinished criteria retain IDs and evidence links."
+      "proof": "Restart/replan never rewrites original objective; unfinished criteria retain IDs and evidence links.",
+      "evidence": [
+        "crates/intelligence/src/plan_persist.rs",
+        "crates/intelligence/src/contract_validate.rs",
+        "crates/intelligence/src/lib.rs",
+        "crates/intelligence/tests/plan_persist.rs",
+        "crates/store/src/task_plan.rs",
+        "crates/store/src/migrations/0023.sql",
+        "crates/store/src/migrations.rs",
+        "crates/store/src/lib.rs",
+        "crates/store/src/state.rs",
+        "crates/store/tests/task_plan.rs"
+      ],
+      "record": "Offline proof, 2026-12-06. TaskPlanRecord freezes the first original_request as original_objective, stores profile, role I/O, PlanHistory, and CriterionProgress with evidence links. encode/decode round-trips keep unfinished criterion ids and links. refuse_objective_rewrite blocks a replan that changes the frozen objective without an amendment; supersede_with_amendment keeps prior versions readable and retains evidence on surviving criterion ids. render_user_plan emits a markdown plan on demand. Store migration 0023 task_plans saves opaque JSON by root task; reopen returns the exact payload. No model calls."
     },
     "P12.12": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "GATE P12: planner/acceptance audit.",
-      "proof": "Run representative prompts including trivial fix, feature, migration, architecture and ambiguous irreversible operation; prove independent role configuration plus bounded overhead."
+      "proof": "Run representative prompts including trivial fix, feature, migration, architecture and ambiguous irreversible operation; prove independent role configuration plus bounded overhead.",
+      "evidence": [
+        "crates/engine/tests/planner_acceptance_gate.rs",
+        "tests/fixtures/plan_gate/gold.json"
+      ],
+      "record": "Offline audit, 2026-12-06. One gate suite runs trivial fix, feature, migration, architecture, and ambiguous irreversible prompts. Trivial takes the planning fast path with 0 role invocations. Feature, migration, architecture, and ambiguous deletion invoke independently configured RequirementsPlanner (alpha/planner, medium, capped 40) then AcceptancePlanner (beta/acceptance, high, capped 25) for exactly 2 role rounds each. Produced contracts pass accept_requirements, accept_acceptance, and validate_plan with the original objective preserved. Uncertainty proceeds on trivial/feature/architecture, blocks migration with IRREVERSIBLE_GATE_REASON, and blocks ambiguous deletion with AMBIGUOUS_DELETION_REASON. Max role invocations per prompt is 2; total across role-planned prompts is 8. Fake adapters only; no live model calls."
     }
   }
 }

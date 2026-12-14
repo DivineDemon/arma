@@ -46,6 +46,8 @@ pub struct NativeEventIds {
 pub enum ProviderEventPayload {
     /// The provider acknowledged a turn and assigned its native ID.
     Started,
+    /// The provider compacted the active native context.
+    ContextCompacted,
     TextDelta {
         text: String,
     },

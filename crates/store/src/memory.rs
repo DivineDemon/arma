@@ -4,6 +4,18 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use crate::{Store, StoreError};
 
 impl Store {
+    /// Name of the recorded project in this project store.
+    pub fn memory_project_name(&self, project: ProjectId) -> Result<String, StoreError> {
+        self.check_memory_scope(project)?;
+        self.connection
+            .query_row(
+                "SELECT name FROM projects WHERE id = ?1",
+                [project.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
     pub(crate) fn verify_memory_evidence(&self, record: &MemoryRecord) -> Result<(), StoreError> {
         self.check_memory_scope(record.project)?;
         let evidence = &record.evidence;

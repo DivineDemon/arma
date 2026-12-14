@@ -1,0 +1,151 @@
+{
+  "cases": [
+    {
+      "id": "trivial-bounded-agent",
+      "profile": {
+        "task_type": "mechanical",
+        "complexity": "trivial",
+        "risk": "low",
+        "confidence": "high",
+        "uncertainty": "low",
+        "ambiguity": "clear",
+        "decomposition": "atomic",
+        "disposition": "assessed"
+      },
+      "expect_kind": "solo",
+      "expect_style": "direct",
+      "expect_agents": 1,
+      "reason_contains": [
+        "trivial complexity is one bounded agent",
+        "council is not warranted",
+        "swarm is not warranted",
+        "historical quality is unknown"
+      ],
+      "rejected": [
+        {
+          "kind": "decision_council",
+          "reason_contains": "council is not warranted"
+        },
+        {
+          "kind": "collaborative_swarm",
+          "reason_contains": "swarm is not warranted"
+        },
+        {
+          "kind": "competitive_execution",
+          "reason_contains": "competitive execution is not warranted"
+        }
+      ]
+    },
+    {
+      "id": "complex-explicit-dependencies",
+      "profile": {
+        "task_type": "feature",
+        "complexity": "high",
+        "risk": "elevated",
+        "confidence": "high",
+        "uncertainty": "low",
+        "ambiguity": "clear",
+        "decomposition": "parallel",
+        "disposition": "assessed"
+      },
+      "decomposition": {
+        "shape": "graph",
+        "reason": "explicit_dependencies",
+        "units": 3,
+        "dependency_edges": 1
+      },
+      "expect_kind": "dependency_graph",
+      "expect_style": "graph",
+      "expect_agents": 3,
+      "reason_contains": [
+        "explicit_dependencies",
+        "dependency graph is the simplest strategy that orders the units",
+        "graph coordination overhead is unknown",
+        "historical quality is unknown"
+      ],
+      "rejected": [
+        {
+          "kind": "decision_council",
+          "reason_contains": "council is not warranted"
+        },
+        {
+          "kind": "collaborative_swarm",
+          "reason_contains": "swarm is not warranted"
+        },
+        {
+          "kind": "competitive_execution",
+          "reason_contains": "competitive execution is not warranted"
+        }
+      ]
+    },
+    {
+      "id": "high-atomic-stays-solo",
+      "profile": {
+        "task_type": "feature",
+        "complexity": "high",
+        "risk": "elevated",
+        "confidence": "high",
+        "uncertainty": "low",
+        "ambiguity": "clear",
+        "decomposition": "atomic",
+        "disposition": "assessed"
+      },
+      "expect_kind": "solo",
+      "expect_style": "direct",
+      "expect_agents": 1,
+      "reason_contains": [
+        "complexity high stays one bounded agent without a dependency split or a revision signal",
+        "historical quality is unknown"
+      ],
+      "rejected": [
+        {
+          "kind": "dependency_graph",
+          "reason_contains": "a dependency graph is not warranted"
+        },
+        {
+          "kind": "decision_council",
+          "reason_contains": "council is not warranted"
+        },
+        {
+          "kind": "collaborative_swarm",
+          "reason_contains": "swarm is not warranted"
+        }
+      ]
+    },
+    {
+      "id": "moderate-uncertainty-loop",
+      "profile": {
+        "task_type": "feature",
+        "complexity": "moderate",
+        "risk": "elevated",
+        "confidence": "medium",
+        "uncertainty": "moderate",
+        "ambiguity": "partial",
+        "decomposition": "atomic",
+        "disposition": "assessed"
+      },
+      "expect_kind": "iterative_loop",
+      "expect_style": "loop",
+      "expect_agents": 1,
+      "reason_contains": [
+        "uncertainty moderate is not covered by one attempt",
+        "one bounded agent repeats until the revision stops",
+        "historical quality is unknown"
+      ],
+      "rejected": [
+        {
+          "kind": "decision_council",
+          "reason_contains": "council is not warranted"
+        },
+        {
+          "kind": "collaborative_swarm",
+          "reason_contains": "swarm is not warranted"
+        },
+        {
+          "kind": "dependency_graph",
+          "reason_contains": "a dependency graph is not warranted"
+        }
+      ]
+    }
+  ]
+}

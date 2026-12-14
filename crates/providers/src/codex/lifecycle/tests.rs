@@ -136,6 +136,44 @@ const TURN: &str = r#"
 "#;
 
 #[tokio::test]
+async fn reports_active_compaction_and_the_structured_context_limit() {
+    let adapter = adapter(
+        &account(),
+        &format!(r#"
+            {START}
+            {TURN}
+            printf '%s\n' \
+                '{{"method":"item/completed","params":{{"threadId":"thread-1","turnId":"foreign-turn","item":{{"type":"contextCompaction","id":"foreign"}}}}}}' \
+                '{{"method":"item/completed","params":{{"threadId":"thread-1","turnId":"turn-1","item":{{"type":"contextCompaction","id":"compaction"}}}}}}' \
+                '{{"method":"turn/completed","params":{{"threadId":"thread-1","turn":{{"id":"turn-1","status":"failed","error":{{"message":"upstream details","codexErrorInfo":"contextWindowExceeded"}}}}}}}}'
+        "#),
+    )
+    .await;
+    let opened = adapter
+        .open_session(session(SessionId::generate()))
+        .await
+        .unwrap();
+    let events = adapter
+        .stream_turn(turn(opened.id))
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(events.len(), 3);
+    let compaction = events[1].as_ref().unwrap();
+    assert_eq!(compaction.payload, ProviderEventPayload::ContextCompacted);
+    assert_eq!(
+        compaction.native.as_ref().unwrap().item.as_deref(),
+        Some("compaction")
+    );
+    assert!(matches!(
+        &events.last().unwrap().as_ref().unwrap().payload,
+        ProviderEventPayload::Error { failure: Some(failure), message, .. }
+            if failure.kind == FailureKind::ContextLimit && !message.contains("upstream details")
+    ));
+}
+
+#[tokio::test]
 async fn restart_resumes_the_recorded_thread_and_harness_lineage() {
     let account = account();
     let root = RootTaskId::generate();

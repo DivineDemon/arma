@@ -1,0 +1,2798 @@
+{
+  "pin": {
+    "source": "https://github.com/cursor/plugins",
+    "path": "pstack",
+    "version": "0.15.51",
+    "commit": "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb",
+    "commit_date": "2026-12-03T20:00:21-0600",
+    "commit_subject": "feat(pstack): add /no-prose skill, eval playbook controls, and /reframe recipe (#1422)",
+    "license": {
+      "spdx": "MIT",
+      "copyright": "Copyright (c) 2026 Lauren Tan",
+      "file": "LICENSE"
+    },
+    "author": "Lauren Tan",
+    "observed_at": "2026-12-06",
+    "method": "Sparse git fetch of commit aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb; inventory from local tree. No ports-only assumptions.",
+    "file_digests": {
+      "plugin.json": {
+        "sha256": "2c873f28bbb638662ccbf5fcd9600c26fe872b63eb04a1fb29e773fe4044a622",
+        "bytes": 619
+      },
+      ".cursor-plugin/plugin.json": {
+        "sha256": "3e01703abde9e1449ce20e3cc89d206c75462eeed91e70518895c57c997356d4",
+        "bytes": 722
+      },
+      "LICENSE": {
+        "sha256": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
+        "bytes": 1067
+      },
+      "README.md": {
+        "sha256": "d748ce1975d7055beb10d8c50af9801cd7c5867c94b597b51cce6650ef7fe688",
+        "bytes": 28946
+      },
+      "docs/harness/claude-code.md": {
+        "sha256": "289a9127a3597d7b3fbbe10c40aea4aea3f15cd5361a75be43806a07b96f634f",
+        "bytes": 6020
+      },
+      "docs/guide/01-setup.md": {
+        "sha256": "86f1343beb84df874b9f31b9ad53dc85852a68b004cd974fb37ee130f252de0c",
+        "bytes": 5601
+      },
+      "docs/guide/02-poteto-mode.md": {
+        "sha256": "264e3127a8fdfa6e3e2ac64645ae81e4f5fb8a3e6f00d5f98f7ffc528c8da8ff",
+        "bytes": 8678
+      },
+      "docs/guide/06-verify-and-ship.md": {
+        "sha256": "994366cec9bd2ad73e32ab3bcea516d0f063f848602efb32c51ebf801e526a8b",
+        "bytes": 13484
+      },
+      "docs/guide/08-principles.md": {
+        "sha256": "0b26b85292f0c09768abe727c9e92987dbf81f5b439a4871034c2fd1c4cb1723",
+        "bytes": 5868
+      },
+      "skills/setup-pstack/SKILL.md": {
+        "sha256": "9347e6a17d41c92fd9d57e689c63d81defbd63df18dbcd5e9858ab03de5994ea",
+        "bytes": 8751
+      },
+      "skills/poteto-mode/SKILL.md": {
+        "sha256": "7aa026dc1fad7db0ea1ff39171e6b768ee99d03a7f46d0b9cd38973511251d81",
+        "bytes": 11238
+      },
+      "agents/poteto-agent.md": {
+        "sha256": "369065b46c217a5898cb1a400652c3399449252f4d5dbf8937eb8d4922d3cf6b",
+        "bytes": 1350
+      },
+      "agents/comment-sicko.md": {
+        "sha256": "0fb37221ab2a9159714d38f1528898e82b9758b5750f244bbe2e575bb593a1de",
+        "bytes": 2219
+      }
+    },
+    "counts": {
+      "tree_entries_under_pstack": 787,
+      "skills": 60,
+      "playbooks": 22,
+      "principles": 24,
+      "agents": 2,
+      "guide_docs": 11,
+      "host_docs": 1
+    },
+    "generated_claude_code_tree": {
+      "path": "harness/pstack/claude-code",
+      "present_at_pin": true,
+      "version": "0.15.51",
+      "skill_count": 60,
+      "file_count": 629,
+      "includes_automations": false,
+      "includes_assets": false,
+      "license_sha256_matches_source": true,
+      "manifest": ".claude-plugin/plugin.json",
+      "note": "Generated install tree for Claude Code. Source of truth for content remains pstack/; regenerate with node scripts/generate-pstack-harness-trees.mjs."
+    }
+  },
+  "capabilities": {
+    "plugin_manifest": {
+      "agent_plugins_schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+      "cursor_plugin_manifest": ".cursor-plugin/plugin.json",
+      "fields_observed": [
+        "name",
+        "displayName",
+        "version",
+        "description",
+        "author",
+        "homepage",
+        "repository",
+        "license",
+        "logo",
+        "keywords",
+        "category",
+        "tags",
+        "skills",
+        "agents"
+      ]
+    },
+    "workflow_router": {
+      "entry_skill": "poteto-mode",
+      "playbook_count": 22,
+      "fallback_skill": "figure-it-out",
+      "disable_model_invocation": true
+    },
+    "principles": {
+      "count": 24,
+      "selection": "applicability index in poteto-mode; leaf SKILL.md required before citation",
+      "ids": [
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline"
+      ]
+    },
+    "skills": {
+      "count": 60,
+      "workflow": [
+        "architect",
+        "arena",
+        "automate-me",
+        "benchmark-checklist",
+        "blast-radius",
+        "bro",
+        "correct",
+        "create-formal-verification-skill",
+        "create-verification-skill",
+        "figure-it-out",
+        "how",
+        "in-your-own-words",
+        "interrogate",
+        "ketchup",
+        "ketchup-video",
+        "maintain-formal-verification-skill",
+        "maintain-verification-skill",
+        "make-bot-ui",
+        "no-comments",
+        "no-prose",
+        "poteto-help",
+        "poteto-mode",
+        "recall",
+        "reflect",
+        "reframe",
+        "setup-pstack",
+        "sharpen",
+        "show-me-your-work",
+        "statechart",
+        "swarm",
+        "tdd",
+        "teach",
+        "technical-writing",
+        "typescript-best-practices",
+        "unslop",
+        "why"
+      ],
+      "principle_skills": [
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline"
+      ],
+      "slash_only": [
+        "architect",
+        "arena",
+        "automate-me",
+        "benchmark-checklist",
+        "blast-radius",
+        "bro",
+        "correct",
+        "create-formal-verification-skill",
+        "create-verification-skill",
+        "figure-it-out",
+        "how",
+        "in-your-own-words",
+        "interrogate",
+        "ketchup",
+        "ketchup-video",
+        "maintain-formal-verification-skill",
+        "maintain-verification-skill",
+        "make-bot-ui",
+        "no-comments",
+        "no-prose",
+        "poteto-help",
+        "poteto-mode",
+        "principle-attack-the-premise",
+        "principle-boundary-discipline",
+        "principle-build-the-lever",
+        "principle-encode-lessons-in-structure",
+        "principle-exhaust-the-design-space",
+        "principle-experience-first",
+        "principle-explain-the-number",
+        "principle-fix-root-causes",
+        "principle-foundational-thinking",
+        "principle-guard-the-context-window",
+        "principle-laziness-protocol",
+        "principle-make-operations-idempotent",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-never-block-on-the-human",
+        "principle-outcome-oriented-execution",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-separate-before-serializing-shared-state",
+        "principle-sequence-verifiable-units",
+        "principle-subtract-before-you-add",
+        "principle-test-behavior-not-implementation",
+        "principle-type-system-discipline",
+        "recall",
+        "reflect",
+        "reframe",
+        "sharpen",
+        "show-me-your-work",
+        "statechart",
+        "swarm",
+        "tdd",
+        "teach",
+        "technical-writing",
+        "typescript-best-practices",
+        "unslop",
+        "why"
+      ]
+    },
+    "agents": {
+      "poteto-agent": "default code/helper delegate; model claude-opus-5-5-xhigh-fast; reads poteto-mode first",
+      "comment-sicko": "comment deletion specialist used by no-comments flow"
+    },
+    "setup": {
+      "skill": "setup-pstack",
+      "writes_cursor_rule": "~/.cursor/rules/pstack-models.mdc",
+      "writes_claude_rule": "~/.claude/rules/pstack-models.md",
+      "budgets": [
+        "large",
+        "medium",
+        "small"
+      ],
+      "role_labels": [
+        "feature, refactoring",
+        "bug-fix",
+        "perf-issue",
+        "hillclimb",
+        "judgment and prose",
+        "arena runners",
+        "arena cross-judge pool",
+        "swarm workers",
+        "interrogate reviewers"
+      ]
+    },
+    "verification_generators": {
+      "behavioral": "create-verification-skill \u2192 project-local verify-*",
+      "formal": "create-formal-verification-skill",
+      "maintain": [
+        "maintain-verification-skill",
+        "maintain-formal-verification-skill"
+      ]
+    },
+    "host_adapters": {
+      "cursor": "native plugin install via /add-plugin pstack; Task/AskQuestion/rules/.mdc",
+      "claude_code": "docs/harness/claude-code.md maps tools, models, paths; Cursor-only features skipped with explicit line"
+    },
+    "external_dependencies_observed": {
+      "cursor_team_kit": [
+        "/deslop",
+        "control-ui",
+        "control-cli"
+      ],
+      "note": "Referenced from poteto-mode non-negotiables; not vendored inside pstack. Harness must not assume availability."
+    },
+    "executable_tooling": {
+      "packages": [
+        {
+          "path": "skills/poteto-mode/scripts/package.json",
+          "name": "@cursor-skill/poteto-mode-tools",
+          "dependencies": {
+            "commander": "14.0.0"
+          },
+          "devDependencies": {
+            "bun-types": "latest",
+            "typescript": "latest"
+          },
+          "scripts": {
+            "test": "bun test watch-pr",
+            "typecheck": "tsc --project watch-pr/tsconfig.json --noEmit --strict"
+          }
+        },
+        {
+          "path": "skills/statechart/scripts/package.json",
+          "name": "@cursor-skill/statechart",
+          "dependencies": {},
+          "devDependencies": {
+            "fast-check": "4.5.3"
+          },
+          "scripts": {
+            "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+          }
+        }
+      ],
+      "shell": [
+        "skills/poteto-mode/scripts/worktree-audit.sh"
+      ]
+    },
+    "automations": {
+      "benny": "optional Cursor Automations package under automations/benny; Claude Code skips Automations"
+    },
+    "unsupported_or_host_specific": [
+      "Cursor Automations / SendToUser / Bugbot / built-in PR tool (Claude Code adapter skips)",
+      "Always-applied .mdc rules (Claude Code uses CLAUDE.md/AGENTS.md except pstack-models.md)",
+      "Custom Mode stickiness for /poteto-mode (Cursor Agents Window/CLI)",
+      "Cloud subagents (Claude Code maps environment:cloud \u2192 worktree isolation only)"
+    ]
+  },
+  "skills": [
+    {
+      "id": "architect",
+      "name": "architect",
+      "description": "Sketch types, signatures, and module structure before code, then stay in the loop while implementation fills in. Use for /architect, 'architect this', 'design this', or non-trivial work where jumping to code would lock in the wrong shape.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "arena"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "aea83d7aa109eb73402182701b14c289844663ad9c8f959fedbef2df66787ce0",
+      "bytes": 722
+    },
+    {
+      "id": "arena",
+      "name": "arena",
+      "description": "Spawn N parallel candidates at the same task, pick a base, graft the strongest parts of the losers into it. Use for /arena, 'arena this', 'throw it in the arena', or when one attempt at a non-trivial artifact would lock in the wrong shape.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "poteto-mode"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "24366948a9546dcb7dfc15a5cf7a4571edd917a8c1efef060b458a0fad608053",
+      "bytes": 4601
+    },
+    {
+      "id": "automate-me",
+      "name": "automate-me",
+      "description": "Use for \\\"automate me\\\", \\\"create/update/refresh my -mode skill\\\", \\\"turn/capture my preferences or working style into a skill\\\", or wanting agents to follow how the user works. Drafts or revises a personal -mode skill via create-skill + unslop, optionally pulling fresh evidence from recent transcri",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "poteto-mode",
+        "unslop"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "ffdb2db6d56b29518f50837d4e5d9194034bb3a767d77eb76efe82351ab1489c",
+      "bytes": 7270
+    },
+    {
+      "id": "benchmark-checklist",
+      "name": "benchmark-checklist",
+      "description": "Vet a perf measurement (limiter, tuning, limits, errors, repeatability, relevance, and whether the work happened) before you report or act on it. Use when you run a benchmark or report a speedup or regression you measured.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "5efd79495e3eebf3b53814861330fe812458212958f8f009492e866c329161f6",
+      "bytes": 4967
+    },
+    {
+      "id": "blast-radius",
+      "name": "blast-radius",
+      "description": "Find what a change could break somewhere else before it ships, beyond the diff, and prove the one fact it's safe because of by running real code instead of writing it up. Use for 'blast radius of X', 'what could this break', or reviewing a small diff you don't trust.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "4248d03e22365207d2e5f90c9542720f80a88a6b42fd542ef88dde3cf9f9223f",
+      "bytes": 3819
+    },
+    {
+      "id": "bro",
+      "name": "bro",
+      "description": "Restate the last message in plain human language, with no jargon.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "aa329d0ceeeecb6822a7174ad76bb07a7826a3c52ceb6a588dec4138815084bb",
+      "bytes": 267
+    },
+    {
+      "id": "correct",
+      "name": "correct",
+      "description": "Find the mistakes agents keep repeating in this repo and make each one impossible. Try architecture first, then types, then a lint whose error names the fix, then a test, and write docs last. Prove each check fails on a real past mistake. Repeat this each time the operator corrects you. Use for /cor",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "e347045d00c967a0b831ef883cc6ac79d21329aa10b5968637df95de7febf0ba",
+      "bytes": 2478
+    },
+    {
+      "id": "create-formal-verification-skill",
+      "name": "create-formal-verification-skill",
+      "description": "Generate a project-local skill that formally verifies the code where a bug costs the most and tests reach the least, in any language, with whichever verification tool fits. Use for /create-formal-verification-skill, \\\"model-check this race\\\", \\\"prove this invariant\\\", or when concurrency, retries, s",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "maintain-formal-verification-skill",
+        "statechart"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "30ef0ac27612ecd16fdc081112113221d673053cef3f8603db11932193861211",
+      "bytes": 5626
+    },
+    {
+      "id": "create-verification-skill",
+      "name": "create-verification-skill",
+      "description": "Generate a project-local verification skill that drives your app the way a user does \u2014 any language, framework, or platform. Use for /create-verification-skill, \\\"make a control skill for this repo\\\", or when a project has no scripted way to prove UI/CLI/service behavior.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "maintain-verification-skill"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "d353973547bf8ad8977eca645f4cd4feaed0d32f4b43d1448f906b0a76c4d694",
+      "bytes": 6533
+    },
+    {
+      "id": "figure-it-out",
+      "name": "figure-it-out",
+      "description": "Design an auditable playbook when no narrower one fits: a large migration, an ambitious multi-part change, or work a human reviews after stepping away. Scales rigor to the task, runs a hypothesis loop, and logs decisions. Use for /figure-it-out or 'figure it out'.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "architect",
+        "arena",
+        "poteto-mode",
+        "show-me-your-work"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "30693f2510b111128a6bae0d0ac35f97d972a30c0b84364dc87290b9fdc3b699",
+      "bytes": 4084
+    },
+    {
+      "id": "how",
+      "name": "how",
+      "description": "Use for \\\"how does X work\\\", code walkthroughs before changing something, and placement / ownership / layering questions (\\\"where should this live\\\", \\\"which package owns this\\\", \\\"is this the right layer\\\"). Explains subsystem architecture, runtime flow, onboarding mental models. Use why for motiva",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "23d5cc79a449b9838242e7af5563aa8a4f0417bab136bbcc054b4bebc7284680",
+      "bytes": 1207
+    },
+    {
+      "id": "in-your-own-words",
+      "name": "in-your-own-words",
+      "description": "Restate in your own words what you think the user's goals are and what problem they're trying to solve. Use for /in-your-own-words.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "fa8ba74e27d7be371dc270ec78bbf816411477d0dfab185356c861ac8dd413ad",
+      "bytes": 315
+    },
+    {
+      "id": "interrogate",
+      "name": "interrogate",
+      "description": "Use for \\\"interrogate\\\", \\\"adversarial review\\\", \\\"multi-model review\\\", \\\"challenge this\\\", \\\"stress test this code\\\", \\\"find blind spots\\\", or \\\"tear this apart\\\". Adversaries try to break a change or design, and only findings proven by a run survive.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "arena",
+        "in-your-own-words"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "3f3c2e9b8cf6b180dba9f32a4aff85e5691b09805232468e37a0ba45437a9984",
+      "bytes": 2314
+    },
+    {
+      "id": "ketchup",
+      "name": "ketchup",
+      "description": "Catch the user up on what changed in this chat since their last message, in plain words and small visuals. List every item waiting on them with what they need to decide it from the reply alone. Use for /ketchup.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "bro"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "f2923ffd14f6fc778f75a47aaed1f317fb5fd00b5701ca769d6446c74106dead",
+      "bytes": 6426
+    },
+    {
+      "id": "ketchup-video",
+      "name": "ketchup-video",
+      "description": "Catch the user up like /ketchup, with a short subtitled video of slides for what happened and the waiting calls as text under it. Use for /ketchup-video.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "ketchup"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "027aed9a01adf208aeac3a134f47d12f7c1e42d6fea03095aedc2bae58cdcfd1",
+      "bytes": 3887
+    },
+    {
+      "id": "maintain-formal-verification-skill",
+      "name": "maintain-formal-verification-skill",
+      "description": "Bring a project's formal verification back in line with the code after the code changes: find the commits that touched verified code, update the model, harness, or properties to describe the code as it is now, rerun, and say whether each failure is drift in the verification or a bug in the code. Use",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "create-formal-verification-skill"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "0c96f54293542d3818b68754562b338073958781a9684454611dca37592e2d2c",
+      "bytes": 7012
+    },
+    {
+      "id": "maintain-verification-skill",
+      "name": "maintain-verification-skill",
+      "description": "Periodic pass that keeps a project's verification skill and feature map honest: parallel source readers per feature, one live session driving every feature, at most one PR of proven corrections. Use for /maintain-verification-skill or \\\"audit the verify skill\\\".",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "create-verification-skill"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "515c0eaa054b3f6be1b1fb06f2c2f173c80fddb58bbcac57576f89c479bc68e8",
+      "bytes": 4922
+    },
+    {
+      "id": "make-bot-ui",
+      "name": "make-bot-ui",
+      "description": ">-",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "ad19d0bc6764287ec08c2521701974e7dac941f72e4d0fe81a24f4614494586f",
+      "bytes": 4649
+    },
+    {
+      "id": "no-comments",
+      "name": "no-comments",
+      "description": "Spawn Comment Sicko, fix accepted findings, and offer encodings for claimed constraints.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "architect",
+        "poteto-mode",
+        "principle-fix-root-causes",
+        "principle-redesign-from-first-principles",
+        "why"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "054a46f2662c725add02d9e0440d8dcb4351f3bd0afcf797acc22a501b527b54",
+      "bytes": 2668
+    },
+    {
+      "id": "no-prose",
+      "name": "no-prose",
+      "description": "Audit unstructured agent-facing prose, replace enforceable rules with code, types, lints, and tests, and prune remaining text by blinded ablation. Use for /no-prose.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "poteto-mode",
+        "principle-encode-lessons-in-structure"
+      ],
+      "playbooks_referenced": [
+        "eval"
+      ],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "95434ab1187858c5f8025a2186d8dbef1b0791d3ea184e246fc1e6b8bbb8d070",
+      "bytes": 4332
+    },
+    {
+      "id": "poteto-help",
+      "name": "poteto-help",
+      "description": "Guides users through pstack setup, /poteto-mode, and picking the skill, playbook, or principle for a task. Type /poteto-help with a question.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "architect",
+        "arena",
+        "automate-me",
+        "benchmark-checklist",
+        "blast-radius",
+        "bro",
+        "correct",
+        "create-formal-verification-skill",
+        "create-verification-skill",
+        "figure-it-out",
+        "how",
+        "in-your-own-words",
+        "interrogate",
+        "ketchup",
+        "ketchup-video",
+        "maintain-formal-verification-skill",
+        "maintain-verification-skill",
+        "make-bot-ui",
+        "no-comments",
+        "no-prose",
+        "poteto-mode",
+        "recall",
+        "reflect",
+        "reframe",
+        "setup-pstack",
+        "sharpen",
+        "show-me-your-work",
+        "statechart",
+        "swarm",
+        "tdd",
+        "teach",
+        "technical-writing",
+        "typescript-best-practices",
+        "unslop",
+        "why"
+      ],
+      "playbooks_referenced": [
+        "multi-phase-plan"
+      ],
+      "scripts": [],
+      "host_markers": [
+        "claude-code",
+        "cursor-paths"
+      ],
+      "sha256": "6fe8944414549949da1f4ae23935c7b238a24c54a35b77314ce30d1a40614412",
+      "bytes": 15960
+    },
+    {
+      "id": "poteto-mode",
+      "name": "poteto-mode",
+      "description": "poteto's agent style for concise, detailed responses, deliberate subagents, unslopped prose, simple code, and verified work. Use for poteto, /poteto-mode, or requests to work in this style.",
+      "frontmatter_keys": [
+        "color",
+        "description",
+        "disable-model-invocation",
+        "icon",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "architect",
+        "arena",
+        "benchmark-checklist",
+        "figure-it-out",
+        "interrogate",
+        "no-comments",
+        "principle-sequence-verifiable-units",
+        "setup-pstack",
+        "show-me-your-work",
+        "swarm",
+        "technical-writing",
+        "unslop"
+      ],
+      "playbooks_referenced": [
+        "prototype"
+      ],
+      "scripts": [
+        "scripts/bun.lock",
+        "scripts/package.json",
+        "scripts/worktree-audit.sh",
+        "scripts/bootstrap.ts",
+        "scripts/watch-pr/watch-pr",
+        "scripts/watch-pr/policy.test.ts",
+        "scripts/watch-pr/github.ts",
+        "scripts/watch-pr/types.compile.ts",
+        "scripts/watch-pr/cli.ts",
+        "scripts/watch-pr/github.test.ts",
+        "scripts/watch-pr/fakes.test-helper.ts",
+        "scripts/watch-pr/types.ts",
+        "scripts/watch-pr/policy.ts",
+        "scripts/watch-pr/tsconfig.json",
+        "scripts/watch-pr/render.ts",
+        "scripts/watch-pr/cli.test.ts"
+      ],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "7aa026dc1fad7db0ea1ff39171e6b768ee99d03a7f46d0b9cd38973511251d81",
+      "bytes": 11238
+    },
+    {
+      "id": "principle-attack-the-premise",
+      "name": "principle-attack-the-premise",
+      "description": "Apply when two or more fixes that share one premise have failed the same gate. Write the premise down and test it directly before you write another fix that assumes it.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "831e916c540f4b6b720b7472aeea6e6ef93996655e36cc2517221f6f2081b480",
+      "bytes": 958
+    },
+    {
+      "id": "principle-boundary-discipline",
+      "name": "principle-boundary-discipline",
+      "description": "Apply when wiring validation, error handling, or framework adapters. Concentrate guards at system boundaries (CLI, config, network, external APIs); trust internal types and keep business logic in pure functions.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "c02c26cca3906bfd57829535f8fa7ee9e00df037b4dbb24e5f85ec9e12710b48",
+      "bytes": 911
+    },
+    {
+      "id": "principle-build-the-lever",
+      "name": "principle-build-the-lever",
+      "description": "Apply to any non-trivial work, not just bulk work: edits, migrations, analyses, checks. Build the tool that does it or proves it (codemod, script, generator, or a skill your subagents follow) instead of working by hand. The tool is the artifact a reviewer can rerun.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "753d81cf9ca2a4e9d1f057429f0c63c9c622e6022dd877ec97ec15f442076aac",
+      "bytes": 1127
+    },
+    {
+      "id": "principle-encode-lessons-in-structure",
+      "name": "principle-encode-lessons-in-structure",
+      "description": "Apply when you catch yourself writing the same instruction a second time, or notice a recurring correction. Encode the rule as a lint, metadata flag, runtime check, or script instead of more text.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "228963799189f481827d6f28065f278bc2008ffa37030b1234cbd5814d36b9e9",
+      "bytes": 558
+    },
+    {
+      "id": "principle-exhaust-the-design-space",
+      "name": "principle-exhaust-the-design-space",
+      "description": "Apply when facing a novel UI interaction or architectural decision with no precedent in the codebase. Build 2-3 competing prototypes and compare side by side before committing.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "2de83d99f93f60ec6313455b0bc9aa9f0bfb93dd59f414f403691322db00d4db",
+      "bytes": 395
+    },
+    {
+      "id": "principle-experience-first",
+      "name": "principle-experience-first",
+      "description": "Apply when product, UX, or feature-scope tradeoffs come up. Choose user delight over implementation convenience; ship fewer polished features over more rough ones.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "58903529d733b1c1a7c9ccf127d45ef3c7d0d9f0b81164a4dc6b80efe6f2912b",
+      "bytes": 1184
+    },
+    {
+      "id": "principle-explain-the-number",
+      "name": "principle-explain-the-number",
+      "description": "Apply before you measure, and before you trust, report, or act on a number you measured: a speedup, a regression, a throughput, a latency, or an eval result. Find what limits it, and rule out that it measured something other than the work you think.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "benchmark-checklist"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "e6a3f00991f4949cf18a0b5c77dd3126ca4402b8553f88c9c7905e577512676e",
+      "bytes": 1200
+    },
+    {
+      "id": "principle-fix-root-causes",
+      "name": "principle-fix-root-causes",
+      "description": "Apply when debugging. Trace each symptom back to the first place the system went wrong and fix it there. A guard is a fix only when the state it handles is legitimate.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "79afd7e67d8951203231f6f1ccfc7b4a1f30d8d6cdb68e92755c80012414dbeb",
+      "bytes": 1060
+    },
+    {
+      "id": "principle-foundational-thinking",
+      "name": "principle-foundational-thinking",
+      "description": "Apply before writing logic: choosing core types and data structures, sequencing scaffold-vs-feature work, asking what concurrent actors share. Get the data structures right so downstream code becomes obvious.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "5c63eecf4b83ea5a99eda7a95a96cac0929d2dce7393d7089c83917bc12cf820",
+      "bytes": 807
+    },
+    {
+      "id": "principle-guard-the-context-window",
+      "name": "principle-guard-the-context-window",
+      "description": "Apply when context is filling up: large outputs, long files, repeated reads, fan-out planning. Route bulk to subagents; keep summaries in the main thread, not raw payloads.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "af0b9dd70b43628ce4a59a4d332e9d9ad055084e460f430e7a757495c627e81a",
+      "bytes": 519
+    },
+    {
+      "id": "principle-laziness-protocol",
+      "name": "principle-laziness-protocol",
+      "description": "Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. Bias toward deletion and the smallest change that solves the problem.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "1be6e7a435f26a75a76eb848b9c3d611b9977d0f5822361753244da25ca3ca45",
+      "bytes": 552
+    },
+    {
+      "id": "principle-make-operations-idempotent",
+      "name": "principle-make-operations-idempotent",
+      "description": "Apply when designing commands, lifecycle steps, or processing loops that run amid crashes, restarts, and retries. Converge to the same end state regardless of partial prior runs.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "76ad0a99b6ff2a05a159accfeee48412d62f62774eb8d05bbff26a1f3aa3eab5",
+      "bytes": 1052
+    },
+    {
+      "id": "principle-migrate-callers-then-delete-legacy-apis",
+      "name": "principle-migrate-callers-then-delete-legacy-apis",
+      "description": "Apply when introducing a new internal API while old callers still exist. Migrate callers and delete the old API in the same wave instead of preserving compatibility layers.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "580ad9bb1a0994ecb924321ba49efc38a2f85c64e22c76fb133f57a78272a2e6",
+      "bytes": 637
+    },
+    {
+      "id": "principle-minimize-reader-load",
+      "name": "principle-minimize-reader-load",
+      "description": "Apply when reviewing or shaping code that's hard to trace. Count layers between question and answer, and hidden state in the reader's head; collapse one-caller wrappers and shrink mutable scope.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "22d27deffb0a3726858d0d4b02d71acd4a3eb4d44e218bc89b66e49dc9823937",
+      "bytes": 1004
+    },
+    {
+      "id": "principle-model-the-domain",
+      "name": "principle-model-the-domain",
+      "description": "Apply when writing stateful logic, or when code branches a lot or repeats a shape assumption across files.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "97c6214dc6a18b93177dda6429185a8640878b36ddee6ec9400c23a0eb9be2d8",
+      "bytes": 1035
+    },
+    {
+      "id": "principle-never-block-on-the-human",
+      "name": "principle-never-block-on-the-human",
+      "description": "Apply when tempted to ask 'should I do X?' on reversible work.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "05030a7a083c337676f793881b4e93cd218e8f1dd676529f56e6ac1d3efb8d1f",
+      "bytes": 910
+    },
+    {
+      "id": "principle-outcome-oriented-execution",
+      "name": "principle-outcome-oriented-execution",
+      "description": "Apply during planned rewrites and migrations with explicit phase boundaries. Converge on the target architecture; don't preserve smooth intermediate states with throwaway compatibility code.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "10eb91633aa570355ba4bb37088fcade2b22e498df7a58edc749e65bc5a78e2d",
+      "bytes": 1078
+    },
+    {
+      "id": "principle-prove-it-works",
+      "name": "principle-prove-it-works",
+      "description": "Apply after completing a task, before declaring done. Verify against the real artifact (run the feature, read the actual value, inspect the diff), not a proxy, self-report, or 'it compiles.'",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "3d6c482e341974cfcb8d19ebf66fb1d4274d8673af35e36d3c231a6aa9e03f25",
+      "bytes": 768
+    },
+    {
+      "id": "principle-redesign-from-first-principles",
+      "name": "principle-redesign-from-first-principles",
+      "description": "Apply when integrating a new requirement into an existing design.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "170e0a658783e43fee8ec5a8c2422a4abb8f69cef621dd1819a95910b8207034",
+      "bytes": 758
+    },
+    {
+      "id": "principle-separate-before-serializing-shared-state",
+      "name": "principle-separate-before-serializing-shared-state",
+      "description": "Apply when concurrent actors might write to the same file, branch, key, or state object. Eliminate the sharing first; serialize structurally only when one shared writer is a real invariant.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "2e5625d686b657e0b607c329fd8043bf50261b808239308fe4c6776e2817e95a",
+      "bytes": 947
+    },
+    {
+      "id": "principle-sequence-verifiable-units",
+      "name": "principle-sequence-verifiable-units",
+      "description": "Apply to multi-step work (sweeps, migrations, runs of similar edits) and to how you stack commits and PRs. Break work into small units that each end in a verifiable state, check each before the next, and order delivery so the sequence proves itself to a reviewer.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "ab0cc331cf317c07bb0ed6dd13ee9f618338b36e4e851521977bc5c4a8d429e1",
+      "bytes": 883
+    },
+    {
+      "id": "principle-subtract-before-you-add",
+      "name": "principle-subtract-before-you-add",
+      "description": "Apply when sequencing an addition, refactor, or rewrite. Remove dead code, redundant validators, and stub references first, then build on the simpler base.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "8c93bb9d1a7f38e2ef37655d93f0e790fa59903105af3d500cc8a663ebe45f3f",
+      "bytes": 909
+    },
+    {
+      "id": "principle-test-behavior-not-implementation",
+      "name": "principle-test-behavior-not-implementation",
+      "description": "Apply when you write, change, or keep a test. Assert what the code's users can observe, so that the test fails when that behavior breaks and keeps passing when only the internals change.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "42afc1a2c7176363b6410cfde06a9fd3e96f5022ba86bdb8de4838ad65c2442d",
+      "bytes": 1408
+    },
+    {
+      "id": "principle-type-system-discipline",
+      "name": "principle-type-system-discipline",
+      "description": "Apply when designing types, reviewing a function signature, or writing code in any statically-typed language. Make illegal states unrepresentable, brand semantic primitives, parse external data at boundaries, exhaust variants, derive from authoritative schemas.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "typescript-best-practices"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "9cd1ce345bc9d666c73c64c89c89164217b659aa4c4dde5600cbbe6f6e775461",
+      "bytes": 1036
+    },
+    {
+      "id": "recall",
+      "name": "recall",
+      "description": "Reconstruct your recent working context from your own chat history, live state, and the shared record (user reports, prior fixes, incidents), then hand back a tight current-state brief. Use for 'recall my work on X', 'catch me up', 'what have I been working on', 'where did I leave off', before start",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "poteto-mode",
+        "unslop"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "1f4eda450650a7bd3948f44489a94f6c692f6a14ab9ce56ab9ed6f60c50e2258",
+      "bytes": 5176
+    },
+    {
+      "id": "reflect",
+      "name": "reflect",
+      "description": "Mine the active transcript for durable learnings and route each to a concrete edit on an existing skill. Use when the user says reflect.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "6f6952f91514dc86257830da93a446c732a1af906f6acd5e5783dc587a29031e",
+      "bytes": 1396
+    },
+    {
+      "id": "reframe",
+      "name": "reframe",
+      "description": "Teach the expert words for what the operator is building, borrow words from neighboring fields that solved the same problem, then rewrite their description with them. Use for /reframe.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "1e2e8a11da838c9169dae6fb71257041cf4e91d58862d1629354648b9bd458f3",
+      "bytes": 1330
+    },
+    {
+      "id": "setup-pstack",
+      "name": "setup-pstack",
+      "description": "Configure which models pstack uses per role and at what reasoning budget. Detects your available models and writes an always-applied rule that overrides the skill defaults. Use for /setup-pstack, \"configure pstack models\", \"pstack budget\", or changing pstack's model choices.",
+      "frontmatter_keys": [
+        "description",
+        "name"
+      ],
+      "disable_model_invocation": false,
+      "referenced_skills": [
+        "arena",
+        "create-formal-verification-skill",
+        "create-verification-skill"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "9347e6a17d41c92fd9d57e689c63d81defbd63df18dbcd5e9858ab03de5994ea",
+      "bytes": 8751
+    },
+    {
+      "id": "sharpen",
+      "name": "sharpen",
+      "description": "Make a task deeper, not bigger, then rewrite the prompt. Use for /sharpen.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "aac4f8e6a1ffd70e3763314db37d3c2eb0cfea08bc63e98907aca6dae0343031",
+      "bytes": 816
+    },
+    {
+      "id": "show-me-your-work",
+      "name": "show-me-your-work",
+      "description": "Keep a reviewable decision trail for long-running or unattended work: a TSV log with one row per decision (what, why, evidence, result). Local by default; commit it when a reviewer needs the trail to trust the result. Use for /show-me-your-work, autonomous or multi-phase runs, or work a human review",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "poteto-mode",
+        "unslop"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [
+        "scripts/log.sh"
+      ],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "ec29326ac20515f2941198205bec615320a55b21659692e19650530dbf217bde",
+      "bytes": 6522
+    },
+    {
+      "id": "statechart",
+      "name": "statechart",
+      "description": "Check a TLA+ model with TLC or a Lean 4 proof and draw it as Mermaid. Report shortest bug paths for TLA+, and plain-English lemma graphs, proof trees, gaps, failing steps, native code, and custom axioms for Lean 4. Use for /statechart.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [
+        "scripts/janitor.ts",
+        "scripts/pipeline.ts",
+        "scripts/kill.ts",
+        "scripts/statechart",
+        "scripts/ir.ts",
+        "scripts/statechart.ts",
+        "scripts/package.json",
+        "scripts/tsconfig.json",
+        "scripts/run.ts",
+        "scripts/worker.ts",
+        "scripts/lean/toolchain.ts",
+        "scripts/lean/Extract.lean",
+        "scripts/lean/pipeline.ts",
+        "scripts/lean/ir.ts",
+        "scripts/lean/run.ts",
+        "scripts/test/lean-attribute.test.ts",
+        "scripts/test/chart.test.ts",
+        "scripts/test/pipeline.test.ts",
+        "scripts/test/messages.test.ts",
+        "scripts/test/ConfigOracle.java",
+        "scripts/test/differential.test.ts",
+        "scripts/test/tlc-out.test.ts",
+        "scripts/test/plain-tlc.test.ts",
+        "scripts/test/config-fuzz.test.ts",
+        "scripts/test/lean-live.test.ts",
+        "scripts/test/lean-render.test.ts",
+        "scripts/test/lean-cli.test.ts",
+        "scripts/test/lean-steps.test.ts",
+        "scripts/test/lean-deps.test.ts",
+        "scripts/test/lean-view.test.ts",
+        "scripts/test/corpus.test.ts",
+        "scripts/test/tlc.ts",
+        "scripts/test/render.test.ts",
+        "scripts/test/drawn.ts",
+        "scripts/test/cli.test.ts",
+        "scripts/test/labels.ts",
+        "scripts/test/java.ts",
+        "scripts/frontends/verdict.ts",
+        "scripts/frontends/dot.ts",
+        "scripts/frontends/value.ts",
+        "scripts/frontends/messages.ts",
+        "scripts/frontends/view.ts",
+        "scripts/frontends/marks.ts",
+        "scripts/frontends/spec.ts",
+        "scripts/frontends/config.ts",
+        "scripts/frontends/trace.ts",
+        "scripts/backends/report.ts",
+        "scripts/backends/plain-text.ts",
+        "scripts/backends/mermaid.ts",
+        "scripts/backends/cfg.ts",
+        "scripts/passes/loop-check.ts",
+        "scripts/passes/label.ts",
+        "scripts/passes/annotate.ts",
+        "scripts/passes/region-check.ts",
+        "scripts/passes/regions.ts",
+        "scripts/passes/lift.ts",
+        "scripts/passes/paths.ts",
+        "scripts/passes/reach.ts",
+        "scripts/test/charts/Escapes.mmd",
+        "scripts/test/charts/Phases.mmd",
+        "scripts/test/charts/Braces.mmd",
+        "scripts/test/grid/sany.out",
+        "scripts/test/grid/Grid.cfg",
+        "scripts/test/grid/Grid.tla",
+        "scripts/test/corpus/CounterInstance/chart.mmd",
+        "scripts/test/corpus/CounterInstance/verdict-1.exit",
+        "scripts/test/corpus/CounterInstance/ChartRun.out",
+        "scripts/test/corpus/CounterInstance/report.md",
+        "scripts/test/corpus/CounterInstance/sany.out",
+        "scripts/test/corpus/CounterInstance/CounterInstance.cfg",
+        "scripts/test/corpus/CounterInstance/CounterSteps.tla",
+        "scripts/test/corpus/CounterInstance/verdict-1.out",
+        "scripts/test/corpus/CounterInstance/CounterInstance.tla",
+        "scripts/test/corpus/CounterInstance/graph.dot",
+        "scripts/test/corpus/SpacedNames/chart.mmd",
+        "scripts/test/corpus/SpacedNames/verdict-1.exit",
+        "scripts/test/corpus/SpacedNames/SpacedNames.cfg",
+        "scripts/test/corpus/SpacedNames/ChartRun.out",
+        "scripts/test/corpus/SpacedNames/report.md",
+        "scripts/test/corpus/SpacedNames/sany.out",
+        "scripts/test/corpus/SpacedNames/verdict-2.out",
+        "scripts/test/corpus/SpacedNames/verdict-1.out",
+        "scripts/test/corpus/SpacedNames/SpacedNames.tla",
+        "scripts/test/corpus/SpacedNames/graph.dot",
+        "scripts/test/corpus/SpacedNames/verdict-2.exit",
+        "scripts/test/corpus/MediaPlayer/chart.mmd",
+        "scripts/test/corpus/MediaPlayer/verdict-1.exit",
+        "scripts/test/corpus/MediaPlayer/MediaPlayer.tla",
+        "scripts/test/corpus/MediaPlayer/ChartRun.out",
+        "scripts/test/corpus/MediaPlayer/view.mjs",
+        "scripts/test/corpus/MediaPlayer/report.md",
+        "scripts/test/corpus/MediaPlayer/sany.out",
+        "scripts/test/corpus/MediaPlayer/verdict-2.out",
+        "scripts/test/corpus/MediaPlayer/verdict-1.out",
+        "scripts/test/corpus/MediaPlayer/MediaPlayer.cfg",
+        "scripts/test/corpus/MediaPlayer/graph.dot",
+        "scripts/test/corpus/CounterInitPastHolds/chart.mmd",
+        "scripts/test/corpus/CounterInitPastHolds/CounterInitPastHolds.tla",
+        "scripts/test/corpus/CounterInitPastHolds/ChartRun.out",
+        "scripts/test/corpus/CounterInitPastHolds/report.md",
+        "scripts/test/corpus/CounterInitPastHolds/sany.out",
+        "scripts/test/corpus/CounterInitPastHolds/verdict-1.out",
+        "scripts/test/corpus/CounterInitPastHolds/graph.dot",
+        "scripts/test/corpus/CounterInitPastHolds/CounterInitPastHolds.cfg",
+        "scripts/test/corpus/CounterTie/chart.mmd",
+        "scripts/test/corpus/CounterTie/verdict-1.exit",
+        "scripts/test/corpus/CounterTie/ChartRun.out",
+        "scripts/test/corpus/CounterTie/verdict-4.out",
+        "scripts/test/corpus/CounterTie/report.md",
+        "scripts/test/corpus/CounterTie/sany.out",
+        "scripts/test/corpus/CounterTie/verdict-2.out",
+        "scripts/test/corpus/CounterTie/verdict-3.out",
+        "scripts/test/corpus/CounterTie/verdict-1.out",
+        "scripts/test/corpus/CounterTie/CounterTie.tla",
+        "scripts/test/corpus/CounterTie/CounterTie.cfg",
+        "scripts/test/corpus/CounterTie/verdict-3.exit",
+        "scripts/test/corpus/CounterTie/graph.dot",
+        "scripts/test/corpus/CounterTie/verdict-2.exit",
+        "scripts/test/corpus/MediaPlayerProps/chart.mmd",
+        "scripts/test/corpus/MediaPlayerProps/verdict-1.exit",
+        "scripts/test/corpus/MediaPlayerProps/MediaPlayer.tla",
+        "scripts/test/corpus/MediaPlayerProps/ChartRun.out",
+        "scripts/test/corpus/MediaPlayerProps/view.mjs",
+        "scripts/test/corpus/MediaPlayerProps/verdict-4.out",
+        "scripts/test/corpus/MediaPlayerProps/report.md",
+        "scripts/test/corpus/MediaPlayerProps/sany.out",
+        "scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.tla",
+        "scripts/test/corpus/MediaPlayerProps/verdict-5.out",
+        "scripts/test/corpus/MediaPlayerProps/verdict-6.out",
+        "scripts/test/corpus/MediaPlayerProps/verdict-2.out",
+        "scripts/test/corpus/MediaPlayerProps/verdict-3.out",
+        "scripts/test/corpus/MediaPlayerProps/verdict-1.out",
+        "scripts/test/corpus/MediaPlayerProps/verdict-5.exit",
+        "scripts/test/corpus/MediaPlayerProps/MediaPlayerProps.cfg",
+        "scripts/test/corpus/MediaPlayerProps/verdict-4.exit",
+        "scripts/test/corpus/MediaPlayerProps/graph.dot",
+        "scripts/test/corpus/CounterDeadlock/chart.mmd",
+        "scripts/test/corpus/CounterDeadlock/verdict-1.exit",
+        "scripts/test/corpus/CounterDeadlock/CounterDeadlock.tla",
+        "scripts/test/corpus/CounterDeadlock/ChartRun.out",
+        "scripts/test/corpus/CounterDeadlock/report.md",
+        "scripts/test/corpus/CounterDeadlock/sany.out",
+        "scripts/test/corpus/CounterDeadlock/verdict-2.out",
+        "scripts/test/corpus/CounterDeadlock/verdict-1.out",
+        "scripts/test/corpus/CounterDeadlock/graph.dot",
+        "scripts/test/corpus/CounterDeadlock/verdict-2.exit",
+        "scripts/test/corpus/CounterDeadlock/CounterDeadlock.cfg",
+        "scripts/test/corpus/LoginGuarded/chart.mmd",
+        "scripts/test/corpus/LoginGuarded/ChartRun.out",
+        "scripts/test/corpus/LoginGuarded/view.mjs",
+        "scripts/test/corpus/LoginGuarded/LoginGuarded.tla",
+        "scripts/test/corpus/LoginGuarded/report.md",
+        "scripts/test/corpus/LoginGuarded/sany.out",
+        "scripts/test/corpus/LoginGuarded/verdict-1.out",
+        "scripts/test/corpus/LoginGuarded/LoginGuarded.cfg",
+        "scripts/test/corpus/LoginGuarded/graph.dot",
+        "scripts/test/corpus/HiddenClock/chart.mmd",
+        "scripts/test/corpus/HiddenClock/verdict-1.exit",
+        "scripts/test/corpus/HiddenClock/HiddenClock.tla",
+        "scripts/test/corpus/HiddenClock/ChartRun.out",
+        "scripts/test/corpus/HiddenClock/report.md",
+        "scripts/test/corpus/HiddenClock/sany.out",
+        "scripts/test/corpus/HiddenClock/verdict-1.out",
+        "scripts/test/corpus/HiddenClock/HiddenClock.cfg",
+        "scripts/test/corpus/HiddenClock/graph.dot",
+        "scripts/test/corpus/FirstRule/chart.mmd",
+        "scripts/test/corpus/FirstRule/verdict-1.exit",
+        "scripts/test/corpus/FirstRule/FirstRule.cfg",
+        "scripts/test/corpus/FirstRule/ChartRun.out",
+        "scripts/test/corpus/FirstRule/verdict-4.out",
+        "scripts/test/corpus/FirstRule/report.md",
+        "scripts/test/corpus/FirstRule/sany.out",
+        "scripts/test/corpus/FirstRule/verdict-2.out",
+        "scripts/test/corpus/FirstRule/verdict-3.out",
+        "scripts/test/corpus/FirstRule/verdict-1.out",
+        "scripts/test/corpus/FirstRule/verdict-4.exit",
+        "scripts/test/corpus/FirstRule/verdict-3.exit",
+        "scripts/test/corpus/FirstRule/FirstRule.tla",
+        "scripts/test/corpus/FirstRule/graph.dot",
+        "scripts/test/corpus/FirstRule/verdict-2.exit",
+        "scripts/test/corpus/CounterRules/chart.mmd",
+        "scripts/test/corpus/CounterRules/verdict-1.exit",
+        "scripts/test/corpus/CounterRules/ChartRun.out",
+        "scripts/test/corpus/CounterRules/verdict-4.out",
+        "scripts/test/corpus/CounterRules/report.md",
+        "scripts/test/corpus/CounterRules/sany.out",
+        "scripts/test/corpus/CounterRules/verdict-2.out",
+        "scripts/test/corpus/CounterRules/CounterRules.tla",
+        "scripts/test/corpus/CounterRules/verdict-3.out",
+        "scripts/test/corpus/CounterRules/verdict-1.out",
+        "scripts/test/corpus/CounterRules/CounterRules.cfg",
+        "scripts/test/corpus/CounterRules/verdict-3.exit",
+        "scripts/test/corpus/CounterRules/graph.dot",
+        "scripts/test/corpus/CounterRules/Moves.tla",
+        "scripts/test/corpus/CounterRules/verdict-2.exit",
+        "scripts/test/corpus/CounterFan/chart.mmd",
+        "scripts/test/corpus/CounterFan/verdict-1.exit",
+        "scripts/test/corpus/CounterFan/ChartRun.out",
+        "scripts/test/corpus/CounterFan/report.md",
+        "scripts/test/corpus/CounterFan/sany.out",
+        "scripts/test/corpus/CounterFan/CounterFan.cfg",
+        "scripts/test/corpus/CounterFan/verdict-2.out",
+        "scripts/test/corpus/CounterFan/verdict-1.out",
+        "scripts/test/corpus/CounterFan/CounterFan.tla",
+        "scripts/test/corpus/CounterFan/graph.dot",
+        "scripts/test/corpus/CounterAction/chart.mmd",
+        "scripts/test/corpus/CounterAction/verdict-1.exit",
+        "scripts/test/corpus/CounterAction/ChartRun.out",
+        "scripts/test/corpus/CounterAction/report.md",
+        "scripts/test/corpus/CounterAction/CounterAction.cfg",
+        "scripts/test/corpus/CounterAction/sany.out",
+        "scripts/test/corpus/CounterAction/verdict-2.out",
+        "scripts/test/corpus/CounterAction/verdict-3.out",
+        "scripts/test/corpus/CounterAction/verdict-1.out",
+        "scripts/test/corpus/CounterAction/CounterAction.tla",
+        "scripts/test/corpus/CounterAction/graph.dot",
+        "scripts/test/corpus/CounterAction/verdict-2.exit",
+        "scripts/test/corpus/DieHard/chart.mmd",
+        "scripts/test/corpus/DieHard/verdict-1.exit",
+        "scripts/test/corpus/DieHard/ChartRun.out",
+        "scripts/test/corpus/DieHard/DieHard.tla",
+        "scripts/test/corpus/DieHard/report.md",
+        "scripts/test/corpus/DieHard/sany.out",
+        "scripts/test/corpus/DieHard/verdict-2.out",
+        "scripts/test/corpus/DieHard/verdict-1.out",
+        "scripts/test/corpus/DieHard/graph.dot",
+        "scripts/test/corpus/DieHard/DieHard.cfg",
+        "scripts/test/corpus/Shadow/chart.mmd",
+        "scripts/test/corpus/Shadow/ChartRun.out",
+        "scripts/test/corpus/Shadow/Shadow.tla",
+        "scripts/test/corpus/Shadow/report.md",
+        "scripts/test/corpus/Shadow/sany.out",
+        "scripts/test/corpus/Shadow/ShadowLib.tla",
+        "scripts/test/corpus/Shadow/verdict-1.out",
+        "scripts/test/corpus/Shadow/ShadowSub.tla",
+        "scripts/test/corpus/Shadow/Shadow.cfg",
+        "scripts/test/corpus/Shadow/graph.dot",
+        "scripts/test/corpus/CounterGuard/chart.mmd",
+        "scripts/test/corpus/CounterGuard/verdict-1.exit",
+        "scripts/test/corpus/CounterGuard/CounterGuard.tla",
+        "scripts/test/corpus/CounterGuard/ChartRun.out",
+        "scripts/test/corpus/CounterGuard/report.md",
+        "scripts/test/corpus/CounterGuard/sany.out",
+        "scripts/test/corpus/CounterGuard/verdict-2.out",
+        "scripts/test/corpus/CounterGuard/verdict-1.out",
+        "scripts/test/corpus/CounterGuard/ChartRun.exit",
+        "scripts/test/corpus/CounterGuard/graph.dot",
+        "scripts/test/corpus/CounterGuard/CounterGuard.cfg",
+        "scripts/test/corpus/CounterGuard/verdict-2.exit",
+        "scripts/test/corpus/CounterStop/chart.mmd",
+        "scripts/test/corpus/CounterStop/ChartRun.out",
+        "scripts/test/corpus/CounterStop/CounterStop.tla",
+        "scripts/test/corpus/CounterStop/report.md",
+        "scripts/test/corpus/CounterStop/sany.out",
+        "scripts/test/corpus/CounterStop/verdict-1.out",
+        "scripts/test/corpus/CounterStop/CounterStop.cfg",
+        "scripts/test/corpus/CounterStop/graph.dot",
+        "scripts/test/corpus/CounterJump/chart.mmd",
+        "scripts/test/corpus/CounterJump/verdict-1.exit",
+        "scripts/test/corpus/CounterJump/ChartRun.out",
+        "scripts/test/corpus/CounterJump/report.md",
+        "scripts/test/corpus/CounterJump/sany.out",
+        "scripts/test/corpus/CounterJump/CounterJump.tla",
+        "scripts/test/corpus/CounterJump/verdict-2.out",
+        "scripts/test/corpus/CounterJump/verdict-1.out",
+        "scripts/test/corpus/CounterJump/CounterJump.cfg",
+        "scripts/test/corpus/CounterJump/graph.dot",
+        "scripts/test/corpus/TwoPhase/chart.mmd",
+        "scripts/test/corpus/TwoPhase/verdict-1.exit",
+        "scripts/test/corpus/TwoPhase/TwoPhase.cfg",
+        "scripts/test/corpus/TwoPhase/ChartRun.out",
+        "scripts/test/corpus/TwoPhase/view.mjs",
+        "scripts/test/corpus/TwoPhase/report.md",
+        "scripts/test/corpus/TwoPhase/sany.out",
+        "scripts/test/corpus/TwoPhase/verdict-2.out",
+        "scripts/test/corpus/TwoPhase/verdict-1.out",
+        "scripts/test/corpus/TwoPhase/graph.dot",
+        "scripts/test/corpus/TwoPhase/TwoPhase.tla",
+        "scripts/test/corpus/CounterTieInGraph/chart.mmd",
+        "scripts/test/corpus/CounterTieInGraph/verdict-1.exit",
+        "scripts/test/corpus/CounterTieInGraph/ChartRun.out",
+        "scripts/test/corpus/CounterTieInGraph/report.md",
+        "scripts/test/corpus/CounterTieInGraph/sany.out",
+        "scripts/test/corpus/CounterTieInGraph/verdict-2.out",
+        "scripts/test/corpus/CounterTieInGraph/CounterTieInGraph.tla",
+        "scripts/test/corpus/CounterTieInGraph/verdict-1.out",
+        "scripts/test/corpus/CounterTieInGraph/CounterTieInGraph.cfg",
+        "scripts/test/corpus/CounterTieInGraph/graph.dot",
+        "scripts/test/corpus/CounterOrder/chart.mmd",
+        "scripts/test/corpus/CounterOrder/verdict-1.exit",
+        "scripts/test/corpus/CounterOrder/ChartRun.out",
+        "scripts/test/corpus/CounterOrder/report.md",
+        "scripts/test/corpus/CounterOrder/sany.out",
+        "scripts/test/corpus/CounterOrder/CounterOrder.tla",
+        "scripts/test/corpus/CounterOrder/verdict-2.out",
+        "scripts/test/corpus/CounterOrder/verdict-1.out",
+        "scripts/test/corpus/CounterOrder/CounterOrder.cfg",
+        "scripts/test/corpus/CounterOrder/graph.dot",
+        "scripts/test/corpus/CounterOrder/verdict-2.exit",
+        "scripts/test/corpus/CounterView/chart.mmd",
+        "scripts/test/corpus/CounterView/verdict-1.exit",
+        "scripts/test/corpus/CounterView/CounterView.cfg",
+        "scripts/test/corpus/CounterView/ChartRun.out",
+        "scripts/test/corpus/CounterView/view.mjs",
+        "scripts/test/corpus/CounterView/verdict-4.out",
+        "scripts/test/corpus/CounterView/report.md",
+        "scripts/test/corpus/CounterView/sany.out",
+        "scripts/test/corpus/CounterView/verdict-2.out",
+        "scripts/test/corpus/CounterView/verdict-3.out",
+        "scripts/test/corpus/CounterView/verdict-1.out",
+        "scripts/test/corpus/CounterView/verdict-3.exit",
+        "scripts/test/corpus/CounterView/graph.dot",
+        "scripts/test/corpus/CounterView/verdict-2.exit",
+        "scripts/test/corpus/CounterView/CounterView.tla",
+        "scripts/test/corpus/Counter/chart.mmd",
+        "scripts/test/corpus/Counter/ChartRun.out",
+        "scripts/test/corpus/Counter/report.md",
+        "scripts/test/corpus/Counter/sany.out",
+        "scripts/test/corpus/Counter/Counter.cfg",
+        "scripts/test/corpus/Counter/verdict-1.out",
+        "scripts/test/corpus/Counter/Counter.tla",
+        "scripts/test/corpus/Counter/graph.dot",
+        "scripts/test/corpus/CounterInitPast/chart.mmd",
+        "scripts/test/corpus/CounterInitPast/verdict-1.exit",
+        "scripts/test/corpus/CounterInitPast/ChartRun.out",
+        "scripts/test/corpus/CounterInitPast/report.md",
+        "scripts/test/corpus/CounterInitPast/sany.out",
+        "scripts/test/corpus/CounterInitPast/verdict-2.out",
+        "scripts/test/corpus/CounterInitPast/CounterInitPast.cfg",
+        "scripts/test/corpus/CounterInitPast/verdict-1.out",
+        "scripts/test/corpus/CounterInitPast/CounterInitPast.tla",
+        "scripts/test/corpus/CounterInitPast/graph.dot",
+        "scripts/test/corpus/TwoPhaseFixed/chart.mmd",
+        "scripts/test/corpus/TwoPhaseFixed/ChartRun.out",
+        "scripts/test/corpus/TwoPhaseFixed/view.mjs",
+        "scripts/test/corpus/TwoPhaseFixed/report.md",
+        "scripts/test/corpus/TwoPhaseFixed/sany.out",
+        "scripts/test/corpus/TwoPhaseFixed/TwoPhaseFixed.tla",
+        "scripts/test/corpus/TwoPhaseFixed/verdict-1.out",
+        "scripts/test/corpus/TwoPhaseFixed/TwoPhaseFixed.cfg",
+        "scripts/test/corpus/TwoPhaseFixed/graph.dot",
+        "scripts/test/corpus/CounterStart/chart.mmd",
+        "scripts/test/corpus/CounterStart/verdict-1.exit",
+        "scripts/test/corpus/CounterStart/ChartRun.out",
+        "scripts/test/corpus/CounterStart/report.md",
+        "scripts/test/corpus/CounterStart/sany.out",
+        "scripts/test/corpus/CounterStart/verdict-2.out",
+        "scripts/test/corpus/CounterStart/CounterStart.cfg",
+        "scripts/test/corpus/CounterStart/verdict-1.out",
+        "scripts/test/corpus/CounterStart/CounterStart.tla",
+        "scripts/test/corpus/CounterStart/graph.dot",
+        "scripts/test/corpus/Login/chart.mmd",
+        "scripts/test/corpus/Login/Login.cfg",
+        "scripts/test/corpus/Login/ChartRun.out",
+        "scripts/test/corpus/Login/view.mjs",
+        "scripts/test/corpus/Login/report.md",
+        "scripts/test/corpus/Login/sany.out",
+        "scripts/test/corpus/Login/verdict-1.out",
+        "scripts/test/corpus/Login/graph.dot",
+        "scripts/test/corpus/Login/Login.tla",
+        "scripts/test/corpus/CounterLoop/chart.mmd",
+        "scripts/test/corpus/CounterLoop/verdict-1.exit",
+        "scripts/test/corpus/CounterLoop/ChartRun.out",
+        "scripts/test/corpus/CounterLoop/report.md",
+        "scripts/test/corpus/CounterLoop/sany.out",
+        "scripts/test/corpus/CounterLoop/CounterLoop.cfg",
+        "scripts/test/corpus/CounterLoop/verdict-1.out",
+        "scripts/test/corpus/CounterLoop/CounterLoop.tla",
+        "scripts/test/corpus/CounterLoop/graph.dot",
+        "scripts/test/corpus/LoginParallel/chart.mmd",
+        "scripts/test/corpus/LoginParallel/verdict-1.exit",
+        "scripts/test/corpus/LoginParallel/ChartRun.out",
+        "scripts/test/corpus/LoginParallel/view.mjs",
+        "scripts/test/corpus/LoginParallel/report.md",
+        "scripts/test/corpus/LoginParallel/sany.out",
+        "scripts/test/corpus/LoginParallel/LoginParallel.tla",
+        "scripts/test/corpus/LoginParallel/verdict-2.out",
+        "scripts/test/corpus/LoginParallel/verdict-1.out",
+        "scripts/test/corpus/LoginParallel/LoginParallel.cfg",
+        "scripts/test/corpus/LoginParallel/graph.dot",
+        "scripts/test/corpus/TypeGuard/chart.mmd",
+        "scripts/test/corpus/TypeGuard/verdict-1.exit",
+        "scripts/test/corpus/TypeGuard/TypeGuard.tla",
+        "scripts/test/corpus/TypeGuard/ChartRun.out",
+        "scripts/test/corpus/TypeGuard/report.md",
+        "scripts/test/corpus/TypeGuard/sany.out",
+        "scripts/test/corpus/TypeGuard/verdict-2.out",
+        "scripts/test/corpus/TypeGuard/verdict-1.out",
+        "scripts/test/corpus/TypeGuard/ChartRun.exit",
+        "scripts/test/corpus/TypeGuard/graph.dot",
+        "scripts/test/corpus/TypeGuard/TypeGuard.cfg",
+        "scripts/test/corpus/TypeGuard/verdict-2.exit",
+        "scripts/test/corpus/UserNoDeadlock/chart.mmd",
+        "scripts/test/corpus/UserNoDeadlock/verdict-1.exit",
+        "scripts/test/corpus/UserNoDeadlock/ChartRun.out",
+        "scripts/test/corpus/UserNoDeadlock/report.md",
+        "scripts/test/corpus/UserNoDeadlock/sany.out",
+        "scripts/test/corpus/UserNoDeadlock/verdict-2.out",
+        "scripts/test/corpus/UserNoDeadlock/UserNoDeadlock.cfg",
+        "scripts/test/corpus/UserNoDeadlock/verdict-1.out",
+        "scripts/test/corpus/UserNoDeadlock/UserNoDeadlock.tla",
+        "scripts/test/corpus/UserNoDeadlock/graph.dot",
+        "scripts/test/corpus/UserNoDeadlock/verdict-2.exit",
+        "scripts/test/corpus/PickWorker/chart.mmd",
+        "scripts/test/corpus/PickWorker/ChartRun.out",
+        "scripts/test/corpus/PickWorker/report.md",
+        "scripts/test/corpus/PickWorker/sany.out",
+        "scripts/test/corpus/PickWorker/PickWorker.tla",
+        "scripts/test/corpus/PickWorker/verdict-1.out",
+        "scripts/test/corpus/PickWorker/PickWorker.cfg",
+        "scripts/test/corpus/PickWorker/graph.dot",
+        "scripts/test/corpus/MediaPlayerFixed/chart.mmd",
+        "scripts/test/corpus/MediaPlayerFixed/ChartRun.out",
+        "scripts/test/corpus/MediaPlayerFixed/view.mjs",
+        "scripts/test/corpus/MediaPlayerFixed/report.md",
+        "scripts/test/corpus/MediaPlayerFixed/sany.out",
+        "scripts/test/corpus/MediaPlayerFixed/MediaPlayerFixed.tla",
+        "scripts/test/corpus/MediaPlayerFixed/verdict-1.out",
+        "scripts/test/corpus/MediaPlayerFixed/MediaPlayerFixed.cfg",
+        "scripts/test/corpus/MediaPlayerFixed/graph.dot",
+        "scripts/test/lean-corpus/EquationArms/expected.exit",
+        "scripts/test/lean-corpus/EquationArms/lemmas.mmd",
+        "scripts/test/lean-corpus/EquationArms/report.md",
+        "scripts/test/lean-corpus/EquationArms/EquationArms.lean",
+        "scripts/test/lean-corpus/EquationArms/proof.mmd",
+        "scripts/test/lean-corpus/EquationArms/facts.json",
+        "scripts/test/lean-corpus/TermMode/expected.exit",
+        "scripts/test/lean-corpus/TermMode/lemmas.mmd",
+        "scripts/test/lean-corpus/TermMode/report.md",
+        "scripts/test/lean-corpus/TermMode/TermMode.lean",
+        "scripts/test/lean-corpus/TermMode/facts.json",
+        "scripts/test/lean-corpus/CustomAxiom/expected.exit",
+        "scripts/test/lean-corpus/CustomAxiom/lemmas.mmd",
+        "scripts/test/lean-corpus/CustomAxiom/report.md",
+        "scripts/test/lean-corpus/CustomAxiom/proof.mmd",
+        "scripts/test/lean-corpus/CustomAxiom/facts.json",
+        "scripts/test/lean-corpus/CustomAxiom/CustomAxiom.lean",
+        "scripts/test/lean-corpus/ErrorTactic/expected.exit",
+        "scripts/test/lean-corpus/ErrorTactic/lemmas.mmd",
+        "scripts/test/lean-corpus/ErrorTactic/report.md",
+        "scripts/test/lean-corpus/ErrorTactic/ErrorTactic.lean",
+        "scripts/test/lean-corpus/ErrorTactic/proof.mmd",
+        "scripts/test/lean-corpus/ErrorTactic/facts.json",
+        "scripts/test/lean-corpus/Mutual/expected.exit",
+        "scripts/test/lean-corpus/Mutual/lemmas.mmd",
+        "scripts/test/lean-corpus/Mutual/Mutual.lean",
+        "scripts/test/lean-corpus/Mutual/report.md",
+        "scripts/test/lean-corpus/Mutual/proof.mmd",
+        "scripts/test/lean-corpus/Mutual/facts.json",
+        "scripts/test/lean-corpus/NativeDecide/expected.exit",
+        "scripts/test/lean-corpus/NativeDecide/lemmas.mmd",
+        "scripts/test/lean-corpus/NativeDecide/report.md",
+        "scripts/test/lean-corpus/NativeDecide/proof.mmd",
+        "scripts/test/lean-corpus/NativeDecide/facts.json",
+        "scripts/test/lean-corpus/NativeDecide/NativeDecide.lean",
+        "scripts/test/lean-corpus/BranchFold/expected.exit",
+        "scripts/test/lean-corpus/BranchFold/lemmas.mmd",
+        "scripts/test/lean-corpus/BranchFold/report.md",
+        "scripts/test/lean-corpus/BranchFold/BranchFold.lean",
+        "scripts/test/lean-corpus/BranchFold/proof.mmd",
+        "scripts/test/lean-corpus/BranchFold/facts.json",
+        "scripts/test/lean-corpus/Clean/expected.exit",
+        "scripts/test/lean-corpus/Clean/lemmas.mmd",
+        "scripts/test/lean-corpus/Clean/report.md",
+        "scripts/test/lean-corpus/Clean/Clean.lean",
+        "scripts/test/lean-corpus/Clean/proof.mmd",
+        "scripts/test/lean-corpus/Clean/facts.json",
+        "scripts/test/lean-corpus/InlineSubproof/expected.exit",
+        "scripts/test/lean-corpus/InlineSubproof/lemmas.mmd",
+        "scripts/test/lean-corpus/InlineSubproof/report.md",
+        "scripts/test/lean-corpus/InlineSubproof/InlineSubproof.lean",
+        "scripts/test/lean-corpus/InlineSubproof/proof.mmd",
+        "scripts/test/lean-corpus/InlineSubproof/facts.json",
+        "scripts/test/lean-corpus/WithSorry/expected.exit",
+        "scripts/test/lean-corpus/WithSorry/WithSorry.lean",
+        "scripts/test/lean-corpus/WithSorry/lemmas.mmd",
+        "scripts/test/lean-corpus/WithSorry/report.md",
+        "scripts/test/lean-corpus/WithSorry/proof.mmd",
+        "scripts/test/lean-corpus/WithSorry/facts.json",
+        "scripts/lean/frontends/view.ts",
+        "scripts/lean/frontends/facts.ts",
+        "scripts/lean/backends/proof-chart.ts",
+        "scripts/lean/backends/report.ts",
+        "scripts/lean/backends/mermaid.ts",
+        "scripts/lean/backends/lemma-chart.ts",
+        "scripts/lean/passes/inline.ts",
+        "scripts/lean/passes/fold.ts",
+        "scripts/lean/passes/contract.ts",
+        "scripts/lean/passes/blocks.ts",
+        "scripts/lean/passes/trust.ts",
+        "scripts/lean/passes/budget.ts",
+        "scripts/lean/passes/view-lemmas.ts",
+        "scripts/lean/passes/reduce.ts",
+        "scripts/lean/passes/check.ts",
+        "scripts/lean/passes/attribute.ts",
+        "scripts/lean/passes/mark.ts"
+      ],
+      "host_markers": [],
+      "sha256": "2797da48cd8378b4667fca315d535f21340872763934db950b120ebb578f9e47",
+      "bytes": 13297
+    },
+    {
+      "id": "swarm",
+      "name": "swarm",
+      "description": "Fan out N parallel workers, drain them, and return one report. Use for /swarm, 'swarm this', or parallel coverage, races, gauntlets, and exploration.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "poteto-mode"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [
+        "cursor-paths"
+      ],
+      "sha256": "8558089df5320e4ddf61126ca3d638404341584c8307dd6d20f8984e5ae3bbd1",
+      "bytes": 2718
+    },
+    {
+      "id": "tdd",
+      "name": "tdd",
+      "description": "Use only when the user explicitly asks for TDD, a failing test, or a regression test, OR when the bug has an obvious cheap local test target. Skip when the test path is unclear, expensive, integration-heavy, or not requested.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "eeb868e2dfebee528d730a67d7b17498fac4bb85dec2e38bc5c5176aca4d5d2f",
+      "bytes": 3143
+    },
+    {
+      "id": "teach",
+      "name": "teach",
+      "description": "Explain a body of work plainly so a person actually understands it. Runs the `how` and `why` skills and weaves what they find into one clear explanation. Use for 'teach me this', 'help me really understand X', 'explain this change or subsystem to me'.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "unslop"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "2c17f3c0a79536ca2fa3c20983def027ffd8abb4063d9bb3c97778b77557600d",
+      "bytes": 5370
+    },
+    {
+      "id": "technical-writing",
+      "name": "technical-writing",
+      "description": "Layered technical-writing standard: Di\u00e1taxis structure, Google developer style sentences, STE instruction rules, Global English syntax. Use for /technical-writing or when writing or reviewing docs, RFCs, readmes, PR descriptions, or commit messages.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [
+        "unslop"
+      ],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "0a620885599cdde5a0a31fa39878144c10f61c894b56bf4a9ff779496e718b14",
+      "bytes": 4437
+    },
+    {
+      "id": "typescript-best-practices",
+      "name": "typescript-best-practices",
+      "description": "TypeScript best practices. Use when reading or editing any .ts or .tsx file.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name",
+        "paths"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "ec1dac086d3708e5940d45d250c30a37dd953b4e3cb2ca0692f5851d7a039e27",
+      "bytes": 2765
+    },
+    {
+      "id": "unslop",
+      "name": "unslop",
+      "description": "Cut AI tells from any writing.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "2b823fd069e031c1420180be8e0d4f5e2fd25bf2c428049e5c835c59a489b5e0",
+      "bytes": 2380
+    },
+    {
+      "id": "why",
+      "name": "why",
+      "description": "Use for 'why does X work this way', 'why we picked Y', design rationale, regressions, postmortems, or data-backed thresholds. Returns a cited read on decisions and tradeoffs. Use how for runtime behavior.",
+      "frontmatter_keys": [
+        "description",
+        "disable-model-invocation",
+        "name"
+      ],
+      "disable_model_invocation": true,
+      "referenced_skills": [],
+      "playbooks_referenced": [],
+      "scripts": [],
+      "host_markers": [],
+      "sha256": "6b65b3180f1f1bd3b696d7933daf900747410c82931d220a3f57a98addb1c0fd",
+      "bytes": 551
+    }
+  ],
+  "playbooks": [
+    {
+      "id": "authoring-a-skill",
+      "title": "authoring-a-skill",
+      "path": "skills/poteto-mode/playbooks/authoring-a-skill.md",
+      "sha256": "f6a13a445c360b48d6cd72780ac01955f45b82826476efe0e67c7559329407aa",
+      "bytes": 831,
+      "referenced_skills": []
+    },
+    {
+      "id": "autonomous-run",
+      "title": "autonomous-run",
+      "path": "skills/poteto-mode/playbooks/autonomous-run.md",
+      "sha256": "613c7b3079779ecfa27e1fb41a082711b5a1207e720b87f75c3aaa9b25aac480",
+      "bytes": 1977,
+      "referenced_skills": [
+        "show-me-your-work"
+      ]
+    },
+    {
+      "id": "autopilot-full",
+      "title": "autopilot-full",
+      "path": "skills/poteto-mode/playbooks/autopilot-full.md",
+      "sha256": "2a8856b7e11590f6faba87c11520e0a20f46c78dbfdaac5eceab48ea308bf787",
+      "bytes": 6832,
+      "referenced_skills": [
+        "ketchup",
+        "no-comments",
+        "show-me-your-work",
+        "swarm"
+      ]
+    },
+    {
+      "id": "autopilot-stack",
+      "title": "autopilot-stack",
+      "path": "skills/poteto-mode/playbooks/autopilot-stack.md",
+      "sha256": "3dc6961df12a74a917571c21de482b42939b728cb4879d1852c51fd9fbabd152",
+      "bytes": 854,
+      "referenced_skills": []
+    },
+    {
+      "id": "babysit",
+      "title": "babysit",
+      "path": "skills/poteto-mode/playbooks/babysit.md",
+      "sha256": "06fed1fa997c8899d7365fb0f21c0177084fcb8d0561841d2eca753660f63a85",
+      "bytes": 1798,
+      "referenced_skills": []
+    },
+    {
+      "id": "bug-fix",
+      "title": "bug-fix",
+      "path": "skills/poteto-mode/playbooks/bug-fix.md",
+      "sha256": "eef68686ea0128d36979c39ce88f5cd5c248eb4e58f1ca3229692b9902961170",
+      "bytes": 2347,
+      "referenced_skills": [
+        "tdd",
+        "why"
+      ]
+    },
+    {
+      "id": "eval",
+      "title": "eval",
+      "path": "skills/poteto-mode/playbooks/eval.md",
+      "sha256": "196940939bf05151705705e333ef73e12beabe8c362f4a4593aa69fe6705cb9f",
+      "bytes": 4185,
+      "referenced_skills": [
+        "arena"
+      ]
+    },
+    {
+      "id": "feature",
+      "title": "feature",
+      "path": "skills/poteto-mode/playbooks/feature.md",
+      "sha256": "beb7b527049eab12052deac8a32e6ee7f6cf26e7ebffb3c3f5d6cead1ec7df7e",
+      "bytes": 2800,
+      "referenced_skills": [
+        "arena",
+        "principle-model-the-domain"
+      ]
+    },
+    {
+      "id": "hillclimb",
+      "title": "hillclimb",
+      "path": "skills/poteto-mode/playbooks/hillclimb.md",
+      "sha256": "a1d71e026d648991646533539939641f33508d5a02340f5041482ddd58116216",
+      "bytes": 4466,
+      "referenced_skills": [
+        "benchmark-checklist",
+        "show-me-your-work"
+      ]
+    },
+    {
+      "id": "investigation",
+      "title": "investigation",
+      "path": "skills/poteto-mode/playbooks/investigation.md",
+      "sha256": "1009fdb6596a9c06cb93e224ec86bfb60226f2c603474c968a4f2c2983e96a69",
+      "bytes": 920,
+      "referenced_skills": [
+        "unslop",
+        "why"
+      ]
+    },
+    {
+      "id": "multi-phase-plan",
+      "title": "multi-phase-plan",
+      "path": "skills/poteto-mode/playbooks/multi-phase-plan.md",
+      "sha256": "98e0ed1acc5410fd23ed52cc399346c7c3f83f9f6f7068f8cc52d95ff84ab653",
+      "bytes": 1539,
+      "referenced_skills": []
+    },
+    {
+      "id": "opening-a-pr",
+      "title": "opening-a-pr",
+      "path": "skills/poteto-mode/playbooks/opening-a-pr.md",
+      "sha256": "a14cf04833cd6a3eb899fb8814759c937294d0faa3da1ef09d568f45002026b4",
+      "bytes": 845,
+      "referenced_skills": []
+    },
+    {
+      "id": "pause-safely",
+      "title": "pause-safely",
+      "path": "skills/poteto-mode/playbooks/pause-safely.md",
+      "sha256": "77968cfe5f4a71a8cd33e0ae8ffcdbd88dd693a212c240457773e6c40c96c21d",
+      "bytes": 1135,
+      "referenced_skills": []
+    },
+    {
+      "id": "perf-issue",
+      "title": "perf-issue",
+      "path": "skills/poteto-mode/playbooks/perf-issue.md",
+      "sha256": "0eb3130e34798cdc0971eb1b3582856cb81023ccab0abeb64301458660be15a1",
+      "bytes": 1539,
+      "referenced_skills": [
+        "benchmark-checklist"
+      ]
+    },
+    {
+      "id": "prototype",
+      "title": "prototype",
+      "path": "skills/poteto-mode/playbooks/prototype.md",
+      "sha256": "7aa1f52c691c3d46d5afc527b23f90977fce869ce33573c73c81a4c7f0cde962",
+      "bytes": 2161,
+      "referenced_skills": []
+    },
+    {
+      "id": "refactoring",
+      "title": "refactoring",
+      "path": "skills/poteto-mode/playbooks/refactoring.md",
+      "sha256": "f11ff3c3ff0ea09d3ce2db0a3c11be3a3c11c279c04b83324723d0e0f984755b",
+      "bytes": 3243,
+      "referenced_skills": [
+        "architect",
+        "figure-it-out",
+        "principle-foundational-thinking",
+        "principle-laziness-protocol",
+        "principle-migrate-callers-then-delete-legacy-apis",
+        "principle-minimize-reader-load",
+        "principle-model-the-domain",
+        "principle-prove-it-works",
+        "principle-redesign-from-first-principles",
+        "principle-subtract-before-you-add"
+      ]
+    },
+    {
+      "id": "runtime-forensics",
+      "title": "runtime-forensics",
+      "path": "skills/poteto-mode/playbooks/runtime-forensics.md",
+      "sha256": "79634d9bbc1a6fef3fa5c852c1c723d525f7fab45568e9637121e4afc058405f",
+      "bytes": 1287,
+      "referenced_skills": []
+    },
+    {
+      "id": "session-pickup",
+      "title": "session-pickup",
+      "path": "skills/poteto-mode/playbooks/session-pickup.md",
+      "sha256": "15a6b61eeb89e2dd66ab8254f7c6807694a06eb103342983a7620f10c942ecf9",
+      "bytes": 1755,
+      "referenced_skills": [
+        "principle-guard-the-context-window",
+        "principle-prove-it-works"
+      ]
+    },
+    {
+      "id": "shipping",
+      "title": "shipping",
+      "path": "skills/poteto-mode/playbooks/shipping.md",
+      "sha256": "486a6211859eeacfc9a85c7a9d2632b7dddecad189a6b2551212ef274ef1d85c",
+      "bytes": 4428,
+      "referenced_skills": []
+    },
+    {
+      "id": "trace-forensics",
+      "title": "trace-forensics",
+      "path": "skills/poteto-mode/playbooks/trace-forensics.md",
+      "sha256": "a2d5e20b544835755407b9bdd945e2b595d2e5f826b44c438cbadf92e7efd797",
+      "bytes": 1840,
+      "referenced_skills": [
+        "principle-guard-the-context-window"
+      ]
+    },
+    {
+      "id": "visual-parity",
+      "title": "visual-parity",
+      "path": "skills/poteto-mode/playbooks/visual-parity.md",
+      "sha256": "950ca51999a6454c98eee6bcbc3d1bbe501a4e3a5d5439b6f6ddc378991b256c",
+      "bytes": 1197,
+      "referenced_skills": []
+    },
+    {
+      "id": "worktree-cleanup",
+      "title": "worktree-cleanup",
+      "path": "skills/poteto-mode/playbooks/worktree-cleanup.md",
+      "sha256": "2d4d3dcc9e4ddff4770c5f2a254c7915e6bbed968861cfa0c3c45bd04f99b3a5",
+      "bytes": 2920,
+      "referenced_skills": []
+    }
+  ],
+  "principles": [
+    {
+      "id": "principle-attack-the-premise",
+      "title": "attack the premise",
+      "description": "Apply when two or more fixes that share one premise have failed the same gate. Write the premise down and test it directly before you write another fix that assumes it.",
+      "sha256": "831e916c540f4b6b720b7472aeea6e6ef93996655e36cc2517221f6f2081b480"
+    },
+    {
+      "id": "principle-boundary-discipline",
+      "title": "boundary discipline",
+      "description": "Apply when wiring validation, error handling, or framework adapters. Concentrate guards at system boundaries (CLI, config, network, external APIs); trust internal types and keep business logic in pure functions.",
+      "sha256": "c02c26cca3906bfd57829535f8fa7ee9e00df037b4dbb24e5f85ec9e12710b48"
+    },
+    {
+      "id": "principle-build-the-lever",
+      "title": "build the lever",
+      "description": "Apply to any non-trivial work, not just bulk work: edits, migrations, analyses, checks. Build the tool that does it or proves it (codemod, script, generator, or a skill your subagents follow) instead of working by hand. The tool is the arti",
+      "sha256": "753d81cf9ca2a4e9d1f057429f0c63c9c622e6022dd877ec97ec15f442076aac"
+    },
+    {
+      "id": "principle-encode-lessons-in-structure",
+      "title": "encode lessons in structure",
+      "description": "Apply when you catch yourself writing the same instruction a second time, or notice a recurring correction. Encode the rule as a lint, metadata flag, runtime check, or script instead of more text.",
+      "sha256": "228963799189f481827d6f28065f278bc2008ffa37030b1234cbd5814d36b9e9"
+    },
+    {
+      "id": "principle-exhaust-the-design-space",
+      "title": "exhaust the design space",
+      "description": "Apply when facing a novel UI interaction or architectural decision with no precedent in the codebase. Build 2-3 competing prototypes and compare side by side before committing.",
+      "sha256": "2de83d99f93f60ec6313455b0bc9aa9f0bfb93dd59f414f403691322db00d4db"
+    },
+    {
+      "id": "principle-experience-first",
+      "title": "experience first",
+      "description": "Apply when product, UX, or feature-scope tradeoffs come up. Choose user delight over implementation convenience; ship fewer polished features over more rough ones.",
+      "sha256": "58903529d733b1c1a7c9ccf127d45ef3c7d0d9f0b81164a4dc6b80efe6f2912b"
+    },
+    {
+      "id": "principle-explain-the-number",
+      "title": "explain the number",
+      "description": "Apply before you measure, and before you trust, report, or act on a number you measured: a speedup, a regression, a throughput, a latency, or an eval result. Find what limits it, and rule out that it measured something other than the work y",
+      "sha256": "e6a3f00991f4949cf18a0b5c77dd3126ca4402b8553f88c9c7905e577512676e"
+    },
+    {
+      "id": "principle-fix-root-causes",
+      "title": "fix root causes",
+      "description": "Apply when debugging. Trace each symptom back to the first place the system went wrong and fix it there. A guard is a fix only when the state it handles is legitimate.",
+      "sha256": "79afd7e67d8951203231f6f1ccfc7b4a1f30d8d6cdb68e92755c80012414dbeb"
+    },
+    {
+      "id": "principle-foundational-thinking",
+      "title": "foundational thinking",
+      "description": "Apply before writing logic: choosing core types and data structures, sequencing scaffold-vs-feature work, asking what concurrent actors share. Get the data structures right so downstream code becomes obvious.",
+      "sha256": "5c63eecf4b83ea5a99eda7a95a96cac0929d2dce7393d7089c83917bc12cf820"
+    },
+    {
+      "id": "principle-guard-the-context-window",
+      "title": "guard the context window",
+      "description": "Apply when context is filling up: large outputs, long files, repeated reads, fan-out planning. Route bulk to subagents; keep summaries in the main thread, not raw payloads.",
+      "sha256": "af0b9dd70b43628ce4a59a4d332e9d9ad055084e460f430e7a757495c627e81a"
+    },
+    {
+      "id": "principle-laziness-protocol",
+      "title": "laziness protocol",
+      "description": "Apply when refactoring, evaluating diff size, or tempted to add abstractions, layers, or signal threading. Bias toward deletion and the smallest change that solves the problem.",
+      "sha256": "1be6e7a435f26a75a76eb848b9c3d611b9977d0f5822361753244da25ca3ca45"
+    },
+    {
+      "id": "principle-make-operations-idempotent",
+      "title": "make operations idempotent",
+      "description": "Apply when designing commands, lifecycle steps, or processing loops that run amid crashes, restarts, and retries. Converge to the same end state regardless of partial prior runs.",
+      "sha256": "76ad0a99b6ff2a05a159accfeee48412d62f62774eb8d05bbff26a1f3aa3eab5"
+    },
+    {
+      "id": "principle-migrate-callers-then-delete-legacy-apis",
+      "title": "migrate callers then delete legacy apis",
+      "description": "Apply when introducing a new internal API while old callers still exist. Migrate callers and delete the old API in the same wave instead of preserving compatibility layers.",
+      "sha256": "580ad9bb1a0994ecb924321ba49efc38a2f85c64e22c76fb133f57a78272a2e6"
+    },
+    {
+      "id": "principle-minimize-reader-load",
+      "title": "minimize reader load",
+      "description": "Apply when reviewing or shaping code that's hard to trace. Count layers between question and answer, and hidden state in the reader's head; collapse one-caller wrappers and shrink mutable scope.",
+      "sha256": "22d27deffb0a3726858d0d4b02d71acd4a3eb4d44e218bc89b66e49dc9823937"
+    },
+    {
+      "id": "principle-model-the-domain",
+      "title": "model the domain",
+      "description": "Apply when writing stateful logic, or when code branches a lot or repeats a shape assumption across files.",
+      "sha256": "97c6214dc6a18b93177dda6429185a8640878b36ddee6ec9400c23a0eb9be2d8"
+    },
+    {
+      "id": "principle-never-block-on-the-human",
+      "title": "never block on the human",
+      "description": "Apply when tempted to ask 'should I do X?' on reversible work.",
+      "sha256": "05030a7a083c337676f793881b4e93cd218e8f1dd676529f56e6ac1d3efb8d1f"
+    },
+    {
+      "id": "principle-outcome-oriented-execution",
+      "title": "outcome oriented execution",
+      "description": "Apply during planned rewrites and migrations with explicit phase boundaries. Converge on the target architecture; don't preserve smooth intermediate states with throwaway compatibility code.",
+      "sha256": "10eb91633aa570355ba4bb37088fcade2b22e498df7a58edc749e65bc5a78e2d"
+    },
+    {
+      "id": "principle-prove-it-works",
+      "title": "prove it works",
+      "description": "Apply after completing a task, before declaring done. Verify against the real artifact (run the feature, read the actual value, inspect the diff), not a proxy, self-report, or 'it compiles.'",
+      "sha256": "3d6c482e341974cfcb8d19ebf66fb1d4274d8673af35e36d3c231a6aa9e03f25"
+    },
+    {
+      "id": "principle-redesign-from-first-principles",
+      "title": "redesign from first principles",
+      "description": "Apply when integrating a new requirement into an existing design.",
+      "sha256": "170e0a658783e43fee8ec5a8c2422a4abb8f69cef621dd1819a95910b8207034"
+    },
+    {
+      "id": "principle-separate-before-serializing-shared-state",
+      "title": "separate before serializing shared state",
+      "description": "Apply when concurrent actors might write to the same file, branch, key, or state object. Eliminate the sharing first; serialize structurally only when one shared writer is a real invariant.",
+      "sha256": "2e5625d686b657e0b607c329fd8043bf50261b808239308fe4c6776e2817e95a"
+    },
+    {
+      "id": "principle-sequence-verifiable-units",
+      "title": "sequence verifiable units",
+      "description": "Apply to multi-step work (sweeps, migrations, runs of similar edits) and to how you stack commits and PRs. Break work into small units that each end in a verifiable state, check each before the next, and order delivery so the sequence prove",
+      "sha256": "ab0cc331cf317c07bb0ed6dd13ee9f618338b36e4e851521977bc5c4a8d429e1"
+    },
+    {
+      "id": "principle-subtract-before-you-add",
+      "title": "subtract before you add",
+      "description": "Apply when sequencing an addition, refactor, or rewrite. Remove dead code, redundant validators, and stub references first, then build on the simpler base.",
+      "sha256": "8c93bb9d1a7f38e2ef37655d93f0e790fa59903105af3d500cc8a663ebe45f3f"
+    },
+    {
+      "id": "principle-test-behavior-not-implementation",
+      "title": "test behavior not implementation",
+      "description": "Apply when you write, change, or keep a test. Assert what the code's users can observe, so that the test fails when that behavior breaks and keeps passing when only the internals change.",
+      "sha256": "42afc1a2c7176363b6410cfde06a9fd3e96f5022ba86bdb8de4838ad65c2442d"
+    },
+    {
+      "id": "principle-type-system-discipline",
+      "title": "type system discipline",
+      "description": "Apply when designing types, reviewing a function signature, or writing code in any statically-typed language. Make illegal states unrepresentable, brand semantic primitives, parse external data at boundaries, exhaust variants, derive from a",
+      "sha256": "9cd1ce345bc9d666c73c64c89c89164217b659aa4c4dde5600cbbe6f6e775461"
+    }
+  ],
+  "agents": [
+    {
+      "id": "comment-sicko",
+      "path": "agents/comment-sicko.md",
+      "frontmatter": {
+        "name": "comment-sicko",
+        "description": "A deranged comment-hater that savors deletion and condemns workaround code."
+      },
+      "sha256": "0fb37221ab2a9159714d38f1528898e82b9758b5750f244bbe2e575bb593a1de",
+      "bytes": 2219
+    },
+    {
+      "id": "poteto-agent",
+      "path": "agents/poteto-agent.md",
+      "frontmatter": {
+        "name": "poteto-agent",
+        "description": "Delegate subagent for code-writing and helper tasks spawned during a `/poteto-mode` run. Use for delegates, not as the runner for `/poteto-mode` itself. Spawn a fresh `poteto-agent` for each new task, and resume one only in the strict cases that poteto-mode's Subagents section names. Reads the `poteto-mode` skill's `SKILL.md` in full before any work, including its inline Principles index. Substituting `generalPurpose` skips that read and drifts.",
+        "is_background": "true",
+        "model": "claude-opus-5-5-xhigh-fast"
+      },
+      "sha256": "369065b46c217a5898cb1a400652c3399449252f4d5dbf8937eb8d4922d3cf6b",
+      "bytes": 1350
+    }
+  ],
+  "skill_reference_edges": [
+    [
+      "architect",
+      "arena"
+    ],
+    [
+      "arena",
+      "poteto-mode"
+    ],
+    [
+      "automate-me",
+      "poteto-mode"
+    ],
+    [
+      "automate-me",
+      "unslop"
+    ],
+    [
+      "create-formal-verification-skill",
+      "maintain-formal-verification-skill"
+    ],
+    [
+      "create-formal-verification-skill",
+      "statechart"
+    ],
+    [
+      "create-verification-skill",
+      "maintain-verification-skill"
+    ],
+    [
+      "figure-it-out",
+      "poteto-mode"
+    ],
+    [
+      "figure-it-out",
+      "show-me-your-work"
+    ],
+    [
+      "figure-it-out",
+      "architect"
+    ],
+    [
+      "figure-it-out",
+      "arena"
+    ],
+    [
+      "interrogate",
+      "arena"
+    ],
+    [
+      "interrogate",
+      "in-your-own-words"
+    ],
+    [
+      "ketchup",
+      "bro"
+    ],
+    [
+      "ketchup-video",
+      "ketchup"
+    ],
+    [
+      "maintain-formal-verification-skill",
+      "create-formal-verification-skill"
+    ],
+    [
+      "maintain-verification-skill",
+      "create-verification-skill"
+    ],
+    [
+      "no-comments",
+      "poteto-mode"
+    ],
+    [
+      "no-comments",
+      "why"
+    ],
+    [
+      "no-comments",
+      "principle-fix-root-causes"
+    ],
+    [
+      "no-comments",
+      "principle-redesign-from-first-principles"
+    ],
+    [
+      "no-comments",
+      "architect"
+    ],
+    [
+      "no-prose",
+      "poteto-mode"
+    ],
+    [
+      "no-prose",
+      "principle-encode-lessons-in-structure"
+    ],
+    [
+      "poteto-help",
+      "no-comments"
+    ],
+    [
+      "poteto-help",
+      "ketchup"
+    ],
+    [
+      "poteto-help",
+      "bro"
+    ],
+    [
+      "poteto-help",
+      "no-prose"
+    ],
+    [
+      "poteto-help",
+      "poteto-mode"
+    ],
+    [
+      "poteto-help",
+      "show-me-your-work"
+    ],
+    [
+      "poteto-help",
+      "typescript-best-practices"
+    ],
+    [
+      "poteto-help",
+      "technical-writing"
+    ],
+    [
+      "poteto-help",
+      "teach"
+    ],
+    [
+      "poteto-help",
+      "automate-me"
+    ],
+    [
+      "poteto-help",
+      "interrogate"
+    ],
+    [
+      "poteto-help",
+      "why"
+    ],
+    [
+      "poteto-help",
+      "ketchup-video"
+    ],
+    [
+      "poteto-help",
+      "reflect"
+    ],
+    [
+      "poteto-help",
+      "how"
+    ],
+    [
+      "poteto-help",
+      "architect"
+    ],
+    [
+      "poteto-help",
+      "setup-pstack"
+    ],
+    [
+      "poteto-help",
+      "statechart"
+    ],
+    [
+      "poteto-help",
+      "recall"
+    ],
+    [
+      "poteto-help",
+      "swarm"
+    ],
+    [
+      "poteto-help",
+      "benchmark-checklist"
+    ],
+    [
+      "poteto-help",
+      "correct"
+    ],
+    [
+      "poteto-help",
+      "create-verification-skill"
+    ],
+    [
+      "poteto-help",
+      "sharpen"
+    ],
+    [
+      "poteto-help",
+      "in-your-own-words"
+    ],
+    [
+      "poteto-help",
+      "tdd"
+    ],
+    [
+      "poteto-help",
+      "maintain-verification-skill"
+    ],
+    [
+      "poteto-help",
+      "figure-it-out"
+    ],
+    [
+      "poteto-help",
+      "create-formal-verification-skill"
+    ],
+    [
+      "poteto-help",
+      "maintain-formal-verification-skill"
+    ],
+    [
+      "poteto-help",
+      "arena"
+    ],
+    [
+      "poteto-help",
+      "reframe"
+    ],
+    [
+      "poteto-help",
+      "unslop"
+    ],
+    [
+      "poteto-help",
+      "blast-radius"
+    ],
+    [
+      "poteto-help",
+      "make-bot-ui"
+    ],
+    [
+      "poteto-mode",
+      "technical-writing"
+    ],
+    [
+      "poteto-mode",
+      "no-comments"
+    ],
+    [
+      "poteto-mode",
+      "setup-pstack"
+    ],
+    [
+      "poteto-mode",
+      "interrogate"
+    ],
+    [
+      "poteto-mode",
+      "figure-it-out"
+    ],
+    [
+      "poteto-mode",
+      "swarm"
+    ],
+    [
+      "poteto-mode",
+      "benchmark-checklist"
+    ],
+    [
+      "poteto-mode",
+      "arena"
+    ],
+    [
+      "poteto-mode",
+      "unslop"
+    ],
+    [
+      "poteto-mode",
+      "architect"
+    ],
+    [
+      "poteto-mode",
+      "show-me-your-work"
+    ],
+    [
+      "poteto-mode",
+      "principle-sequence-verifiable-units"
+    ],
+    [
+      "principle-explain-the-number",
+      "benchmark-checklist"
+    ],
+    [
+      "principle-type-system-discipline",
+      "typescript-best-practices"
+    ],
+    [
+      "recall",
+      "poteto-mode"
+    ],
+    [
+      "recall",
+      "unslop"
+    ],
+    [
+      "setup-pstack",
+      "arena"
+    ],
+    [
+      "setup-pstack",
+      "create-verification-skill"
+    ],
+    [
+      "setup-pstack",
+      "create-formal-verification-skill"
+    ],
+    [
+      "show-me-your-work",
+      "poteto-mode"
+    ],
+    [
+      "show-me-your-work",
+      "unslop"
+    ],
+    [
+      "swarm",
+      "poteto-mode"
+    ],
+    [
+      "teach",
+      "unslop"
+    ],
+    [
+      "technical-writing",
+      "unslop"
+    ]
+  ],
+  "external_reference_mentions": {
+    "/deslop": 2,
+    "control-cli": 2,
+    "control-ui": 2,
+    "cursor-team-kit": 3
+  },
+  "script_packages": [
+    {
+      "path": "skills/poteto-mode/scripts/package.json",
+      "name": "@cursor-skill/poteto-mode-tools",
+      "dependencies": {
+        "commander": "14.0.0"
+      },
+      "devDependencies": {
+        "bun-types": "latest",
+        "typescript": "latest"
+      },
+      "scripts": {
+        "test": "bun test watch-pr",
+        "typecheck": "tsc --project watch-pr/tsconfig.json --noEmit --strict"
+      }
+    },
+    {
+      "path": "skills/statechart/scripts/package.json",
+      "name": "@cursor-skill/statechart",
+      "dependencies": {},
+      "devDependencies": {
+        "fast-check": "4.5.3"
+      },
+      "scripts": {
+        "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+      }
+    }
+  ]
+}

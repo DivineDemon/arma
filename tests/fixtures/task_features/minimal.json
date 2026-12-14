@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "category": "mechanical",
+  "complexity": "trivial",
+  "risk": "low",
+  "uncertainty": "low",
+  "parallelism": "none"
+}

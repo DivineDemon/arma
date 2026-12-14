@@ -3,8 +3,8 @@
 use std::{future::Future, time::Duration};
 
 use arma_domain::{
-    FinishReason, IdempotencyKey, ModelRoute, ReservationId, Sha256Digest, TurnCheckpoint,
-    TurnIdentity, TurnInterruption, TurnOutcome, TurnProgress,
+    FinishReason, IdempotencyKey, ModelRoute, NativeContextIssue, ReservationId, Sha256Digest,
+    TurnCheckpoint, TurnIdentity, TurnInterruption, TurnOutcome, TurnProgress,
 };
 use arma_providers::{
     adapter::{AdapterError, ProviderAdapter, TurnRequest},
@@ -174,6 +174,7 @@ async fn drive(
         Ok(stream) => stream,
         Err(AdapterError::Provider(failure)) => {
             progress.evidence.extend(failure.evidence.iter().cloned());
+            record_native_limit(&mut progress, failure.kind);
             if failure.kind == FailureKind::UncertainOutcome {
                 store.update_turn(key, TurnUpdate::Progress(progress))?;
                 return Ok(DriveResult::Interrupted(
@@ -198,6 +199,7 @@ async fn drive(
             Some(Ok(event)) => event,
             Some(Err(AdapterError::Provider(failure))) => {
                 progress.evidence.extend(failure.evidence.iter().cloned());
+                record_native_limit(&mut progress, failure.kind);
                 store.update_turn(key, TurnUpdate::Progress(progress))?;
                 return Ok(DriveResult::Interrupted(TurnInterruption::LostContact));
             }
@@ -214,6 +216,14 @@ async fn drive(
             }
         }
         let outcome = match &event.payload {
+            ProviderEventPayload::ContextCompacted => {
+                if progress.native_session.is_some() {
+                    progress.native_context_issue = progress
+                        .native_context_issue
+                        .max(Some(NativeContextIssue::Compacted));
+                }
+                None
+            }
             ProviderEventPayload::Usage { observation } => {
                 progress.usage.push(observation.clone());
                 None
@@ -231,7 +241,11 @@ async fn drive(
             ProviderEventPayload::Error { failure, .. } => {
                 if let Some(failure) = failure {
                     progress.evidence.extend(failure.evidence.iter().cloned());
-                    if failure.kind == FailureKind::UncertainOutcome {
+                    if record_native_limit(&mut progress, failure.kind)
+                        || failure.kind == FailureKind::UncertainOutcome
+                    {
+                        // A streamed limit can arrive after tool effects. Keep
+                        // the recovery signal and require effect reconciliation.
                         store.update_turn(key, TurnUpdate::Progress(progress))?;
                         on_event(&event);
                         return Ok(DriveResult::Interrupted(
@@ -255,4 +269,12 @@ async fn drive(
         on_event(&event);
         tokio::task::yield_now().await;
     }
+}
+
+fn record_native_limit(progress: &mut TurnProgress, kind: FailureKind) -> bool {
+    let limit = progress.native_session.is_some() && kind == FailureKind::ContextLimit;
+    if limit {
+        progress.native_context_issue = Some(NativeContextIssue::Limit);
+    }
+    limit
 }

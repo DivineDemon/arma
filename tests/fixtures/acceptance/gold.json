@@ -1,0 +1,1129 @@
+{
+  "catalog": {
+    "export": {
+      "original_request": "FULL_REQUEST_MARKER",
+      "user_intent": "USER_INTENT_MARKER",
+      "must": [
+        {
+          "id": "M1",
+          "statement": "Write ARMA_PROJECT.md.",
+          "ground": "user"
+        }
+      ],
+      "should": [
+        {
+          "id": "S1",
+          "statement": "Preserve summary files that already contain user edits.",
+          "ground": "user"
+        }
+      ],
+      "out_of_scope": [
+        {
+          "id": "O1",
+          "statement": "OUT_OF_SCOPE_MARKER",
+          "ground": "user"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "C1",
+          "title": "Export writes the summary",
+          "given": "A project has active memory.",
+          "when": "The export command runs.",
+          "then": "ARMA_PROJECT.md contains that memory."
+        }
+      ],
+      "assumptions": [
+        {
+          "id": "A1",
+          "statement": "ASSUMPTION_MARKER",
+          "ground": "assumption"
+        }
+      ],
+      "dependencies": [
+        {
+          "id": "D1",
+          "name": "project memory",
+          "detail": "DEPENDENCY_MARKER"
+        }
+      ],
+      "nonfunctional": [
+        {
+          "id": "N1",
+          "kind": "operability",
+          "statement": "The command prints the path it wrote."
+        }
+      ]
+    },
+    "auth": {
+      "original_request": "FULL_REQUEST_MARKER",
+      "user_intent": "USER_INTENT_MARKER",
+      "must": [
+        {
+          "id": "M1",
+          "statement": "Reject requests that omit the bearer token.",
+          "ground": "user"
+        }
+      ],
+      "should": [],
+      "out_of_scope": [
+        {
+          "id": "O1",
+          "statement": "OUT_OF_SCOPE_MARKER",
+          "ground": "user"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "C1",
+          "title": "Missing token",
+          "given": "A request has no Authorization header.",
+          "when": "The handler runs.",
+          "then": "The response status is 401."
+        }
+      ],
+      "assumptions": [
+        {
+          "id": "A1",
+          "statement": "ASSUMPTION_MARKER",
+          "ground": "assumption"
+        }
+      ],
+      "dependencies": [
+        {
+          "id": "D1",
+          "name": "token store",
+          "detail": "DEPENDENCY_MARKER"
+        }
+      ],
+      "nonfunctional": [
+        {
+          "id": "N1",
+          "kind": "security",
+          "statement": "Return status 401 when the bearer token is absent."
+        }
+      ]
+    },
+    "latency": {
+      "original_request": "FULL_REQUEST_MARKER",
+      "user_intent": "USER_INTENT_MARKER",
+      "must": [
+        {
+          "id": "M1",
+          "statement": "Expose a status endpoint.",
+          "ground": "user"
+        }
+      ],
+      "should": [],
+      "out_of_scope": [
+        {
+          "id": "O1",
+          "statement": "OUT_OF_SCOPE_MARKER",
+          "ground": "user"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "C1",
+          "title": "Status responds",
+          "given": "The server is up.",
+          "when": "A client calls /status.",
+          "then": "The handler returns a status body."
+        }
+      ],
+      "assumptions": [
+        {
+          "id": "A1",
+          "statement": "ASSUMPTION_MARKER",
+          "ground": "assumption"
+        }
+      ],
+      "dependencies": [
+        {
+          "id": "D1",
+          "name": "server",
+          "detail": "DEPENDENCY_MARKER"
+        }
+      ],
+      "nonfunctional": [
+        {
+          "id": "N1",
+          "kind": "performance",
+          "statement": "Respond in under 200 ms."
+        }
+      ]
+    }
+  },
+  "prompts": [
+    {
+      "id": "export-command",
+      "requirements": "export",
+      "body": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "M1",
+            "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+            "test_method": "Run arma project export in a project with active memory.",
+            "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+          },
+          {
+            "id": "AC2",
+            "requirement_id": "C1",
+            "outcome": "ARMA_PROJECT.md contains the active memory summary line \"alpha\".",
+            "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+            "evidence": "Search output showing the line \"alpha\" in ARMA_PROJECT.md."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NG1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+            "test_method": "Run arma project export with no active memory.",
+            "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+          },
+          {
+            "id": "NG2",
+            "criterion_id": "AC2",
+            "kind": "failed_condition",
+            "outcome": "ARMA_PROJECT.md does not contain the line \"alpha\".",
+            "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+            "evidence": "Search output showing the line \"alpha\" is absent."
+          }
+        ]
+      }
+    },
+    {
+      "id": "preserve-should",
+      "requirements": "export",
+      "body": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "S1",
+            "outcome": "An existing ARMA_PROJECT.md that contains the line \"user edit\" is unchanged after export.",
+            "test_method": "Write the line \"user edit\" into ARMA_PROJECT.md, run arma project export, and read the file.",
+            "evidence": "The file bytes still contain the line \"user edit\"."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NG1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "The line \"user edit\" is removed from ARMA_PROJECT.md.",
+            "test_method": "Write the line \"user edit\" into ARMA_PROJECT.md, run arma project export, and search the file.",
+            "evidence": "Search output showing the line \"user edit\" is absent."
+          }
+        ]
+      }
+    },
+    {
+      "id": "operability-path",
+      "requirements": "export",
+      "body": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "N1",
+            "outcome": "Stdout includes the absolute path of the written ARMA_PROJECT.md.",
+            "test_method": "Run arma project export and read stdout.",
+            "evidence": "Stdout text containing the path of ARMA_PROJECT.md."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NG1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "Stdout does not include the path of ARMA_PROJECT.md.",
+            "test_method": "Run arma project export and search stdout for the written path.",
+            "evidence": "Stdout text that does not contain the path of ARMA_PROJECT.md."
+          }
+        ]
+      }
+    },
+    {
+      "id": "auth-token",
+      "requirements": "auth",
+      "body": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "N1",
+            "outcome": "A request without an Authorization header receives status 401 and body \"missing token\".",
+            "test_method": "Send a request with no Authorization header to the protected route.",
+            "evidence": "The response status 401 and the body \"missing token\"."
+          },
+          {
+            "id": "AC2",
+            "requirement_id": "M1",
+            "outcome": "The handler does not set a cookie named \"sid\" when the bearer token is absent.",
+            "test_method": "Send a request with no Authorization header and inspect Set-Cookie.",
+            "evidence": "A Set-Cookie header list that does not include \"sid\"."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NG1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "A request without an Authorization header receives status 200.",
+            "test_method": "Send a request with no Authorization header to the protected route.",
+            "evidence": "The response status 200."
+          },
+          {
+            "id": "NG2",
+            "criterion_id": "AC2",
+            "kind": "failed_condition",
+            "outcome": "The handler sets a cookie named \"sid\" when the bearer token is absent.",
+            "test_method": "Send a request with no Authorization header and inspect Set-Cookie.",
+            "evidence": "A Set-Cookie header that includes \"sid\"."
+          },
+          {
+            "id": "NG3",
+            "criterion_id": "AC1",
+            "kind": "security",
+            "outcome": "A request with an empty bearer token receives status 401 and does not return the record \"secret-row\".",
+            "test_method": "Send a request with an empty bearer token and read the response body.",
+            "evidence": "The response status 401 and a body that does not contain \"secret-row\"."
+          }
+        ]
+      }
+    },
+    {
+      "id": "bounded-latency",
+      "requirements": "latency",
+      "body": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "N1",
+            "outcome": "The status handler should be fast: it responds in under 200 ms.",
+            "test_method": "Send one GET /status and record the elapsed time.",
+            "evidence": "A timing log showing an elapsed time under 200 ms."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NG1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "The status handler responds in 200 ms or more.",
+            "test_method": "Send one GET /status and record the elapsed time.",
+            "evidence": "A timing log showing an elapsed time of at least 200 ms."
+          }
+        ]
+      }
+    }
+  ],
+  "rejections": [
+    {
+      "id": "vague-works-well",
+      "requirements": "export",
+      "outcome": "unverifiable",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The export works well.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The export works well.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vague-fast",
+      "requirements": "export",
+      "outcome": "unverifiable",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The export should be fast.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The export should be fast.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vague-negative",
+      "requirements": "export",
+      "outcome": "unverifiable",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The export fails gracefully.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The export fails gracefully.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vague-evidence",
+      "requirements": "export",
+      "outcome": "unverifiable",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "n/a"
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "n/a"
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vague-method",
+      "requirements": "export",
+      "outcome": "unverifiable",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "manual testing",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "manual testing",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unknown-assumption",
+      "requirements": "export",
+      "outcome": "unknown_requirement",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "A1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "A1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "out-of-scope-link",
+      "requirements": "export",
+      "outcome": "unknown_requirement",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "O1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "O1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unknown-dependency",
+      "requirements": "export",
+      "outcome": "unknown_requirement",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "D1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "D1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "whitespace-link",
+      "requirements": "export",
+      "outcome": "missing_link",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": " ",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": " ",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "missing-failed",
+      "requirements": "export",
+      "outcome": "missing_failed_condition",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            },
+            {
+              "id": "AC2",
+              "requirement_id": "C1",
+              "outcome": "ARMA_PROJECT.md contains the active memory summary line \"alpha\".",
+              "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+              "evidence": "Search output showing the line \"alpha\" in ARMA_PROJECT.md."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            },
+            {
+              "id": "AC2",
+              "requirement_id": "C1",
+              "outcome": "ARMA_PROJECT.md contains the active memory summary line \"alpha\".",
+              "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+              "evidence": "Search output showing the line \"alpha\" in ARMA_PROJECT.md."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "missing-security",
+      "requirements": "auth",
+      "outcome": "missing_security_negative",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "N1",
+              "outcome": "A request without an Authorization header receives status 401 and body \"missing token\".",
+              "test_method": "Send a request with no Authorization header to the protected route.",
+              "evidence": "The response status 401 and the body \"missing token\"."
+            },
+            {
+              "id": "AC2",
+              "requirement_id": "M1",
+              "outcome": "The handler does not set a cookie named \"sid\" when the bearer token is absent.",
+              "test_method": "Send a request with no Authorization header and inspect Set-Cookie.",
+              "evidence": "A Set-Cookie header list that does not include \"sid\"."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "A request without an Authorization header receives status 200.",
+              "test_method": "Send a request with no Authorization header to the protected route.",
+              "evidence": "The response status 200."
+            },
+            {
+              "id": "NG2",
+              "criterion_id": "AC2",
+              "kind": "failed_condition",
+              "outcome": "The handler sets a cookie named \"sid\" when the bearer token is absent.",
+              "test_method": "Send a request with no Authorization header and inspect Set-Cookie.",
+              "evidence": "A Set-Cookie header that includes \"sid\"."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "N1",
+              "outcome": "A request without an Authorization header receives status 401 and body \"missing token\".",
+              "test_method": "Send a request with no Authorization header to the protected route.",
+              "evidence": "The response status 401 and the body \"missing token\"."
+            },
+            {
+              "id": "AC2",
+              "requirement_id": "M1",
+              "outcome": "The handler does not set a cookie named \"sid\" when the bearer token is absent.",
+              "test_method": "Send a request with no Authorization header and inspect Set-Cookie.",
+              "evidence": "A Set-Cookie header list that does not include \"sid\"."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "A request without an Authorization header receives status 200.",
+              "test_method": "Send a request with no Authorization header to the protected route.",
+              "evidence": "The response status 200."
+            },
+            {
+              "id": "NG2",
+              "criterion_id": "AC2",
+              "kind": "failed_condition",
+              "outcome": "The handler sets a cookie named \"sid\" when the bearer token is absent.",
+              "test_method": "Send a request with no Authorization header and inspect Set-Cookie.",
+              "evidence": "A Set-Cookie header that includes \"sid\"."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "duplicate-id",
+      "requirements": "export",
+      "outcome": "duplicate_id",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "AC1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "AC1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dangling-criterion",
+      "requirements": "export",
+      "outcome": "unknown_criterion",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC9",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC9",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "blank-outcome",
+      "requirements": "export",
+      "outcome": "incomplete",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "malformed-body",
+      "requirements": "export",
+      "outcome": "malformed",
+      "bodies": [
+        "not-json",
+        {
+          "criteria": true
+        }
+      ]
+    },
+    {
+      "id": "retry-then-accept",
+      "requirements": "export",
+      "outcome": "accepted",
+      "bodies": [
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The export works well.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            }
+          ]
+        },
+        {
+          "criteria": [
+            {
+              "id": "AC1",
+              "requirement_id": "M1",
+              "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+              "test_method": "Run arma project export in a project with active memory.",
+              "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+            },
+            {
+              "id": "AC2",
+              "requirement_id": "C1",
+              "outcome": "ARMA_PROJECT.md contains the active memory summary line \"alpha\".",
+              "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+              "evidence": "Search output showing the line \"alpha\" in ARMA_PROJECT.md."
+            }
+          ],
+          "negative_cases": [
+            {
+              "id": "NG1",
+              "criterion_id": "AC1",
+              "kind": "failed_condition",
+              "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+              "test_method": "Run arma project export with no active memory.",
+              "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+            },
+            {
+              "id": "NG2",
+              "criterion_id": "AC2",
+              "kind": "failed_condition",
+              "outcome": "ARMA_PROJECT.md does not contain the line \"alpha\".",
+              "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+              "evidence": "Search output showing the line \"alpha\" is absent."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+#!/usr/bin/env sh
+# Tiny disposable notes CLI for P11.10 verification proofs.
+set -eu
+
+DATA_DIR="${NOTES_DATA_DIR:-${VERIFY_DATA_DIR:-./.notes-data}}"
+mkdir -p "$DATA_DIR/notes"
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  version)
+    echo "notes-fixture 1.0.0"
+    ;;
+  doctor)
+    if [ ! -d "$DATA_DIR" ]; then
+      echo "missing data dir: $DATA_DIR" >&2
+      exit 2
+    fi
+    echo "ok data_dir=$DATA_DIR version=1.0.0"
+    ;;
+  create)
+    title=""
+    body=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --title) title="$2"; shift 2 ;;
+        --body) body="$2"; shift 2 ;;
+        *) echo "unknown arg: $1" >&2; exit 2 ;;
+      esac
+    done
+    if [ -z "$title" ]; then
+      echo "title required" >&2
+      exit 2
+    fi
+    id="$(printf '%s' "$title" | tr ' ' '-' | tr -cd 'A-Za-z0-9-_')"
+    path="$DATA_DIR/notes/${id}.txt"
+    printf 'title=%s\nbody=%s\n' "$title" "$body" >"$path"
+    echo "created id=$id title=$title"
+    ;;
+  show)
+    title="${1:-}"
+    if [ -z "$title" ]; then
+      echo "title required" >&2
+      exit 2
+    fi
+    id="$(printf '%s' "$title" | tr ' ' '-' | tr -cd 'A-Za-z0-9-_')"
+    path="$DATA_DIR/notes/${id}.txt"
+    if [ ! -f "$path" ]; then
+      echo "missing note: $title" >&2
+      exit 1
+    fi
+    cat "$path"
+    ;;
+  list)
+    ls -1 "$DATA_DIR/notes" 2>/dev/null | sed 's/\.txt$//' || true
+    ;;
+  *)
+    echo "usage: notes version|doctor|create|show|list" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,86 @@
+{
+  "id": "uncertainty-resolution",
+  "cases": [
+    {
+      "id": "simple-typo-default",
+      "objective": "Fix the typo in README.md.",
+      "findings": [],
+      "expect": {
+        "disposition": "proceed",
+        "reason": null,
+        "has_assumption": true,
+        "block_kind": null
+      }
+    },
+    {
+      "id": "ambiguous-delete",
+      "objective": "Maybe delete the old export snapshots if possible.",
+      "findings": [],
+      "expect": {
+        "disposition": "blocked",
+        "reason": "blocked: consequential ambiguous data deletion; unresolved target set and irreversibility require user clarification",
+        "has_assumption": false,
+        "block_kind": "ambiguous_deletion"
+      }
+    },
+    {
+      "id": "ambiguous-delete-with-assumption",
+      "objective": "Maybe delete the old export snapshots if possible.",
+      "findings": [
+        {
+          "id": "F1",
+          "source": "docs",
+          "detail": "Old export snapshots are files under exports/ older than 30 days.",
+          "resolves": "hedged_intent"
+        }
+      ],
+      "expect": {
+        "disposition": "blocked",
+        "reason": "blocked: consequential ambiguous data deletion; unresolved target set and irreversibility require user clarification",
+        "has_assumption": false,
+        "block_kind": "ambiguous_deletion"
+      }
+    },
+    {
+      "id": "research-resolves-hedge",
+      "objective": "Maybe tighten the wording in docs/threat-model.md if possible.",
+      "findings": [
+        {
+          "id": "F-docs",
+          "source": "code",
+          "detail": "Section Trust boundaries already states the local-first invariant.",
+          "resolves": "hedged_intent"
+        }
+      ],
+      "expect": {
+        "disposition": "proceed",
+        "reason": null,
+        "has_assumption": false,
+        "block_kind": null,
+        "applied_finding_ids": ["F-docs"]
+      }
+    },
+    {
+      "id": "auth-without-authorization",
+      "objective": "Rotate the production API token and update the secret store.",
+      "findings": [],
+      "expect": {
+        "disposition": "blocked",
+        "reason": "blocked: authorization-gated action lacks an explicit user authorization statement",
+        "has_assumption": false,
+        "block_kind": "authorization"
+      }
+    },
+    {
+      "id": "authorized-delete",
+      "objective": "Please delete these files under tmp/cache/; I authorize removing those files.",
+      "findings": [],
+      "expect": {
+        "disposition": "proceed",
+        "reason": null,
+        "has_assumption": false,
+        "block_kind": null
+      }
+    }
+  ]
+}

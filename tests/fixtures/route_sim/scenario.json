@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "offline-route-sim",
+  "role": "executor",
+  "profile": {
+    "task_type": "mechanical",
+    "complexity": "trivial",
+    "risk": "low",
+    "confidence": "high",
+    "uncertainty": "low"
+  },
+  "budget": {
+    "quality_floor": { "min_risk": "elevated" },
+    "premium_reserve_pico_usd": 250000,
+    "remaining_spend_pico_usd": 1000000
+  },
+  "reasoning_surface": {
+    "family": "codex",
+    "adjustable": true,
+    "offered": ["low", "medium", "high", "xhigh", "max", "ultra"],
+    "default": "low",
+    "supported_parameters": []
+  },
+  "features": {
+    "schema_version": 1,
+    "category": "mechanical",
+    "complexity": "trivial",
+    "risk": "low",
+    "uncertainty": "low",
+    "parallelism": "none",
+    "estimated_tokens": { "input_tokens": 400, "output_tokens": 100 }
+  },
+  "candidates": [
+    {
+      "candidate_id": "free-capable",
+      "provider_id": "fixture",
+      "account_id": "00000000-0000-4000-8000-0000000000a1",
+      "model_id": "free-capable-model",
+      "risk_capability": "elevated",
+      "free": true,
+      "known_pico_usd": 0,
+      "account_available": true,
+      "estimated_latency_ms": 2000
+    },
+    {
+      "candidate_id": "paid-stronger",
+      "provider_id": "fixture",
+      "account_id": "00000000-0000-4000-8000-0000000000a2",
+      "model_id": "paid-strong-model",
+      "risk_capability": "critical",
+      "free": false,
+      "known_pico_usd": 1000,
+      "account_available": true,
+      "estimated_latency_ms": 1500
+    },
+    {
+      "candidate_id": "weak-free",
+      "provider_id": "fixture",
+      "account_id": "00000000-0000-4000-8000-0000000000a3",
+      "model_id": "weak-free-model",
+      "risk_capability": "low",
+      "free": true,
+      "known_pico_usd": 0,
+      "account_available": true,
+      "estimated_latency_ms": 1800
+    }
+  ],
+  "variants": [
+    {
+      "id": "quota-tight",
+      "remaining_spend_pico_usd": 500,
+      "remove_candidates": ["free-capable"]
+    },
+    {
+      "id": "free-unavailable",
+      "unavailable_accounts": ["free-capable"]
+    },
+    {
+      "id": "pool-without-free",
+      "remove_candidates": ["free-capable", "weak-free"]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "id": "route-preference",
+  "low_risk_features": {
+    "schema_version": 1,
+    "category": "mechanical",
+    "complexity": "trivial",
+    "risk": "low",
+    "uncertainty": "low",
+    "parallelism": "none",
+    "estimated_tokens": { "input_tokens": 400, "output_tokens": 100 }
+  },
+  "high_risk_features": {
+    "schema_version": 1,
+    "category": "migration",
+    "complexity": "high",
+    "risk": "critical",
+    "uncertainty": "moderate",
+    "parallelism": "sequential",
+    "estimated_tokens": { "input_tokens": 8000, "output_tokens": 2000 }
+  }
+}

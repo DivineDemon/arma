@@ -1,4 +1,6 @@
-use arma_domain::{ModelDescriptor, PriceUnit, ProviderAccount, Role, StrategyKind, StrategyPlan};
+use arma_domain::{
+    ModelDescriptor, PriceUnit, ProviderAccount, Role, RoleBudget, RolePolicy, StrategyKind,
+};
 use serde_json::{Value, json};
 
 fn route() -> Value {
@@ -51,23 +53,36 @@ fn price_requires_a_recognized_unit() {
 }
 
 #[test]
-fn role_and_strategy_round_trip_with_native_effort() {
-    let plan: StrategyPlan = serde_json::from_value(json!({
-        "root_task_id": "00000000-0000-4000-8000-000000000002",
-        "kind": "decision_council",
-        "roles": [{
-            "role": "council_chair",
-            "preferred_route": route(),
-            "reasoning_effort": "provider-specific-tier"
-        }]
+fn role_and_strategy_kind_round_trip_with_native_effort() {
+    let wires = [
+        (StrategyKind::Solo, "solo"),
+        (StrategyKind::IterativeLoop, "iterative_loop"),
+        (StrategyKind::DependencyGraph, "dependency_graph"),
+        (StrategyKind::CollaborativeSwarm, "collaborative_swarm"),
+        (StrategyKind::HierarchicalTeam, "hierarchical_team"),
+        (StrategyKind::CompetitiveExecution, "competitive_execution"),
+        (StrategyKind::DecisionCouncil, "decision_council"),
+    ];
+    for (kind, wire) in wires {
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<StrategyKind>(json!(wire)).unwrap(),
+            kind
+        );
+    }
+
+    let policy: RolePolicy = serde_json::from_value(json!({
+        "role": "council_chair",
+        "preferred_route": route(),
+        "reasoning_effort": "provider-specific-tier"
     }))
     .unwrap();
-    assert_eq!(plan.kind, StrategyKind::DecisionCouncil);
-    assert_eq!(plan.roles[0].role, Role::CouncilChair);
-    assert!(plan.roles[0].fallback_routes.is_empty());
+    assert_eq!(policy.role, Role::CouncilChair);
+    assert!(policy.fallback_routes.is_empty());
+    assert_eq!(policy.budget, RoleBudget::Inherit {});
     assert_eq!(
-        serde_json::from_value::<StrategyPlan>(serde_json::to_value(&plan).unwrap()).unwrap(),
-        plan
+        serde_json::from_value::<RolePolicy>(serde_json::to_value(&policy).unwrap()).unwrap(),
+        policy
     );
 }
 

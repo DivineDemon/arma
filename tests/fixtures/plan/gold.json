@@ -1,0 +1,230 @@
+{
+  "id": "v1",
+  "requirements": {
+    "original_request": "Write ARMA_PROJECT.md from active memory, keep user edits in an existing summary, and print the path.",
+    "user_intent": "Export project memory to ARMA_PROJECT.md without discarding user edits.",
+    "must": [
+      {
+        "id": "M1",
+        "statement": "Write ARMA_PROJECT.md.",
+        "ground": "user"
+      }
+    ],
+    "should": [
+      {
+        "id": "S1",
+        "statement": "Preserve summary files that already contain user edits.",
+        "ground": "user"
+      }
+    ],
+    "out_of_scope": [
+      {
+        "id": "O1",
+        "statement": "Do not rewrite git history.",
+        "ground": "user"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": "C1",
+        "title": "Export writes the summary",
+        "given": "A project has active memory.",
+        "when": "The export command runs.",
+        "then": "ARMA_PROJECT.md contains that memory."
+      }
+    ],
+    "assumptions": [
+      {
+        "id": "A1",
+        "statement": "The project root is writable.",
+        "ground": "assumption"
+      }
+    ],
+    "dependencies": [
+      {
+        "id": "D1",
+        "name": "project memory",
+        "detail": "Active memory is readable."
+      }
+    ],
+    "nonfunctional": [
+      {
+        "id": "N1",
+        "kind": "operability",
+        "statement": "The command prints the path it wrote."
+      }
+    ]
+  },
+  "acceptance": {
+    "criteria": [
+      {
+        "id": "AC1",
+        "requirement_id": "M1",
+        "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+        "test_method": "Run arma project export in a project with active memory.",
+        "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+      },
+      {
+        "id": "AC2",
+        "requirement_id": "S1",
+        "outcome": "An existing ARMA_PROJECT.md that contains the line \"user edit\" is unchanged after export.",
+        "test_method": "Write the line \"user edit\" into ARMA_PROJECT.md, run arma project export, and read the file.",
+        "evidence": "The file bytes still contain the line \"user edit\"."
+      },
+      {
+        "id": "AC3",
+        "requirement_id": "C1",
+        "outcome": "ARMA_PROJECT.md contains the active memory summary line \"alpha\".",
+        "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+        "evidence": "Search output showing the line \"alpha\" in ARMA_PROJECT.md."
+      },
+      {
+        "id": "AC4",
+        "requirement_id": "N1",
+        "outcome": "Stdout includes the absolute path of the written ARMA_PROJECT.md.",
+        "test_method": "Run arma project export and read stdout.",
+        "evidence": "Stdout text containing the path of ARMA_PROJECT.md."
+      }
+    ],
+    "negative_cases": [
+      {
+        "id": "NG1",
+        "criterion_id": "AC1",
+        "kind": "failed_condition",
+        "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+        "test_method": "Run arma project export with no active memory.",
+        "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+      },
+      {
+        "id": "NG2",
+        "criterion_id": "AC2",
+        "kind": "failed_condition",
+        "outcome": "The line \"user edit\" is removed from ARMA_PROJECT.md.",
+        "test_method": "Write the line \"user edit\" into ARMA_PROJECT.md, run arma project export, and search the file.",
+        "evidence": "Search output showing the line \"user edit\" is absent."
+      },
+      {
+        "id": "NG3",
+        "criterion_id": "AC3",
+        "kind": "failed_condition",
+        "outcome": "ARMA_PROJECT.md does not contain the line \"alpha\".",
+        "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+        "evidence": "Search output showing the line \"alpha\" is absent."
+      },
+      {
+        "id": "NG4",
+        "criterion_id": "AC4",
+        "kind": "failed_condition",
+        "outcome": "Stdout does not include the path of ARMA_PROJECT.md.",
+        "test_method": "Run arma project export and search stdout for the written path.",
+        "evidence": "Stdout text that does not contain the path of ARMA_PROJECT.md."
+      }
+    ]
+  },
+  "amendment": {
+    "version_id": "v2",
+    "supersedes": "v1",
+    "request": "Write ARMA_PROJECT.md from active memory and print the path.",
+    "intent": "Export project memory to ARMA_PROJECT.md.",
+    "requirements": {
+      "original_request": "Write ARMA_PROJECT.md from active memory and print the path.",
+      "user_intent": "Export project memory to ARMA_PROJECT.md.",
+      "must": [
+        {
+          "id": "M1",
+          "statement": "Write ARMA_PROJECT.md.",
+          "ground": "user"
+        }
+      ],
+      "should": [],
+      "out_of_scope": [
+        {
+          "id": "O1",
+          "statement": "Do not rewrite git history.",
+          "ground": "user"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "C1",
+          "title": "Export writes the summary",
+          "given": "A project has active memory.",
+          "when": "The export command runs.",
+          "then": "ARMA_PROJECT.md contains that memory."
+        }
+      ],
+      "assumptions": [
+        {
+          "id": "A1",
+          "statement": "The project root is writable.",
+          "ground": "assumption"
+        }
+      ],
+      "dependencies": [
+        {
+          "id": "D1",
+          "name": "project memory",
+          "detail": "Active memory is readable."
+        }
+      ],
+      "nonfunctional": [
+        {
+          "id": "N1",
+          "kind": "operability",
+          "statement": "The command prints the path it wrote."
+        }
+      ]
+    },
+    "acceptance": {
+      "criteria": [
+        {
+          "id": "AC1",
+          "requirement_id": "M1",
+          "outcome": "The command writes ARMA_PROJECT.md and exits 0.",
+          "test_method": "Run arma project export in a project with active memory.",
+          "evidence": "The written ARMA_PROJECT.md file and process exit status 0."
+        },
+        {
+          "id": "AC3",
+          "requirement_id": "C1",
+          "outcome": "ARMA_PROJECT.md contains the active memory summary line \"alpha\".",
+          "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+          "evidence": "Search output showing the line \"alpha\" in ARMA_PROJECT.md."
+        },
+        {
+          "id": "AC4",
+          "requirement_id": "N1",
+          "outcome": "Stdout includes the absolute path of the written ARMA_PROJECT.md.",
+          "test_method": "Run arma project export and read stdout.",
+          "evidence": "Stdout text containing the path of ARMA_PROJECT.md."
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "NG1",
+          "criterion_id": "AC1",
+          "kind": "failed_condition",
+          "outcome": "The command exits 2 and does not create ARMA_PROJECT.md.",
+          "test_method": "Run arma project export with no active memory.",
+          "evidence": "Exit status 2 and a directory listing without ARMA_PROJECT.md."
+        },
+        {
+          "id": "NG3",
+          "criterion_id": "AC3",
+          "kind": "failed_condition",
+          "outcome": "ARMA_PROJECT.md does not contain the line \"alpha\".",
+          "test_method": "Seed active memory with the line \"alpha\", export, and search the file.",
+          "evidence": "Search output showing the line \"alpha\" is absent."
+        },
+        {
+          "id": "NG4",
+          "criterion_id": "AC4",
+          "kind": "failed_condition",
+          "outcome": "Stdout does not include the path of ARMA_PROJECT.md.",
+          "test_method": "Run arma project export and search stdout for the written path.",
+          "evidence": "Stdout text that does not contain the path of ARMA_PROJECT.md."
+        }
+      ]
+    }
+  }
+}

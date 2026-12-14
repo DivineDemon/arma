@@ -1,0 +1,26 @@
+{
+  "cases": [
+    {
+      "id": "architect-decisive",
+      "task": "need /architect scaffolding before coding",
+      "expect_selected": ["architect"],
+      "forbid_selected": ["unrelated-docs", "verify-app"],
+      "expect_bodies": ["architect"]
+    },
+    {
+      "id": "verify-role",
+      "task": "acceptance smoke evidence",
+      "require_role": "verification",
+      "expect_selected": ["verify-app"],
+      "forbid_selected": ["unrelated-docs", "architect"],
+      "expect_bodies": ["verify-app"]
+    },
+    {
+      "id": "docs-not-for-design",
+      "task": "structural module design before implementation",
+      "expect_selected": ["architect"],
+      "forbid_selected": ["unrelated-docs"],
+      "expect_bodies": ["architect"]
+    }
+  ]
+}

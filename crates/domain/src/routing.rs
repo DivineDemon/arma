@@ -3,17 +3,15 @@ use std::num::NonZeroU64;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{
-    BillingAccountId, CredentialRefId, Provenance, ProviderAccountId, RootTaskId, UtcTimestamp,
-};
+use crate::{BillingAccountId, CredentialRefId, Provenance, ProviderAccountId, UtcTimestamp};
 
 /// Opaque adapter key, including keys registered by extensions.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProviderId(pub String);
 
 /// Model identifier as reported by the selected provider.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ModelId(pub String);
 
@@ -252,16 +250,52 @@ pub enum Role {
     Learner,
 }
 
+/// Per-role spend ceiling. Never raises the task [`SpendLimit`](crate::SpendLimit).
+///
+/// Missing config deserializes as [`RoleBudget::Inherit`]: the role has no
+/// tighter number than the task. [`RolePolicy::effective_pico_usd`] is the
+/// ceiling actually authorized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RoleBudget {
+    /// Use the task ceiling. That is `task_pico_usd` when the task is capped,
+    /// and no paid spend when the task is free-only.
+    ///
+    /// A struct variant so unknown fields fail closed. Internally tagged unit
+    /// variants ignore extra keys.
+    Inherit {},
+    /// Absolute pico-USD ceiling for this role (one unit is 10^-12 USD).
+    /// Rejected when it exceeds the task ceiling, including any positive cap
+    /// while the task is free-only.
+    Capped { pico_usd: NonZeroU64 },
+}
+
+impl Default for RoleBudget {
+    fn default() -> Self {
+        Self::Inherit {}
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RolePolicy {
     pub role: Role,
+    /// Preferred provider account and model. Reasoning effort requires this.
     pub preferred_route: Option<ModelRoute>,
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Ordered explicitly configured alternatives.
     #[serde(default)]
     pub fallback_routes: Vec<ModelRoute>,
+    /// Omitted budgets inherit the task cap and cannot raise it.
+    #[serde(default)]
+    pub budget: RoleBudget,
 }
 
+/// Playbook vocabulary for how work is organized.
+///
+/// An execution graph maps each [`crate::ExecutionStyle`] onto one of these
+/// kinds. [`Self::CompetitiveExecution`] is [`crate::SwarmMode::Competitive`],
+/// not a separate node style. Wire names are stable for playbook selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrategyKind {
@@ -272,11 +306,4 @@ pub enum StrategyKind {
     HierarchicalTeam,
     CompetitiveExecution,
     DecisionCouncil,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StrategyPlan {
-    pub root_task_id: RootTaskId,
-    pub kind: StrategyKind,
-    pub roles: Vec<RolePolicy>,
 }

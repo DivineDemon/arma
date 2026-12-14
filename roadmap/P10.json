@@ -115,40 +115,77 @@
       "record": "Project stores capture a versioned handoff from current journal and lease state with coordinator-supplied requirements, unresolved issues, retained evidence and workspace observation. Restore verifies the content digest, target, workspace, current task journal and lease and rechecks every referenced artifact. The restart test verifies deterministic bytes, rejection of missing or rehashed incomplete state, changed workspace, expired lease, stale task journal and purged evidence."
     },
     "P10.10": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement native session checkpoint/resume and cross-provider fresh-session migration at safe boundaries.",
-      "proof": "Provider A hits limit; provider B receives equivalent task contract and reconstructs relevant tool evidence without hidden state assumptions."
+      "proof": "Provider A hits limit; provider B receives equivalent task contract and reconstructs relevant tool evidence without hidden state assumptions.",
+      "evidence": [
+        "crates/store/src/native_checkpoint.rs",
+        "crates/engine/src/native_session.rs",
+        "crates/engine/tests/turn/native_session.rs",
+        "crates/providers/src/codex/lifecycle/tests.rs"
+      ],
+      "record": "The store captures and restores a handoff at the latest safe native turn and rejects unsettled turns and superseded checkpoints. The engine reattaches the verified native session on the original route or opens a fresh successor on an authorized destination route. It rebuilds the task contract from the journal and sends selected, verified evidence through normal quota and context admission. Offline fixtures cover a store restart, a provider context limit, equivalent task requirements and acceptance criteria at the destination, exact non-prefix tool excerpts, and rejection of stale checkpoints and altered evidence. The Codex protocol fixture covers the structured context-limit notification."
     },
     "P10.11": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement automatic rollover trigger and retry-safe journal transition old session → handoff → new native session; retain lineage and links.",
-      "proof": "Crash at each transition recovers either old checkpoint or new checkpoint without duplicate edits or missing pending task."
+      "proof": "Crash at each transition recovers either old checkpoint or new checkpoint without duplicate edits or missing pending task.",
+      "evidence": [
+        "crates/engine/src/rollover.rs",
+        "crates/store/src/rollover.rs",
+        "crates/store/src/turns.rs",
+        "crates/engine/tests/turn/rollover.rs"
+      ],
+      "record": "The native turn preparation path triggers rollover on the context preparation threshold or a known capacity overflow and checks the exact continuation prompt against the fresh session forecast. One transaction records the handoff, successor, inherited instructions and lineage, then fences the predecessor against new dispatch. Restart reconstructs the exact first prompt from retained sources, reattaches the successor or replaces a lost empty binding before dispatch, and returns the existing turn checkpoint once effects are possible. Offline interruption tests cover the old checkpoint before commit, a lost open reply, replay of the committed successor, a lost empty native binding, and recovery of a launched turn without a second dispatch."
     },
     "P10.12": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement automatic recovery on native compaction/context error, selecting safer pack or larger model and resolving uncertain in-flight effects first.",
-      "proof": "Injected context error recovers from immutable source; forced oversized critical pack escalates rather than drops constraints."
+      "proof": "Injected context error recovers from immutable source; forced oversized critical pack escalates rather than drops constraints.",
+      "evidence": [
+        "crates/engine/src/context_recovery.rs",
+        "crates/engine/src/turn.rs",
+        "crates/providers/src/codex/lifecycle/tests.rs",
+        "crates/engine/tests/turn/context_recovery.rs"
+      ],
+      "record": "Native turn checkpoints retain structured compaction and context-limit signals. A streamed context failure requires verified effect reconciliation before recovery can open a session. Recovery rebuilds the required continuation from immutable journal artifacts, checks the full prompt and reserves, tries authorized fallback routes when the required pack exceeds capacity, and defers optional evidence that would overflow. If every route rejects the required pack, recovery reports a planning requirement. Offline tests exercise restart, reconciliation, oversized critical packs, and dispatch on a larger route with the original constraints intact."
     },
     "P10.13": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement auto-updated generated project summaries and thin compatibility exports for AGENTS.md/skill entry points; protect user-owned files.",
-      "proof": "Files are generated from canonical records with managed marker/version; user content preserved, obsolete facts removed from generated projection."
+      "proof": "Files are generated from canonical records with managed marker/version; user content preserved, obsolete facts removed from generated projection.",
+      "evidence": ["crates/cli/src/project_export.rs", "crates/cli/tests/project_export.rs", "crates/runtime/src/paths.rs"],
+      "record": "The project export command generates ARMA_PROJECT.md from active project memory and writes thin AGENTS.md and SKILL.md entry points. Watch mode refreshes while the command runs. A versioned project and path marker with a content digest identifies files eligible for updates. Confined atomic writes preserve user-owned and user-edited files. The CLI test verifies automatic refresh, supersession, and preservation."
     },
     "P10.14": {
-      "done": false,
+      "done": true,
       "profile": "LL",
       "deliverable": "Implement context/handoff audit CLI and exact archive retrieval by event/task/evidence ID.",
-      "proof": "Demonstrate handoffs and evidence after DB backup/restore and across restarted CLI."
+      "proof": "Demonstrate handoffs and evidence after DB backup/restore and across restarted CLI.",
+      "evidence": [
+        "crates/cli/src/audit.rs",
+        "crates/store/src/artifacts.rs",
+        "crates/cli/tests/audit.rs"
+      ],
+      "record": "The project-scoped audit CLI retrieves handoffs by root task, journal events by event ID, and raw artifact bytes by SHA-256 evidence ID. Handoff reads validate the content digest and referenced evidence, while evidence retrieval writes verified bytes unchanged to stdout. The integration test creates a handoff and binary evidence, backs up and restores the project database, then uses fresh CLI processes to retrieve the handoff, event and byte-exact evidence."
     },
     "P10.15": {
-      "done": false,
+      "done": true,
       "profile": "AX",
       "deliverable": "GATE P10: adversarial continuity and privacy audit.",
-      "proof": "Long task spans multiple native contexts, auto-compaction, providers and crashes; final output proves exact critical facts, pending tasks and evidence retained; cross-project leak tests pass."
+      "proof": "Long task spans multiple native contexts, auto-compaction, providers and crashes; final output proves exact critical facts, pending tasks and evidence retained; cross-project leak tests pass.",
+      "evidence": [
+        "crates/engine/tests/turn/continuity_gate.rs",
+        "crates/engine/tests/turn/rollover.rs",
+        "crates/engine/tests/turn/context_recovery.rs",
+        "crates/store/tests/retrieval.rs",
+        "crates/cli/tests/audit.rs"
+      ],
+      "record": "Offline audit, 2026-12-06. One root task spans three native sessions on two fixture providers. A false summary covers 36 transcript entries. After each compaction and simulated coordinator restart, recovery rebuilds the continuation from durable state. The final provider response reproduces the original constraint, request, requirements, criterion, blocker and evidence text and digest. It distinguishes a unit completed between recoveries from the still-pending unit. Selecting a foreign evidence digest fails before session attachment. Fresh CLI processes pointed at a sibling project reject the known handoff task ID, event ID and evidence digest after backup and restore. The gate exercises the engine and store with deterministic provider streams."
     }
   }
 }

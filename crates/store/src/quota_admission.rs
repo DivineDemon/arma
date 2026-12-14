@@ -493,6 +493,240 @@ impl QuotaLedger {
         tx.commit()?;
         Ok(())
     }
+
+    /// Move an undispatched hold onto `to` under one writer lock.
+    ///
+    /// The source is settled as [`QuotaSettlement::NotExecuted`] and `to` is
+    /// inserted in the same transaction, so capacity is never held twice and
+    /// never held by neither row after commit. `to.valid_until` is stored as
+    /// [`PENDING_HOLD_UNTIL_MS`] until [`Self::authorize_transfer`]. Dispatch
+    /// rejects that sentinel. A retry of the same pair is a no-op. A second
+    /// destination, a dispatched source, or a shortfall rolls the transaction
+    /// back and leaves the source hold unchanged.
+    pub fn transfer_reservation(
+        &mut self,
+        from: &QuotaReservation,
+        to: &QuotaReservation,
+        now: UtcTimestamp,
+    ) -> Result<(), StoreError> {
+        if from.id == to.id || from.project != to.project || from.attempt == to.attempt {
+            return Err(StoreError::QuotaConflict);
+        }
+        let from_canon = canonical_request(from)?;
+        let to_canon = canonical_request(to)?;
+        let not_executed = not_executed_json()?;
+        let to_request: QuotaReservation = serde_json::from_str(&to_canon)?;
+        validate_charges(&to_request)?;
+        let tx = begin_write(&mut self.0.connection)?;
+        let source = load_hold(&tx, from.id)?;
+        let destination = load_hold(&tx, to.id)?;
+        if let Some(destination) = destination {
+            let retry = source.as_ref().is_some_and(|source| {
+                canonical_request(&source.request).ok().as_deref() == Some(from_canon.as_str())
+                    && source.settlement.as_deref() == Some(not_executed.as_str())
+            }) && canonical_request(&destination.request)?.as_str() == to_canon
+                && !destination.dispatched
+                && destination.settlement.is_none();
+            if retry {
+                tx.commit()?;
+                return Ok(());
+            }
+            return Err(StoreError::QuotaConflict);
+        }
+        let Some(source) = source else {
+            return Err(StoreError::QuotaConflict);
+        };
+        if source.dispatched
+            || source.settlement.is_some()
+            || source.valid_until_ms == PENDING_HOLD_UNTIL_MS
+            || canonical_request(&source.request)? != from_canon
+        {
+            return Err(StoreError::QuotaConflict);
+        }
+        let collision: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM quota_holds
+                WHERE project = ?1 AND attempt = ?2 AND round = ?3
+             )",
+            params![to.project.to_string(), to.attempt.to_string(), to.round],
+            |row| row.get(0),
+        )?;
+        if collision {
+            return Err(StoreError::QuotaConflict);
+        }
+        credit_reservation(&tx, &source.request)?;
+        debit_reservation(&tx, &to_request, now)?;
+        tx.execute(
+            "INSERT INTO quota_settlements (reservation_id, settlement, sequence, recorded_at_ms)
+             VALUES (?1, ?2, (SELECT coalesce(max(sequence), 0) + 1 FROM quota_settlements), ?3)",
+            params![from.id.to_string(), not_executed, now.unix_millis()],
+        )?;
+        tx.execute(
+            "INSERT INTO quota_holds (id, project, attempt, round, request, valid_until_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                to.id.to_string(),
+                to.project.to_string(),
+                to.attempt.to_string(),
+                to.round,
+                to_canon,
+                PENDING_HOLD_UNTIL_MS,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Allow dispatch of a transferred hold. Pending holds stay undispatchable
+    /// until this commits. Repeating it after success is a no-op.
+    pub fn authorize_transfer(
+        &mut self,
+        to: &QuotaReservation,
+        now: UtcTimestamp,
+    ) -> Result<(), StoreError> {
+        let expected = canonical_request(to)?;
+        let tx = begin_write(&mut self.0.connection)?;
+        let Some(hold) = load_hold(&tx, to.id)? else {
+            return Err(StoreError::QuotaConflict);
+        };
+        if hold.dispatched
+            || hold.settlement.is_some()
+            || canonical_request(&hold.request)? != expected
+        {
+            return Err(StoreError::QuotaConflict);
+        }
+        if hold.valid_until_ms == PENDING_HOLD_UNTIL_MS {
+            let deadline = reservation_deadline(&tx, &hold.request, now)?;
+            let changed = tx.execute(
+                "UPDATE quota_holds SET valid_until_ms = ?2
+                 WHERE id = ?1 AND valid_until_ms = ?3 AND dispatched = 0",
+                params![to.id.to_string(), deadline, PENDING_HOLD_UNTIL_MS],
+            )?;
+            if changed != 1 {
+                return Err(StoreError::QuotaConflict);
+            }
+        } else if hold.valid_until_ms <= now.unix_millis() {
+            return Err(StoreError::QuotaUnavailable);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Put capacity back on the source hold when the destination is still pending.
+    /// An already authorized destination is left in place.
+    pub fn reconcile_transfer(
+        &mut self,
+        from: &QuotaReservation,
+        to: &QuotaReservation,
+        now: UtcTimestamp,
+    ) -> Result<TransferReconciliation, StoreError> {
+        let from_canon = canonical_request(from)?;
+        let to_canon = canonical_request(to)?;
+        let not_executed = not_executed_json()?;
+        let tx = begin_write(&mut self.0.connection)?;
+        let source = load_hold(&tx, from.id)?;
+        let destination = load_hold(&tx, to.id)?;
+        match (source, destination) {
+            (Some(source), Some(destination))
+                if !destination.dispatched
+                    && destination.settlement.is_none()
+                    && destination.valid_until_ms != PENDING_HOLD_UNTIL_MS
+                    && destination.valid_until_ms > now.unix_millis()
+                    && canonical_request(&destination.request)? == to_canon
+                    && source.settlement.as_deref() == Some(not_executed.as_str())
+                    && canonical_request(&source.request)? == from_canon =>
+            {
+                tx.commit()?;
+                Ok(TransferReconciliation::AlreadyAuthorized)
+            }
+            (Some(source), Some(destination))
+                if !source.dispatched
+                    && !destination.dispatched
+                    && destination.settlement.is_none()
+                    && destination.valid_until_ms == PENDING_HOLD_UNTIL_MS
+                    && source.settlement.as_deref() == Some(not_executed.as_str())
+                    && canonical_request(&source.request)? == from_canon
+                    && canonical_request(&destination.request)? == to_canon =>
+            {
+                credit_reservation(&tx, &destination.request)?;
+                debit_reservation(&tx, &source.request, now)?;
+                let removed = tx.execute(
+                    "DELETE FROM quota_holds WHERE id = ?1 AND dispatched = 0 AND valid_until_ms = ?2",
+                    params![to.id.to_string(), PENDING_HOLD_UNTIL_MS],
+                )?;
+                let unsettled = tx.execute(
+                    "DELETE FROM quota_settlements WHERE reservation_id = ?1 AND settlement = ?2",
+                    params![from.id.to_string(), not_executed],
+                )?;
+                if removed != 1 || unsettled != 1 {
+                    return Err(StoreError::QuotaConflict);
+                }
+                tx.commit()?;
+                Ok(TransferReconciliation::Restored)
+            }
+            (Some(source), None)
+                if !source.dispatched
+                    && source.settlement.is_none()
+                    && source.valid_until_ms != PENDING_HOLD_UNTIL_MS
+                    && canonical_request(&source.request)? == from_canon =>
+            {
+                tx.commit()?;
+                Ok(TransferReconciliation::Restored)
+            }
+            _ => Err(StoreError::QuotaConflict),
+        }
+    }
+
+    pub fn inspect_hold(&self, id: ReservationId) -> Result<Option<HoldInspection>, StoreError> {
+        Ok(
+            load_hold(&self.0.connection, id)?.map(|hold| HoldInspection {
+                settled: hold.settlement.is_some(),
+                request: hold.request,
+                dispatched: hold.dispatched,
+                valid_until_ms: hold.valid_until_ms,
+            }),
+        )
+    }
+
+    pub fn capacity_remaining(&self, key: &ScopedQuotaBucketKey) -> Result<u64, StoreError> {
+        let serialized = serde_json::to_string(key)?;
+        let remaining = lookup(
+            &self.0.connection,
+            "SELECT remaining FROM quota_capacity WHERE bucket_key = ?1",
+            &serialized,
+        )?
+        .ok_or(StoreError::QuotaUnavailable)?;
+        remaining.parse().map_err(|_| StoreError::QuotaConflict)
+    }
+}
+
+/// `valid_until_ms` stored on a hold whose capacity has moved but whose route
+/// must not be dispatched yet. Zero is not a legal bucket deadline.
+const PENDING_HOLD_UNTIL_MS: i64 = 0;
+
+/// Result of [`QuotaLedger::reconcile_transfer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferReconciliation {
+    /// The source hold is active again. The destination row is gone.
+    Restored,
+    /// The destination was already authorized. The source stays settled.
+    AlreadyAuthorized,
+}
+
+/// Read model for one quota hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldInspection {
+    pub request: QuotaReservation,
+    pub dispatched: bool,
+    pub valid_until_ms: i64,
+    pub settled: bool,
+}
+
+struct HoldRow {
+    request: QuotaReservation,
+    dispatched: bool,
+    valid_until_ms: i64,
+    settlement: Option<String>,
 }
 
 struct ConsumeRequest<'a> {
@@ -626,4 +860,151 @@ fn subtract(remaining: &str, amount: u64) -> Option<String> {
 fn adjust(remaining: &str, delta: i128, allow_debt: bool) -> Option<String> {
     let remaining = remaining.parse::<i128>().ok()?.checked_add(delta)?;
     (allow_debt || remaining >= 0).then(|| remaining.to_string())
+}
+
+fn canonical_request(request: &QuotaReservation) -> Result<String, StoreError> {
+    let mut canonical = request.clone();
+    normalize(&mut canonical.charges)?;
+    Ok(serde_json::to_string(&canonical)?)
+}
+
+fn not_executed_json() -> Result<String, StoreError> {
+    Ok(serde_json::to_string(&QuotaSettlement::NotExecuted)?)
+}
+
+fn load_hold(db: &Connection, id: ReservationId) -> Result<Option<HoldRow>, StoreError> {
+    let row = db
+        .query_row(
+            "SELECT h.request, h.dispatched, h.valid_until_ms, s.settlement
+             FROM quota_holds AS h
+             LEFT JOIN quota_settlements AS s ON s.reservation_id = h.id
+             WHERE h.id = ?1",
+            [id.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((encoded, dispatched, valid_until_ms, settlement)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(HoldRow {
+        request: serde_json::from_str(&encoded)?,
+        dispatched,
+        valid_until_ms,
+        settlement,
+    }))
+}
+
+fn credit_reservation(db: &Connection, request: &QuotaReservation) -> Result<(), StoreError> {
+    let (canonical, keys) = keyed_request(request)?;
+    let deltas: Vec<i128> = canonical
+        .charges
+        .iter()
+        .map(|charge| i128::from(charge.quantity.amount))
+        .collect();
+    for (key, charge) in keys.iter().zip(&canonical.charges) {
+        let remaining = lookup(
+            db,
+            "SELECT remaining FROM quota_capacity WHERE bucket_key = ?1",
+            key,
+        )?
+        .ok_or(StoreError::QuotaUnavailable)?;
+        let remaining = adjust(&remaining, i128::from(charge.quantity.amount), false)
+            .ok_or(StoreError::QuotaConflict)?;
+        db.execute(
+            "UPDATE quota_capacity SET remaining = ?2 WHERE bucket_key = ?1",
+            params![key, remaining],
+        )?;
+    }
+    adjust_budgets(db, &canonical, &keys, &deltas, false)
+}
+
+fn debit_reservation(
+    db: &Connection,
+    request: &QuotaReservation,
+    now: UtcTimestamp,
+) -> Result<(), StoreError> {
+    let (canonical, keys) = keyed_request(request)?;
+    validate_charges(&canonical)?;
+    let deltas: Vec<i128> = canonical
+        .charges
+        .iter()
+        .map(|charge| -i128::from(charge.quantity.amount))
+        .collect();
+    adjust_budgets(db, &canonical, &keys, &deltas, false)?;
+    for (key, charge) in keys.iter().zip(&canonical.charges) {
+        let bucket = check_unit(db, key, &charge.quantity)?;
+        let (remaining, expiry): (String, i64) = db
+            .query_row(
+                "SELECT remaining, valid_until_ms FROM quota_capacity WHERE bucket_key = ?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::QuotaUnavailable)?;
+        if expiry <= now.unix_millis() {
+            return Err(StoreError::QuotaUnavailable);
+        }
+        let remaining =
+            subtract(&remaining, charge.quantity.amount).ok_or(StoreError::QuotaUnavailable)?;
+        crate::quota_budget::protect_ordinary(db, &canonical, key, &remaining)?;
+        if matches!(
+            bucket.reset_status(now),
+            QuotaResetStatus::BoundaryReached { .. }
+        ) {
+            return Err(StoreError::QuotaUnavailable);
+        }
+        db.execute(
+            "UPDATE quota_capacity SET remaining = ?2 WHERE bucket_key = ?1",
+            params![key, remaining],
+        )?;
+    }
+    Ok(())
+}
+
+fn reservation_deadline(
+    db: &Connection,
+    request: &QuotaReservation,
+    now: UtcTimestamp,
+) -> Result<i64, StoreError> {
+    let mut valid_until = i64::MAX;
+    for charge in &request.charges {
+        let key = serde_json::to_string(&charge.bucket)?;
+        let bucket = check_unit(db, &key, &charge.quantity)?;
+        let expiry: i64 = db
+            .query_row(
+                "SELECT valid_until_ms FROM quota_capacity WHERE bucket_key = ?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::QuotaUnavailable)?;
+        if expiry <= now.unix_millis() {
+            return Err(StoreError::QuotaUnavailable);
+        }
+        valid_until = valid_until.min(expiry);
+        match bucket.reset_status(now) {
+            QuotaResetStatus::BoundaryReached { .. } => return Err(StoreError::QuotaUnavailable),
+            QuotaResetStatus::Upcoming { at } => valid_until = valid_until.min(at.unix_millis()),
+            QuotaResetStatus::Unknown | QuotaResetStatus::Estimated { .. } => {}
+        }
+    }
+    if valid_until <= 0 {
+        return Err(StoreError::QuotaConflict);
+    }
+    Ok(valid_until)
+}
+
+fn keyed_request(
+    request: &QuotaReservation,
+) -> Result<(QuotaReservation, Vec<String>), StoreError> {
+    let mut canonical = request.clone();
+    let keys = normalize(&mut canonical.charges)?;
+    Ok((canonical, keys))
 }

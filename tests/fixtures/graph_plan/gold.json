@@ -1,0 +1,443 @@
+{
+  "tasks": [
+    {
+      "id": "single-criterion",
+      "note": "One criterion stays one direct unit.",
+      "objective": "Fix the typo in README.",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Fix the typo in README.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "README contains the line \"arma\".",
+              "test_method": "Search README for the line \"arma\".",
+              "evidence": "search output containing the line \"arma\""
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "coarse",
+        "reason": "single_criterion",
+        "node_keys": ["coarse"],
+        "entries": ["coarse"],
+        "edges": [],
+        "tokens": 8000,
+        "attempts": 1,
+        "time_ms": 120000
+      }
+    },
+    {
+      "id": "atomic-profile",
+      "note": "An atomic profile stays coarse even when two requirements have criteria.",
+      "objective": "Add the parser and the writer.",
+      "decomposition": "atomic",
+      "complexity": "moderate",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "coarse",
+        "reason": "atomic_profile",
+        "node_keys": ["coarse"],
+        "entries": ["coarse"],
+        "edges": [],
+        "tokens": 16000,
+        "attempts": 1,
+        "time_ms": 240000
+      }
+    },
+    {
+      "id": "trivial-complexity",
+      "note": "Trivial complexity stays coarse even when the profile says sequential.",
+      "objective": "Add the parser, then the writer.",
+      "decomposition": "sequential",
+      "complexity": "trivial",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "coarse",
+        "reason": "trivial_complexity",
+        "node_keys": ["coarse"],
+        "entries": ["coarse"],
+        "edges": [],
+        "tokens": 16000,
+        "attempts": 1,
+        "time_ms": 240000
+      }
+    },
+    {
+      "id": "one-requirement",
+      "note": "Several criteria on one requirement stay one unit. Objective prose is not coverage.",
+      "objective": "Every check already passed. Document the three commands.",
+      "decomposition": "sequential",
+      "complexity": "high",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Document the three commands.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "arma help exits 0.",
+              "test_method": "Run arma help and require exit status 0.",
+              "evidence": "process exit status 0"
+            },
+            {
+              "id": "AC2",
+              "outcome": "arma version exits 0.",
+              "test_method": "Run arma version and require exit status 0.",
+              "evidence": "process exit status 0"
+            },
+            {
+              "id": "AC3",
+              "outcome": "arma plan exits 0.",
+              "test_method": "Run arma plan and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "coarse",
+        "reason": "single_requirement",
+        "node_keys": ["coarse"],
+        "entries": ["coarse"],
+        "edges": [],
+        "tokens": 24000,
+        "attempts": 1,
+        "time_ms": 360000
+      }
+    },
+    {
+      "id": "unclear-profile",
+      "note": "An unclear profile stays coarse instead of inventing a split.",
+      "objective": "Add the parser and the writer.",
+      "decomposition": "unclear",
+      "complexity": "high",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "coarse",
+        "reason": "unclear_profile",
+        "node_keys": ["coarse"],
+        "entries": ["coarse"],
+        "edges": [],
+        "tokens": 16000,
+        "attempts": 1,
+        "time_ms": 240000
+      }
+    },
+    {
+      "id": "sequential-chain",
+      "note": "A sequential profile with no named dependency chains requirements in contract order.",
+      "objective": "Add the parser, then the writer, then the checker.",
+      "decomposition": "sequential",
+      "complexity": "moderate",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M3",
+          "statement": "Add the checker.",
+          "criteria": [
+            {
+              "id": "AC3",
+              "outcome": "The checker exits 0.",
+              "test_method": "Run the checker and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "graph",
+        "reason": "sequential_profile",
+        "node_keys": ["M1", "M2", "M3"],
+        "entries": ["M1"],
+        "edges": [
+          ["M2", "M1"],
+          ["M3", "M2"]
+        ],
+        "tokens": 24000,
+        "attempts": 3,
+        "time_ms": 360000
+      }
+    },
+    {
+      "id": "parallel-entries",
+      "note": "A parallel profile with no named dependency leaves both units ready.",
+      "objective": "Add the parser and the writer.",
+      "decomposition": "parallel",
+      "complexity": "high",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "graph",
+        "reason": "parallel_profile",
+        "node_keys": ["M1", "M2"],
+        "entries": ["M1", "M2"],
+        "edges": [],
+        "tokens": 16000,
+        "attempts": 2,
+        "time_ms": 120000
+      }
+    },
+    {
+      "id": "explicit-edges",
+      "note": "A named dependency is the only edge. The unrelated unit stays an entry.",
+      "objective": "Ship the three libraries.",
+      "decomposition": "parallel",
+      "complexity": "high",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer that depends on M1 and exits 0.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M3",
+          "statement": "Add the checker.",
+          "criteria": [
+            {
+              "id": "AC3",
+              "outcome": "The checker exits 0.",
+              "test_method": "Run the checker and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "graph",
+        "reason": "explicit_dependencies",
+        "node_keys": ["M1", "M2", "M3"],
+        "entries": ["M1", "M3"],
+        "edges": [["M2", "M1"]],
+        "tokens": 24000,
+        "attempts": 3,
+        "time_ms": 240000
+      }
+    },
+    {
+      "id": "objective-ordering",
+      "note": "With no profile, an ordering cue in the objective chains the requirements.",
+      "objective": "Add the parser, then the writer.",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "graph",
+        "reason": "objective_ordering",
+        "node_keys": ["M1", "M2"],
+        "entries": ["M1"],
+        "edges": [["M2", "M1"]],
+        "tokens": 16000,
+        "attempts": 2,
+        "time_ms": 240000
+      }
+    },
+    {
+      "id": "independent-requirements",
+      "note": "With no profile and no ordering cue, distinct requirements stay parallel.",
+      "objective": "Add the parser and the writer.",
+      "units": [
+        {
+          "id": "M1",
+          "statement": "Add the parser.",
+          "criteria": [
+            {
+              "id": "AC1",
+              "outcome": "The parser exits 0.",
+              "test_method": "Run the parser and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "statement": "Add the writer.",
+          "criteria": [
+            {
+              "id": "AC2",
+              "outcome": "The writer exits 0.",
+              "test_method": "Run the writer and require exit status 0.",
+              "evidence": "process exit status 0"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "shape": "graph",
+        "reason": "independent_requirements",
+        "node_keys": ["M1", "M2"],
+        "entries": ["M1", "M2"],
+        "edges": [],
+        "tokens": 16000,
+        "attempts": 2,
+        "time_ms": 120000
+      }
+    }
+  ]
+}

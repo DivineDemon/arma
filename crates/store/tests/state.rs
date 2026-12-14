@@ -35,7 +35,7 @@ fn initializes_isolated_private_state_and_reopens_the_migrated_database() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 22);
+    assert_eq!(version, 26);
     let migration: (i64, String, String) = connection
         .query_row(
             "SELECT version, name, applied_at FROM schema_migrations WHERE version = 1",
@@ -90,7 +90,7 @@ fn initializes_isolated_private_state_and_reopens_the_migrated_database() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(history, (22, migration.2));
+    assert_eq!(history, (26, migration.2));
     let parent: i64 = connection
         .query_row("SELECT id FROM parent", [], |r| r.get(0))
         .unwrap();
@@ -116,15 +116,15 @@ fn rejects_future_versions_and_inconsistent_migration_history() {
     drop(dirs.open_user().unwrap());
     let path = root.join("user/state.sqlite3");
     let connection = Connection::open(path).unwrap();
-    connection.pragma_update(None, "user_version", 23).unwrap();
+    connection.pragma_update(None, "user_version", 27).unwrap();
     assert!(matches!(
         dirs.open_user(),
-        Err(StoreError::UnsupportedVersion(23))
+        Err(StoreError::UnsupportedVersion(27))
     ));
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 23);
+    assert_eq!(version, 27);
 
     connection.pragma_update(None, "user_version", 22).unwrap();
     connection

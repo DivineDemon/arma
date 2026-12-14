@@ -1,0 +1,71 @@
+{
+  "id": "candidate-score",
+  "features": {
+    "schema_version": 1,
+    "category": "feature",
+    "complexity": "moderate",
+    "risk": "elevated",
+    "uncertainty": "low",
+    "parallelism": "sequential",
+    "estimated_tokens": {
+      "input_tokens": 2000,
+      "output_tokens": 800
+    },
+    "expected_rework": {
+      "millionths": 100000
+    }
+  },
+  "candidates": [
+    {
+      "candidate_id": "free-strong",
+      "risk_capability": "critical",
+      "free": true,
+      "known_pico_usd": 0,
+      "estimated_latency_ms": 1800,
+      "cache_hit_millionths": 900000,
+      "switching": false,
+      "remaining_quota_pico_usd": null
+    },
+    {
+      "candidate_id": "paid-strong",
+      "risk_capability": "critical",
+      "free": false,
+      "known_pico_usd": 50000,
+      "estimated_latency_ms": 1500,
+      "cache_hit_millionths": 800000,
+      "switching": true,
+      "remaining_quota_pico_usd": 100000
+    },
+    {
+      "candidate_id": "free-weak",
+      "risk_capability": "low",
+      "free": true,
+      "known_pico_usd": 0,
+      "estimated_latency_ms": 1000,
+      "cache_hit_millionths": 0,
+      "switching": true,
+      "remaining_quota_pico_usd": null
+    },
+    {
+      "candidate_id": "alpha-tie",
+      "risk_capability": "high",
+      "free": true,
+      "known_pico_usd": 0,
+      "estimated_latency_ms": 2000,
+      "cache_hit_millionths": 500000,
+      "switching": false,
+      "remaining_quota_pico_usd": null
+    },
+    {
+      "candidate_id": "beta-tie",
+      "risk_capability": "high",
+      "free": true,
+      "known_pico_usd": 0,
+      "estimated_latency_ms": 2000,
+      "cache_hit_millionths": 500000,
+      "switching": false,
+      "remaining_quota_pico_usd": null
+    }
+  ],
+  "expect_order_prefix": ["free-strong", "alpha-tie", "beta-tie"]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "deadline-schedule",
+  "deadline_remaining_ms": 30000,
+  "quality_floor": "elevated",
+  "routes": [
+    {
+      "candidate_id": "slow-adequate",
+      "risk_capability": "high",
+      "estimated_latency_ms": 45000
+    },
+    {
+      "candidate_id": "fast-adequate",
+      "risk_capability": "elevated",
+      "estimated_latency_ms": 12000
+    },
+    {
+      "candidate_id": "faster-weak",
+      "risk_capability": "low",
+      "estimated_latency_ms": 5000
+    }
+  ],
+  "parallel": {
+    "units": 8,
+    "concurrency": 4,
+    "unit_ms": 10000
+  }
+}

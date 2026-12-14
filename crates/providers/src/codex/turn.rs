@@ -20,6 +20,7 @@ use super::{
 use crate::{
     adapter::{AdapterError, AdapterResult, TurnRequest},
     event::{FinishReason, NativeEventIds, ProviderEvent, ProviderEventPayload},
+    failure::FailureKind,
 };
 
 /// Exact `turn/start` params used for known prompt counting.
@@ -108,6 +109,19 @@ struct TextDelta {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ItemCompleted {
+    thread_id: String,
+    turn_id: String,
+    item: CompletedItem,
+}
+
+#[derive(Deserialize)]
+struct CompletedItem {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Completed {
     thread_id: String,
     turn: CompletedTurn,
@@ -117,6 +131,7 @@ struct Completed {
 struct CompletedTurn {
     id: String,
     status: CompletionStatus,
+    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +272,23 @@ pub(super) async fn drive(
                         }
                         continue;
                     }
+                    "item/completed"
+                        if params
+                            .as_ref()
+                            .and_then(|value| value.pointer("/item/type"))
+                            .and_then(Value::as_str)
+                            == Some("contextCompaction") =>
+                    {
+                        let completed: ItemCompleted = parse_notification(params)?;
+                        if completed.thread_id != thread || completed.turn_id != turn {
+                            continue;
+                        }
+                        (
+                            Some(completed.item.id),
+                            ProviderEventPayload::ContextCompacted,
+                            false,
+                        )
+                    }
                     "turn/completed" => {
                         let completed: Completed = parse_notification(params)?;
                         if completed.thread_id != thread || completed.turn.id != turn {
@@ -272,7 +304,22 @@ pub(super) async fn drive(
                             CompletionStatus::Failed => ProviderEventPayload::Error {
                                 code: None,
                                 message: "Codex reported a failed turn".into(),
-                                failure: None,
+                                failure: completed
+                                    .turn
+                                    .error
+                                    .as_ref()
+                                    .and_then(|error| error.get("codexErrorInfo"))
+                                    .and_then(Value::as_str)
+                                    .filter(|code| *code == "contextWindowExceeded")
+                                    .map(|_| {
+                                        ProviderFailure::normalize(
+                                            Some(FailureKind::ContextLimit),
+                                            None,
+                                            false,
+                                            None,
+                                            vec![],
+                                        )
+                                    }),
                             },
                             CompletionStatus::InProgress => return Err(uncertain()),
                         };

@@ -10,11 +10,13 @@ publish = false
 arma-domain = { path = "../domain", version = "0.1.0" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = { version = "0.11.3", default-features = false }
 thiserror = "2.0.21"
 
 [dev-dependencies]
 arma-providers = { path = "../providers", version = "0.1.0" }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

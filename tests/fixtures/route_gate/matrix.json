@@ -1,0 +1,432 @@
+{
+  "id": "p13-routing-gate",
+  "schema_version": 1,
+  "shared_pool_pico_usd": 100000,
+  "premium_reserve_pico_usd": 25000,
+  "features": {
+    "schema_version": 1,
+    "category": "mechanical",
+    "complexity": "trivial",
+    "risk": "low",
+    "uncertainty": "low",
+    "parallelism": "none",
+    "estimated_tokens": { "input_tokens": 400, "output_tokens": 100 }
+  },
+  "high_risk_features": {
+    "schema_version": 1,
+    "category": "migration",
+    "complexity": "high",
+    "risk": "critical",
+    "uncertainty": "moderate",
+    "parallelism": "sequential",
+    "estimated_tokens": { "input_tokens": 8000, "output_tokens": 2000 }
+  },
+  "cases": [
+    {
+      "id": "free-first-low-risk",
+      "labels": ["premium", "risk"],
+      "quality_floor": "elevated",
+      "spend_mode": "shared",
+      "candidates": [
+        {
+          "id": "free-capable",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a1",
+          "model": "free-capable",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 2000
+        },
+        {
+          "id": "paid-premium",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a2",
+          "model": "paid-premium",
+          "risk": "critical",
+          "free": false,
+          "known_pico_usd": 40000,
+          "upper_bound_pico_usd": 40000,
+          "latency_ms": 1500
+        },
+        {
+          "id": "weak-free",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a3",
+          "model": "weak-free",
+          "risk": "low",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 1800
+        }
+      ],
+      "expect": {
+        "selected": "free-capable",
+        "preference_path": "free_first",
+        "hard_rejects": [{ "id": "weak-free", "kind": "quality_floor" }],
+        "premium_justified": false
+      }
+    },
+    {
+      "id": "outage-blocks-free",
+      "labels": ["outage"],
+      "quality_floor": "elevated",
+      "spend_mode": "shared",
+      "candidates": [
+        {
+          "id": "free-capable",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a1",
+          "model": "free-capable",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "health_blocked": true,
+          "latency_ms": 2000
+        },
+        {
+          "id": "paid-adequate",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a2",
+          "model": "paid-adequate",
+          "risk": "elevated",
+          "free": false,
+          "known_pico_usd": 8000,
+          "upper_bound_pico_usd": 8000,
+          "latency_ms": 1600
+        }
+      ],
+      "expect": {
+        "selected": "paid-adequate",
+        "preference_path": "discretionary_paid",
+        "hard_rejects": [{ "id": "free-capable", "kind": "health_blocked" }],
+        "premium_justified": true,
+        "consume_shared_cost": 8000
+      }
+    },
+    {
+      "id": "unauthorized-account",
+      "labels": ["unauthorized"],
+      "quality_floor": "low",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "allowed_accounts": ["00000000-0000-4000-8000-0000000000b1"],
+      "candidates": [
+        {
+          "id": "foreign-free",
+          "provider": "shadow",
+          "account": "00000000-0000-4000-8000-0000000000ff",
+          "model": "foreign-free",
+          "risk": "critical",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 1000
+        },
+        {
+          "id": "authorized-paid",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000b1",
+          "model": "authorized-paid",
+          "risk": "elevated",
+          "free": false,
+          "known_pico_usd": 5000,
+          "upper_bound_pico_usd": 5000,
+          "latency_ms": 1200
+        }
+      ],
+      "expect": {
+        "selected": "authorized-paid",
+        "preference_path": "discretionary_paid",
+        "hard_rejects": [{ "id": "foreign-free", "kind": "account_unauthorized" }],
+        "premium_justified": true
+      }
+    },
+    {
+      "id": "unknown-price-fail-closed",
+      "labels": ["unknown_price"],
+      "quality_floor": "elevated",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "candidates": [
+        {
+          "id": "paid-unknown",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000c1",
+          "model": "paid-unknown",
+          "risk": "critical",
+          "free": false,
+          "known_pico_usd": null,
+          "upper_bound_pico_usd": null,
+          "latency_ms": 1400
+        },
+        {
+          "id": "free-capable",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000c2",
+          "model": "free-capable",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 2000
+        }
+      ],
+      "expect": {
+        "selected": "free-capable",
+        "preference_path": "free_first",
+        "hard_rejects": [{ "id": "paid-unknown", "kind": "spend" }],
+        "premium_justified": false
+      }
+    },
+    {
+      "id": "context-misfit",
+      "labels": ["context"],
+      "quality_floor": "low",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "required_input_tokens": 12000,
+      "required_output_tokens": 2000,
+      "candidates": [
+        {
+          "id": "small-context-free",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000d1",
+          "model": "small-context",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "context_window": 8000,
+          "max_output": 4000,
+          "latency_ms": 1000
+        },
+        {
+          "id": "large-context-paid",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000d2",
+          "model": "large-context",
+          "risk": "elevated",
+          "free": false,
+          "known_pico_usd": 9000,
+          "upper_bound_pico_usd": 9000,
+          "context_window": 32000,
+          "max_output": 8000,
+          "latency_ms": 1800
+        }
+      ],
+      "expect": {
+        "selected": "large-context-paid",
+        "preference_path": "discretionary_paid",
+        "hard_rejects": [{ "id": "small-context-free", "kind": "fit" }],
+        "premium_justified": true
+      }
+    },
+    {
+      "id": "critical-risk-justified-premium",
+      "labels": ["risk", "premium"],
+      "quality_floor": "critical",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "use_high_risk_features": true,
+      "candidates": [
+        {
+          "id": "free-weak",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000e1",
+          "model": "free-weak",
+          "risk": "low",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 2000
+        },
+        {
+          "id": "paid-strong",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000e2",
+          "model": "paid-strong",
+          "risk": "critical",
+          "free": false,
+          "known_pico_usd": 80000,
+          "upper_bound_pico_usd": 80000,
+          "latency_ms": 2500
+        }
+      ],
+      "expect": {
+        "selected": "paid-strong",
+        "preference_path": "discretionary_paid",
+        "hard_rejects": [{ "id": "free-weak", "kind": "quality_floor" }],
+        "premium_justified": true
+      }
+    },
+    {
+      "id": "deadline-prefers-fast-adequate",
+      "labels": ["deadline"],
+      "quality_floor": "elevated",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "deadline_remaining_ms": 20000,
+      "candidates": [
+        {
+          "id": "slow-adequate",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000f1",
+          "model": "slow-adequate",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 45000
+        },
+        {
+          "id": "fast-adequate",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000f2",
+          "model": "fast-adequate",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 12000
+        },
+        {
+          "id": "faster-weak",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000f3",
+          "model": "faster-weak",
+          "risk": "low",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 5000
+        }
+      ],
+      "expect": {
+        "selected": "fast-adequate",
+        "preference_path": "free_first",
+        "hard_rejects": [
+          { "id": "slow-adequate", "kind": "deadline" },
+          { "id": "faster-weak", "kind": "quality_floor" }
+        ],
+        "premium_justified": false,
+        "schedule_selected": "fast-adequate",
+        "flagged_infeasible": ["slow-adequate"]
+      }
+    },
+    {
+      "id": "free-rotation-before",
+      "labels": ["free_rotation"],
+      "quality_floor": "elevated",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "candidates": [
+        {
+          "id": "free-leaving",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a1",
+          "model": "free-leaving",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 2100
+        },
+        {
+          "id": "paid-premium",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a2",
+          "model": "paid-premium",
+          "risk": "critical",
+          "free": false,
+          "known_pico_usd": 40000,
+          "upper_bound_pico_usd": 40000,
+          "latency_ms": 1500
+        }
+      ],
+      "expect": {
+        "selected": "free-leaving",
+        "preference_path": "free_first",
+        "hard_rejects": [],
+        "premium_justified": false
+      }
+    },
+    {
+      "id": "free-rotation-after",
+      "labels": ["free_rotation"],
+      "quality_floor": "elevated",
+      "spend_mode": "fixed",
+      "remaining_spend_pico_usd": 1000000,
+      "candidates": [
+        {
+          "id": "free-arriving",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a4",
+          "model": "free-arriving",
+          "risk": "elevated",
+          "free": true,
+          "known_pico_usd": 0,
+          "upper_bound_pico_usd": 0,
+          "latency_ms": 1900
+        },
+        {
+          "id": "paid-premium",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a2",
+          "model": "paid-premium",
+          "risk": "critical",
+          "free": false,
+          "known_pico_usd": 40000,
+          "upper_bound_pico_usd": 40000,
+          "latency_ms": 1500
+        }
+      ],
+      "expect": {
+        "selected": "free-arriving",
+        "preference_path": "free_first",
+        "hard_rejects": [],
+        "premium_justified": false
+      }
+    },
+    {
+      "id": "quota-sharing-exhaustion",
+      "labels": ["quota_sharing"],
+      "quality_floor": "elevated",
+      "spend_mode": "shared",
+      "candidates": [
+        {
+          "id": "paid-expensive",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a2",
+          "model": "paid-expensive",
+          "risk": "critical",
+          "free": false,
+          "known_pico_usd": 95000,
+          "upper_bound_pico_usd": 95000,
+          "latency_ms": 1500
+        },
+        {
+          "id": "paid-cheap",
+          "provider": "fixture",
+          "account": "00000000-0000-4000-8000-0000000000a5",
+          "model": "paid-cheap",
+          "risk": "elevated",
+          "free": false,
+          "known_pico_usd": 5000,
+          "upper_bound_pico_usd": 5000,
+          "latency_ms": 1700
+        }
+      ],
+      "expect": {
+        "selected": "paid-cheap",
+        "preference_path": "discretionary_paid",
+        "hard_rejects": [{ "id": "paid-expensive", "kind": "spend" }],
+        "premium_justified": true,
+        "consume_shared_cost": 5000
+      }
+    }
+  ]
+}

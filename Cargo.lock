@@ -38,6 +38,7 @@ dependencies = [
  "arma-domain",
  "arma-intelligence",
  "arma-providers",
+ "arma-runtime",
  "arma-store",
  "serde",
  "serde_json",
@@ -61,10 +62,13 @@ name = "arma-engine"
 version = "0.1.0"
 dependencies = [
  "arma-domain",
+ "arma-intelligence",
  "arma-providers",
  "arma-runtime",
  "arma-store",
  "futures-util",
+ "jsonschema",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -81,6 +85,8 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
 ]
 

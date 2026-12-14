@@ -1,0 +1,127 @@
+{
+  "id": "reasoning-normalize",
+  "surfaces": {
+    "codex": {
+      "family": "codex",
+      "adjustable": true,
+      "offered": ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "default": "low",
+      "supported_parameters": []
+    },
+    "opencode": {
+      "family": "opencode",
+      "adjustable": true,
+      "offered": ["low", "medium", "high", "default"],
+      "default": "default",
+      "supported_parameters": []
+    },
+    "antigravity": {
+      "family": "antigravity",
+      "adjustable": true,
+      "offered": ["low", "medium", "high", "xhigh"],
+      "default": "low",
+      "supported_parameters": []
+    },
+    "openrouter_with_list": {
+      "family": "openrouter",
+      "adjustable": true,
+      "offered": ["none", "low", "medium", "high"],
+      "default": null,
+      "supported_parameters": ["reasoning", "include_reasoning", "max_tokens"]
+    },
+    "openrouter_params_only": {
+      "family": "openrouter",
+      "adjustable": false,
+      "offered": [],
+      "default": null,
+      "supported_parameters": ["reasoning", "include_reasoning", "temperature"]
+    },
+    "openrouter_no_reasoning": {
+      "family": "openrouter",
+      "adjustable": false,
+      "offered": [],
+      "default": null,
+      "supported_parameters": ["temperature", "max_tokens"]
+    }
+  },
+  "cases": [
+    {
+      "id": "codex-exact-ladder",
+      "surface": "codex",
+      "requests": [
+        { "logical": "low", "expect": { "kind": "exact", "native": "low" } },
+        { "logical": "medium", "expect": { "kind": "exact", "native": "medium" } },
+        { "logical": "high", "expect": { "kind": "exact", "native": "high" } },
+        { "logical": "xhigh", "expect": { "kind": "exact", "native": "xhigh" } },
+        { "logical": "max", "expect": { "kind": "exact", "native": "max" } },
+        { "logical": "ultra", "expect": { "kind": "exact", "native": "ultra" } },
+        { "logical": null, "expect": { "kind": "default", "native": "low" } }
+      ]
+    },
+    {
+      "id": "codex-no-silent-none",
+      "surface": "codex",
+      "requests": [
+        { "logical": "none", "expect": { "kind": "unsupported", "logical": "none" } }
+      ]
+    },
+    {
+      "id": "opencode-exact-and-default",
+      "surface": "opencode",
+      "requests": [
+        { "logical": "low", "expect": { "kind": "exact", "native": "low" } },
+        { "logical": "medium", "expect": { "kind": "exact", "native": "medium" } },
+        { "logical": "high", "expect": { "kind": "exact", "native": "high" } },
+        { "logical": null, "expect": { "kind": "default", "native": "default" } },
+        { "logical": "xhigh", "expect": { "kind": "unsupported", "logical": "xhigh" } }
+      ]
+    },
+    {
+      "id": "opencode-default-not-a-medium-substitute",
+      "surface": "opencode",
+      "requests": [
+        { "logical": "medium", "expect": { "kind": "exact", "native": "medium" } }
+      ]
+    },
+    {
+      "id": "antigravity-exact-ladder",
+      "surface": "antigravity",
+      "requests": [
+        { "logical": "low", "expect": { "kind": "exact", "native": "low" } },
+        { "logical": "medium", "expect": { "kind": "exact", "native": "medium" } },
+        { "logical": "high", "expect": { "kind": "exact", "native": "high" } },
+        { "logical": "xhigh", "expect": { "kind": "exact", "native": "xhigh" } },
+        { "logical": null, "expect": { "kind": "default", "native": "low" } },
+        { "logical": "max", "expect": { "kind": "unsupported", "logical": "max" } }
+      ]
+    },
+    {
+      "id": "openrouter-verified-list",
+      "surface": "openrouter_with_list",
+      "requests": [
+        { "logical": "none", "expect": { "kind": "exact", "native": "none" } },
+        { "logical": "low", "expect": { "kind": "exact", "native": "low" } },
+        { "logical": "high", "expect": { "kind": "exact", "native": "high" } },
+        { "logical": "xhigh", "expect": { "kind": "unsupported", "logical": "xhigh" } },
+        { "logical": null, "expect": { "kind": "missing_default" } }
+      ]
+    },
+    {
+      "id": "openrouter-params-without-list",
+      "surface": "openrouter_params_only",
+      "requests": [
+        { "logical": null, "expect": { "kind": "no_adjustable" } },
+        { "logical": "low", "expect": { "kind": "unverified_effort_list", "logical": "low" } },
+        { "logical": "none", "expect": { "kind": "unverified_effort_list", "logical": "none" } }
+      ]
+    },
+    {
+      "id": "openrouter-no-reasoning-param",
+      "surface": "openrouter_no_reasoning",
+      "requests": [
+        { "logical": null, "expect": { "kind": "no_adjustable" } },
+        { "logical": "low", "expect": { "kind": "not_adjustable", "logical": "low" } }
+      ]
+    }
+  ]
+}

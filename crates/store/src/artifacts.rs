@@ -17,6 +17,32 @@ use crate::{
 };
 
 impl Store {
+    /// List retained artifact observations in this state scope. Callers must
+    /// still use `read_artifact` before exposing bytes.
+    pub fn list_artifact_metadata(&self) -> Result<Vec<ArtifactRef>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT digest, byte_length, media_type, provenance_json FROM artifact_metadata
+             ORDER BY digest, media_type, provenance_json",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut artifacts = Vec::new();
+        while let Some(row) = rows.next()? {
+            let digest: Vec<u8> = row.get(0)?;
+            let digest: [u8; 32] = digest
+                .try_into()
+                .map_err(|_| StoreError::InvalidEventField("artifact_digest"))?;
+            let provenance_json: String = row.get(3)?;
+            artifacts.push(ArtifactRef {
+                digest: Sha256Digest(digest),
+                byte_length: u64::from_be_bytes(row.get(1)?),
+                media_type: row.get(2)?,
+                provenance: serde_json::from_str(&provenance_json)
+                    .map_err(StoreError::ArtifactProvenance)?,
+            });
+        }
+        Ok(artifacts)
+    }
+
     /// Store already-sanitized bytes and record their media type and provenance.
     /// Identical content shares one object within this state scope. Repeating the
     /// same observation is idempotent, and distinct observations are retained.

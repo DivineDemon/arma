@@ -1,0 +1,37 @@
+{
+  "cases": [
+    {
+      "id": "architecture-selective",
+      "task": "shape the billing quota domain model and invariants before coding",
+      "role": "lead",
+      "max_selected": 3,
+      "expect_include": ["principle-model-the-domain"],
+      "expect_exclude": ["principle-guard-the-context-window", "principle-attack-the-premise"],
+      "forbid_blanket": true
+    },
+    {
+      "id": "failed-premise",
+      "task": "retry the notification fix again after two prior patches failed the same gate",
+      "role": "executor",
+      "max_selected": 3,
+      "attempts": [
+        {
+          "label": "patch-1-null-check",
+          "premise": "retry clears pending notifications",
+          "outcome": "failed",
+          "kind": "superficial_edit"
+        },
+        {
+          "label": "patch-2-extra-guard",
+          "premise": "retry clears pending notifications",
+          "outcome": "failed",
+          "kind": "superficial_edit"
+        }
+      ],
+      "expect_include": ["principle-attack-the-premise"],
+      "expect_action": "test_premise",
+      "expect_premise": "retry clears pending notifications",
+      "forbid_action": "superficial_edit"
+    }
+  ]
+}

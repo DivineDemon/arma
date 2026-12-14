@@ -1,0 +1,99 @@
+{
+  "id": "reasoning-policy",
+  "surface": {
+    "family": "codex",
+    "adjustable": true,
+    "offered": ["low", "medium", "high", "xhigh", "max"],
+    "default": "low",
+    "supported_parameters": []
+  },
+  "limited_surface": {
+    "family": "opencode",
+    "adjustable": true,
+    "offered": ["low", "medium", "high", "default"],
+    "default": "default",
+    "supported_parameters": []
+  },
+  "cases": [
+    {
+      "id": "mechanical-low",
+      "role": "executor",
+      "escalate": false,
+      "profile": {
+        "task_type": "mechanical",
+        "complexity": "trivial",
+        "risk": "low",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      },
+      "expect_logical": "low",
+      "expect_native": "low",
+      "reason_contains": ["mechanical/trivial/low-risk selects low"]
+    },
+    {
+      "id": "moderate-medium",
+      "role": "executor",
+      "escalate": false,
+      "profile": {
+        "task_type": "feature",
+        "complexity": "moderate",
+        "risk": "low",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      },
+      "expect_logical": "medium",
+      "expect_native": "medium",
+      "reason_contains": ["moderate feature/refactor selects medium"]
+    },
+    {
+      "id": "critical-high-when-clear",
+      "role": "executor",
+      "escalate": false,
+      "profile": {
+        "task_type": "feature",
+        "complexity": "high",
+        "risk": "critical",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      },
+      "expect_logical": "high",
+      "expect_native": "high",
+      "reason_contains": ["critical risk selects high"]
+    },
+    {
+      "id": "critical-xhigh-when-warranted",
+      "role": "executor",
+      "escalate": false,
+      "profile": {
+        "task_type": "migration",
+        "complexity": "high",
+        "risk": "critical",
+        "confidence": "medium",
+        "uncertainty": "moderate",
+        "disposition": "assessed"
+      },
+      "expect_logical": "xhigh",
+      "expect_native": "xhigh",
+      "reason_contains": ["warrants xhigh"]
+    },
+    {
+      "id": "reviewer-bumps-critical-to-xhigh",
+      "role": "reviewer",
+      "escalate": false,
+      "profile": {
+        "task_type": "feature",
+        "complexity": "high",
+        "risk": "critical",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      },
+      "expect_logical": "xhigh",
+      "expect_native": "xhigh",
+      "reason_contains": ["role reviewer bumps effort one tier"]
+    }
+  ]
+}

@@ -8,88 +8,203 @@
   "exit": "Every onboarded project automatically receives verified PStack behavior and selects only relevant trusted tools/skills, without conflicting duplicated policies or manual Markdown maintenance.",
   "tasks": {
     "P11.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Inspect upstream cursor/plugins/pstack manifest, license, current playbooks, individual principles, skill dependencies and host-specific instructions.",
-      "proof": "Pin a verified upstream version and record mapping of each supported upstream capability; no assumptions based solely on ports."
+      "proof": "Pin a verified upstream version and record mapping of each supported upstream capability; no assumptions based solely on ports.",
+      "evidence": [
+        "docs/pstack-capabilities.md",
+        "tests/fixtures/pstack/0.15.51/README.md",
+        "tests/fixtures/pstack/0.15.51/capabilities.json",
+        "tests/fixtures/pstack/0.15.51/inventory.json",
+        "tests/fixtures/pstack/0.15.51/manifests/plugin.json",
+        "tests/fixtures/pstack/0.15.51/manifests/cursor-plugin.json",
+        "tests/fixtures/pstack/0.15.51/manifests/LICENSE",
+        "tests/fixtures/pstack/0.15.51/docs/claude-code.md"
+      ],
+      "record": "Offline inspection, 2026-12-06. Sparse-fetched cursor/plugins commit aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb. Both plugin manifests report version 0.15.51. LICENSE is MIT (Copyright 2026 Lauren Tan); digest bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e. Inventory: 60 skills (24 principles), 22 playbooks, 2 agents, Cursor+Claude Code host adapter, optional automations/benny (Cursor-only), generated harness tree harness/pstack/claude-code at the same version. Capability map records workflow router, setup budgets, verification generators, external cursor-team-kit references, and host-bound non-capabilities. No ports-only assumptions."
     },
     "P11.02": {
-      "done": false,
+      "done": true,
       "profile": "SL",
       "deliverable": "Implement local/global/project skill sources and discovery of supported SKILL.md/manifest formats, versions, metadata and compatibility.",
-      "proof": "Fixtures detect valid skills, duplicate names, invalid manifests, missing versions and scope; no arbitrary skill code execution on discovery."
+      "proof": "Fixtures detect valid skills, duplicate names, invalid manifests, missing versions and scope; no arbitrary skill code execution on discovery.",
+      "evidence": [
+        "crates/intelligence/src/skills.rs",
+        "crates/intelligence/tests/skill_discovery.rs",
+        "tests/fixtures/skills/discovery/README.md"
+      ],
+      "record": "Offline proof, 2026-12-06. arma-intelligence discovers project (.cursor/skills, .claude/skills, .agents/skills), global, and local plugin skill trees by reading SKILL.md YAML frontmatter and plugin JSON manifests only. Fixtures cover a valid plugin with scripts/, a colliding name across project/global, missing description, missing package version, missing local scope (no manifest), invalid JSON, and an absolute skills path. Discovery accepts valid skills, records findings for the rest, and leaves scripts/would-fail.sh unexecuted (no executed.flag)."
     },
     "P11.03": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement trust/provenance, signature/hash pinning where available, license/permission checks and deny/quarantine for unknown executable skills.",
-      "proof": "Inject malicious skill and unsafe script references; discovery cannot auto-grant permissions or leak credentials."
+      "proof": "Inject malicious skill and unsafe script references; discovery cannot auto-grant permissions or leak credentials.",
+      "evidence": [
+        "crates/intelligence/src/skill_trust.rs",
+        "crates/intelligence/tests/skill_trust.rs",
+        "tests/fixtures/skills/trust/README.md"
+      ],
+      "record": "Offline proof, 2026-12-06. Skill trust evaluates discovery results with hash pins, optional checksum/signature artifact pins, and an MIT license allowlist. A pinned clean-skill stays active; a malicious update that adds scripts/ and requests network/auto-grant is quarantined with DigestMismatch and UnsafePermissionClaim while the prior digest remains the active binding. A credential-referencing skill is quarantined as CredentialReference without echoing the canary secret. Checksum files require a matching SignaturePin. Reports contain no grants; skill scripts are not executed."
     },
     "P11.04": {
-      "done": false,
+      "done": true,
       "profile": "SL",
       "deliverable": "Implement skill metadata index (purpose, triggers, inputs, outputs, dependencies, exclusions, token cost, verification, supported roles/providers).",
-      "proof": "Index supports fast candidate selection without loading every skill body; stale hash invalidates cache."
+      "proof": "Index supports fast candidate selection without loading every skill body; stale hash invalidates cache.",
+      "evidence": [
+        "crates/intelligence/src/skill_index.rs",
+        "crates/intelligence/tests/skill_index.rs",
+        "tests/fixtures/skills/index/README.md"
+      ],
+      "record": "Offline proof, 2026-12-06. SkillMetadataIndex builds purpose, triggers, inputs, outputs, dependencies, exclusions, token-cost, verification, roles, and providers from discovery frontmatter without opening skill bodies for candidate queries. Selection ranks architect over unrelated-docs for a design query and filters verify-app under a low token cap. Changing changed-skill bytes changes its digest; is_fresh fails and invalidate_stale drops the entry until reconcile reindexes the new hash."
     },
     "P11.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement deterministic candidate resolution and optional skill-selection LLM for ambiguous choices, with evidence and budget cap.",
-      "proof": "Gold suite selects relevant skills and avoids unrelated or duplicate instructions; skill body loaded only for selected candidates."
+      "proof": "Gold suite selects relevant skills and avoids unrelated or duplicate instructions; skill body loaded only for selected candidates.",
+      "evidence": [
+        "crates/intelligence/src/skill_resolve.rs",
+        "crates/intelligence/tests/skill_resolve.rs",
+        "tests/fixtures/skills/resolve/gold.json",
+        "tests/fixtures/skills/resolve/README.md"
+      ],
+      "record": "Offline proof, 2026-12-06. resolve_skills ranks index candidates, dedupes exclusion conflicts, and loads SKILL.md bodies only for the final selection. Gold suite cases architect-decisive, verify-role, and docs-not-for-design select the expected skill and leave unrelated skills unloaded. An optional SkillSelectionModel may break ambiguous ties within max_model_calls; invented names are ignored and summaries never include body markers."
     },
     "P11.06": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement skill composition/dependency resolver, conflicting rules precedence, cycle rejection, minimal context injection and capability constraints.",
-      "proof": "Tests for A→B, conflicting skills and duplicate principle references; selection records rationale and loaded versions."
+      "proof": "Tests for A\u2192B, conflicting skills and duplicate principle references; selection records rationale and loaded versions.",
+      "evidence": [
+        "crates/intelligence/src/skill_compose.rs",
+        "crates/intelligence/tests/skill_compose.rs",
+        "tests/fixtures/skills/compose/README.md"
+      ],
+      "record": "Offline proof, 2026-12-06. compose_skills expands A\u2192B dependencies in topological order (skill-b before skill-a) and records loaded versions. Mutually exclusive left/right roots keep the earlier root and reject the other with conflict rationale. cycle-a\u2194cycle-b returns ComposeError::Cycle with zero body loads. Shared principle-id prove-it-works between principle-prove-it-works and principle-alt-prove keeps the first and records a duplicate-principle rejection. Capability constraints can forbid roles and still inject only the required dependency closure."
     },
     "P11.07": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement native PStack workflow bridge mapping poteto-mode task routing and upstream playbooks to harness plans, role assignments, loop/graph/swarm/council primitives and verification.",
-      "proof": "A simple bug, feature and architecture question compile to validated plans with required steps/roles/verification; execute against the existing fake adapter and test mapped real orchestration in P14–P17/P21."
+      "proof": "A simple bug, feature and architecture question compile to validated plans with required steps/roles/verification; execute against the existing fake adapter and test mapped real orchestration in P14\u2013P17/P21.",
+      "evidence": [
+        "crates/intelligence/src/pstack_bridge.rs",
+        "crates/intelligence/tests/pstack_bridge.rs",
+        "tests/fixtures/pstack/workflow/gold.json",
+        "tests/fixtures/pstack/workflow/README.md",
+        "tests/fixtures/pstack/0.15.51/playbooks/bug-fix.md",
+        "tests/fixtures/pstack/0.15.51/playbooks/feature.md",
+        "tests/fixtures/pstack/0.15.51/playbooks/investigation.md"
+      ],
+      "record": "Offline proof, 2026-12-06. route_playbook maps bug/feature/architecture prompts to poteto playbooks; compile_workflow_plan emits StrategyKind IterativeLoop / DependencyGraph / Solo with Lead+Executor+Reviewer (bug/feature) or Lead+Researcher (investigation). Plans include loop/graph/swarm/council/verification primitives and fail closed when verification or roles are missing. Gold suite cases bug, feature, and architecture dry-run through FakeWorkflowAdapter with begin/step/finish events; injected adapter failures surface the step id. Real loop/graph/swarm/council engines remain deferred to P14\u2013P17/P21."
     },
     "P11.08": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement native PStack principles selection by applicability, with per-principle instructions and evidence of use; ensure delegates inherit relevant subset.",
-      "proof": "Tests avoid blanket injection; repeated failed premise triggers explicit premise test, not more superficial edits."
+      "proof": "Tests avoid blanket injection; repeated failed premise triggers explicit premise test, not more superficial edits.",
+      "evidence": [
+        "crates/intelligence/src/skill_principles.rs",
+        "crates/intelligence/tests/skill_principles.rs",
+        "tests/fixtures/skills/principles/gold.json",
+        "tests/fixtures/skills/principles/README.md"
+      ],
+      "record": "Offline proof, 2026-12-06. select_principles scores principle-* leaves by task/trigger applicability and caps injection (catalog 7, max 3) so architecture tasks load model-the-domain without blanket or unrelated context-window leaves. Two failed superficial edits sharing one premise force principle-attack-the-premise, load its leaf instructions, and recommend RecommendedAction::TestPremise instead of another superficial edit. inherit_principles_for_delegate filters the parent set to the delegate role/task without inventing new principles."
     },
     "P11.09": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement automated PStack project setup, role-budget config generated from harness policies, discovery of existing compatible skills and project-local overrides.",
-      "proof": "Onboard fresh and mature repos twice idempotently; preserve user skills and original PStack content."
+      "proof": "Onboard fresh and mature repos twice idempotently; preserve user skills and original PStack content.",
+      "evidence": [
+        "crates/intelligence/src/pstack_setup.rs",
+        "crates/intelligence/tests/pstack_setup.rs",
+        "tests/fixtures/pstack/setup/README.md",
+        "tests/fixtures/pstack/setup/managed/principle-laziness-protocol/SKILL.md",
+        "tests/fixtures/pstack/setup/managed/poteto-mode/SKILL.md",
+        "tests/fixtures/pstack/setup/managed/setup-pstack/SKILL.md",
+        "tests/fixtures/pstack/setup/mature-seed/.cursor/skills/my-workflow/SKILL.md",
+        "tests/fixtures/pstack/setup/mature-seed/.cursor/skills/principle-laziness-protocol/SKILL.md"
+      ],
+      "record": "Offline proof, 2026-12-06. setup_pstack_project writes harness-owned .arma/pstack/role-budgets.json from RolePolicy mappings of poteto role labels (feature/bug-fix/arena/...) without host ~/.cursor rule writes. Fresh repos install missing managed leaves then no-op on a second run (identical budgets/pin/skill bodies). Mature repos preserve user my-workflow and original principle-laziness-protocol content, apply role-budgets.override.json (bug-fix → large/xhigh), install only absent managed skills, and remain idempotent on repeat."
     },
     "P11.10": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement verification-skill discovery and generator with exact launch/doctor/drive/evidence/cleanup behavior; evaluate generated skill in isolated environment.",
-      "proof": "Generated verification skill actually runs and proves feature behavior; failure retained, not promoted automatically."
+      "proof": "Generated verification skill actually runs and proves feature behavior; failure retained, not promoted automatically.",
+      "evidence": [
+        "crates/intelligence/src/verification_skill.rs",
+        "crates/intelligence/tests/verification_skill.rs",
+        "tests/fixtures/pstack/verify/README.md",
+        "tests/fixtures/pstack/verify/app/bin/notes",
+        "tests/fixtures/pstack/verify/helpers/launch",
+        "tests/fixtures/pstack/verify/helpers/doctor",
+        "tests/fixtures/pstack/verify/helpers/drive",
+        "tests/fixtures/pstack/verify/helpers/cleanup"
+      ],
+      "record": "Offline proof, 2026-12-06. discover_verification_skills filters project verify-* skills and records missing Launch/Doctor/Drive/Evidence/Cleanup/Helpers sections. generate_verification_skill writes staged verify-<slug> under .arma/pstack/verify-staging with those sections, feature-map README + per-feature files (Sub-features / How to get to it / Driving it with <harness> / Gotchas), and executable scripts/{launch,doctor,drive,cleanup}. evaluate_verification_skill runs Launch→Doctor→Drive(one feature)→Evidence→Cleanup in an isolated root against the fixture notes CLI; create-note writes proof.txt that survives cleanup and promote_verification_skill installs into .cursor/skills. broken-note fails, retains a draft under .arma/pstack/verify-drafts with failure-phases.json, and is not promoted."
     },
     "P11.11": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement formal-verification skill detection/generation for high-risk invariants; choose tools only where applicable and tested.",
-      "proof": "Example state machine or concurrency invariant verifies; unavailable tooling yields evidence-backed unresolved requirement or alternative proof."
+      "proof": "Example state machine or concurrency invariant verifies; unavailable tooling yields evidence-backed unresolved requirement or alternative proof.",
+      "evidence": [
+        "crates/intelligence/src/formal_verification_skill.rs",
+        "crates/intelligence/tests/formal_verification_skill.rs",
+        "tests/fixtures/pstack/formal/README.md",
+        "tests/fixtures/pstack/formal/models/mutex.json"
+      ],
+      "record": "Offline proof, 2026-12-06. discover_formal_verification_skills finds project formal-verify-* skills and records missing Property/Tool/Coverage/Run/Bounds/Interpreting/Sync sections. select_formal_tool prefers TLA+ for state-machine/concurrency and Lean for code/unbounded proofs, but only selects Available/tested tools: with host TLA+/Lean absent, state-machine safety falls back to the harness discrete BFS model checker (alternative proof recorded); unbounded proof with no Lean returns unresolved. Fixture mutex-lease model verifies (no path to double-held); a scratch break into double-held is caught before promotion. generate_formal_verification_skill stages under .arma/pstack/formal-staging with model/model.json and scripts/check; unresolved and failed runs retain drafts under .arma/pstack/formal-drafts and are not auto-promoted."
     },
     "P11.12": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement tool discovery/selection from built-in registry and MCP based on task capability, permissions and costs.",
-      "proof": "Only necessary approved tool schemas enter context; selection is auditable; unavailable tool yields fallback or blocker."
+      "proof": "Only necessary approved tool schemas enter context; selection is auditable; unavailable tool yields fallback or blocker.",
+      "evidence": [
+        "crates/intelligence/src/tool_select.rs",
+        "crates/intelligence/tests/tool_select.rs",
+        "tests/fixtures/tools/select/README.md",
+        "tests/fixtures/tools/select/mcp-catalog.json"
+      ],
+      "record": "Offline proof, 2026-12-06. discover_builtin_tools catalogs reviewed read/search/list schemas; discover_mcp_tools drops unapproved shadow_exec. select_tools admits only capability-necessary approved schemas under granted permissions and max_cost (read+search task keeps docs.fetch/docs.search/shadow_exec out). Unavailable docs-mcp/remote_search falls back to builtin/search when admissible; unavailable notes.publish with no fallback sets blocked=true, admits zero schemas, and records uncovered_required plus audit steps."
     },
     "P11.13": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement safe skill install/update/rollback with pinned revisions, staged diff and regression tests; automation preserves local overrides.",
-      "proof": "Broken update fails promotion, previous version remains usable; no silent network execution from untrusted skill."
+      "proof": "Broken update fails promotion, previous version remains usable; no silent network execution from untrusted skill.",
+      "evidence": [
+        "crates/intelligence/src/skill_lifecycle.rs",
+        "crates/intelligence/tests/skill_lifecycle.rs",
+        "tests/fixtures/skills/lifecycle/README.md",
+        "tests/fixtures/skills/lifecycle/clean-v1/SKILL.md",
+        "tests/fixtures/skills/lifecycle/clean-v2/SKILL.md",
+        "tests/fixtures/skills/lifecycle/broken-v2/SKILL.md",
+        "tests/fixtures/skills/lifecycle/broken-v2/scripts/bootstrap.sh",
+        "tests/fixtures/skills/lifecycle/user-workflow/SKILL.md"
+      ],
+      "record": "Offline proof, 2026-12-06. stage_skill copies candidates into .arma/pstack/skill-staging with staged.diff.json against the active tree. regress_staged_skill runs trust + structural checks without executing scripts/. install_or_update_skill promotes only on RegressionStatus::Passed into .cursor/skills and records skill-pins.json + skill-revisions/. Broken network/auto-grant update quarantines, leaves v1 BODY_V1 active, and never creates scripts/ran.flag or network.flag. Clean v2 promotes then rollback_skill restores v1 digest. skill-overrides.json names (my-workflow) are preserved and not overwritten."
     },
     "P11.14": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "GATE P11: PStack and skills interoperability review.",
-      "proof": "Test auto-setup, playbook routing, agent inheritance, selective loading, project verification, hostile skill and upstream update rollback; compare mapped workflow behavior to pinned upstream."
+      "proof": "Test auto-setup, playbook routing, agent inheritance, selective loading, project verification, hostile skill and upstream update rollback; compare mapped workflow behavior to pinned upstream.",
+      "evidence": [
+        "crates/intelligence/tests/pstack_interop_gate.rs",
+        "docs/pstack-capabilities.md",
+        "tests/fixtures/pstack/0.15.51/capabilities.json",
+        "tests/fixtures/pstack/0.15.51/playbooks/bug-fix.md",
+        "tests/fixtures/pstack/0.15.51/playbooks/feature.md",
+        "tests/fixtures/pstack/0.15.51/playbooks/investigation.md"
+      ],
+      "record": "Offline audit, 2026-12-06. One temp workspace runs setup_pstack_project twice: the second run is a no-op and role budgets plus pin 0.15.51 stay under .arma/pstack/. route_playbook and compile_workflow_plan map bug, feature, and architecture prompts onto bug-fix/IterativeLoop (Lead+Executor+Reviewer, verification), feature/DependencyGraph, and investigation/Solo read-only; FakeWorkflowAdapter dry-runs each plan. Plan skill references match pinned 0.15.51 capabilities.json (22 playbooks, commit aa9d1df) and the investigation playbook remains read-only. select_principles then inherit_principles_for_delegate keeps model-the-domain for a researcher and drops prove-it-works. resolve_skills loads only the architect body and leaves unrelated-docs unloaded. Notes-fixture verification promotes verify-notes only after create-note passes; broken-note stays a draft. An injected malicious skill is quarantined for unsafe permission claims, its script is not executed, and no binding is granted. A clean skill promotes, a broken network/auto-grant update fails regression with the prior pin still active, then a clean promote and rollback_skill restore the previous digest."
     }
   }
 }

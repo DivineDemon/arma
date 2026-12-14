@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+set -eu
+: "${VERIFY_DATA_DIR:?}"
+: "${VERIFY_INSTANCE_DIR:?}"
+: "${NOTES_BIN:?}"
+mkdir -p "$VERIFY_DATA_DIR" "$VERIFY_INSTANCE_DIR"
+NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" version >"$VERIFY_INSTANCE_DIR/ready.txt"
+grep -q "notes-fixture 1.0.0" "$VERIFY_INSTANCE_DIR/ready.txt"
+echo "launch-ready"

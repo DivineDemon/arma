@@ -1,0 +1,37 @@
+#!/usr/bin/env sh
+set -eu
+: "${VERIFY_DATA_DIR:?}"
+: "${VERIFY_EVIDENCE_DIR:?}"
+: "${NOTES_BIN:?}"
+feature="${1:?feature id required}"
+mkdir -p "$VERIFY_EVIDENCE_DIR/$feature"
+
+case "$feature" in
+  create-note)
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" create --title "Release checklist" --body "Tag and publish" \
+      >"$VERIFY_EVIDENCE_DIR/$feature/create.stdout.txt"
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" show "Release checklist" \
+      >"$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt"
+    grep -q "title=Release checklist" "$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt"
+    grep -q "body=Tag and publish" "$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt"
+    {
+      echo "feature=$feature"
+      echo "PASS"
+      echo "action=create+show"
+      echo "observed_title=Release checklist"
+    } >"$VERIFY_EVIDENCE_DIR/$feature/proof.txt"
+    ;;
+  broken-note)
+    # Intentionally fails: proves failure retention / no auto-promote.
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" create --title "Ghost" --body "x" >/dev/null
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" show "Does Not Exist" \
+      >"$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt" 2>"$VERIFY_EVIDENCE_DIR/$feature/show.stderr.txt" || true
+    echo "feature=$feature" >"$VERIFY_EVIDENCE_DIR/$feature/proof.txt"
+    echo "FAIL expected missing note" >>"$VERIFY_EVIDENCE_DIR/$feature/proof.txt"
+    exit 1
+    ;;
+  *)
+    echo "unknown feature: $feature" >&2
+    exit 2
+    ;;
+esac

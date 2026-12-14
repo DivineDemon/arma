@@ -42,6 +42,18 @@ impl Store {
         load(&self.connection, key)
     }
 
+    /// True when this work unit has a dispatched turn that is not settled.
+    pub fn has_unsettled_turn(
+        &self,
+        work_unit: arma_domain::WorkUnitId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM provider_turns WHERE work_unit_id = ?1 AND settled = 0)",
+            [work_unit.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn claim_turn(&mut self, turn: TurnIdentity) -> Result<TurnClaim, StoreError> {
         let tx = begin_write(&mut self.connection)?;
         if let Some(existing) = load(&tx, turn.key)? {
@@ -54,6 +66,9 @@ impl Store {
             };
         }
         let (work_unit, native_session, project) = validate_scope(&tx, &turn)?;
+        if native_session.is_some() {
+            crate::rollover::validate_rollover_dispatch(&tx, &turn)?;
+        }
         let active: Option<String> = tx.query_row(
             "SELECT idempotency_key FROM provider_turns WHERE work_unit_id = ?1 AND settled = 0",
             [&work_unit],
@@ -304,6 +319,7 @@ fn validate_scope(
 fn validate_progress(current: &TurnCheckpoint, next: &TurnProgress) -> Result<(), StoreError> {
     let previous = &current.progress;
     if next.sequence < previous.sequence
+        || next.native_context_issue < previous.native_context_issue
         || previous
             .native_session
             .as_ref()

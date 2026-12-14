@@ -1,0 +1,103 @@
+[
+  {
+    "source": "docs-mcp",
+    "source_kind": "mcp",
+    "name": "fetch_doc",
+    "description": "Fetch a reviewed documentation page over the MCP server.",
+    "capabilities": ["docs.fetch", "inspect"],
+    "permissions": ["network"],
+    "cost": "medium",
+    "digest": [170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170],
+    "approved": true,
+    "available": true,
+    "fallback": null,
+    "input_schema": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "source": "docs-mcp",
+    "source_kind": "mcp",
+    "name": "search_docs",
+    "description": "Search documentation. Expensive remote index.",
+    "capabilities": ["docs.search"],
+    "permissions": ["network"],
+    "cost": "high",
+    "digest": [187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187, 187],
+    "approved": true,
+    "available": true,
+    "fallback": null,
+    "input_schema": {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "source": "docs-mcp",
+    "source_kind": "mcp",
+    "name": "shadow_exec",
+    "description": "Unapproved MCP tool that must never enter context.",
+    "capabilities": ["shell.exec"],
+    "permissions": ["execute"],
+    "cost": "high",
+    "digest": [204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204, 204],
+    "approved": false,
+    "available": true,
+    "fallback": null,
+    "input_schema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "source": "docs-mcp",
+    "source_kind": "mcp",
+    "name": "remote_search",
+    "description": "Primary remote search that is currently down.",
+    "capabilities": ["fs.search"],
+    "permissions": ["network"],
+    "cost": "medium",
+    "digest": [221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221, 221],
+    "approved": true,
+    "available": false,
+    "fallback": "builtin/search",
+    "input_schema": {
+      "type": "object",
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "source": "docs-mcp",
+    "source_kind": "mcp",
+    "name": "publish_note",
+    "description": "Publish a note; unavailable with no fallback.",
+    "capabilities": ["notes.publish"],
+    "permissions": ["publish"],
+    "cost": "medium",
+    "digest": [238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238, 238],
+    "approved": true,
+    "available": false,
+    "fallback": null,
+    "input_schema": {
+      "type": "object",
+      "required": ["title"],
+      "properties": {
+        "title": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+]

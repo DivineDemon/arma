@@ -22,6 +22,9 @@ use arma_providers::{
 use arma_store::{StateDirs, Store, StoreError, TurnUpdate};
 use futures_util::stream;
 
+#[path = "turn/native_session.rs"]
+mod native_session;
+
 const AT: UtcTimestamp = UtcTimestamp::from_unix_millis(1);
 
 fn forecast(candidate: ContextCandidate<'_>, occupied: u64, window: u64) -> ContextForecast {
@@ -332,6 +335,17 @@ impl Fixture {
     }
 
     fn prepare(&mut self, store: &mut Store) -> TestDispatch {
+        self.prepare_for_route(
+            store,
+            ModelRoute {
+                provider_id: self.account.provider_id.clone(),
+                account_id: self.account.id,
+                model_id: ModelId("fixture-model".into()),
+            },
+        )
+    }
+
+    fn prepare_for_route(&mut self, store: &mut Store, route: ModelRoute) -> TestDispatch {
         let attempt = AttemptId::generate();
         let reservation = ReservationId::generate();
         self.append(
@@ -352,11 +366,7 @@ impl Fixture {
             attempt,
             reservation,
             session: self.session,
-            route: ModelRoute {
-                provider_id: self.account.provider_id.clone(),
-                account_id: self.account.id,
-                model_id: ModelId("fixture-model".into()),
-            },
+            route,
         };
         self.reserve(&dispatch, self.project, dispatch.route.clone());
         dispatch
@@ -427,16 +437,21 @@ fn sequence(value: u64) -> EventSequence {
 
 #[derive(Clone, Copy)]
 enum Script {
+    Report(fn(&str) -> String),
     Complete,
     Sparse,
     Pending,
     RateLimit,
     InvalidModel,
+    ContextLimit,
+    StreamContextLimit,
+    Compacted,
 }
 
 struct Fake {
     account: ProviderAccount,
     route: ModelRoute,
+    native_id: &'static str,
     script: Script,
     starts: AtomicUsize,
     cancels: AtomicUsize,
@@ -488,6 +503,13 @@ impl ProviderAdapter for Fake {
                 None,
                 vec![],
             )),
+            Script::ContextLimit => Some(ProviderFailure::normalize(
+                Some(FailureKind::ContextLimit),
+                None,
+                false,
+                None,
+                vec![],
+            )),
             _ => None,
         };
         if let Some(failure) = rejection {
@@ -500,20 +522,47 @@ impl ProviderAdapter for Fake {
             native: (self.account.adapter_kind == AdapterKind::NativeAgent
                 && !matches!(self.script, Script::Sparse))
             .then(|| NativeEventIds {
-                session: Some("native-session".into()),
+                session: Some(self.native_id.into()),
                 turn: Some("native-turn".into()),
                 item: None,
             }),
             evidence: vec![],
             payload,
         };
+        if matches!(self.script, Script::StreamContextLimit | Script::Compacted) {
+            let terminal = if matches!(self.script, Script::Compacted) {
+                ProviderEventPayload::Finished {
+                    reason: FinishReason::Stop,
+                }
+            } else {
+                ProviderEventPayload::Error {
+                    code: None,
+                    message: "context limit".into(),
+                    failure: Some(ProviderFailure::normalize(
+                        Some(FailureKind::ContextLimit),
+                        None,
+                        false,
+                        None,
+                        vec![],
+                    )),
+                }
+            };
+            return Box::pin(ready(Ok(TurnStream::new(stream::iter([
+                Ok(event(1, ProviderEventPayload::Started)),
+                Ok(event(2, ProviderEventPayload::ContextCompacted)),
+                Ok(event(3, terminal)),
+            ])))));
+        }
         let initial = stream::iter([Ok(event(
             1,
             ProviderEventPayload::TextDelta {
-                text: "partial".into(),
+                text: match self.script {
+                    Script::Report(report) => report(&request.prompt),
+                    _ => "partial".into(),
+                },
             },
         ))]);
-        if matches!(self.script, Script::Sparse) {
+        if matches!(self.script, Script::Sparse | Script::Report(_)) {
             use futures_util::StreamExt;
             let terminal = event(
                 2,
@@ -598,6 +647,7 @@ fn fake(fixture: &Fixture, dispatch: &TestDispatch, script: Script) -> Fake {
     Fake {
         account: fixture.account.clone(),
         route: dispatch.route.clone(),
+        native_id: "native-session",
         script,
         starts: AtomicUsize::new(0),
         cancels: AtomicUsize::new(0),
@@ -1101,7 +1151,11 @@ async fn protocol_gate_preserves_outcomes_after_restart_for_both_adapter_kinds()
                         expected
                     );
                 }
-                Script::Pending => unreachable!(),
+                Script::Report(_)
+                | Script::Pending
+                | Script::ContextLimit
+                | Script::StreamContextLimit
+                | Script::Compacted => unreachable!(),
             }
             assert_eq!(adapter.starts.load(Ordering::Relaxed), 1);
             drop(store);

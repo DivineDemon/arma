@@ -4,10 +4,10 @@ use std::{
 };
 
 use arma_domain::{
-    CorrelationId, EventAdmissionError, EventSequence, EventStreamId, RunEvent, SchemaVersion,
-    UtcTimestamp,
+    Attempt, CorrelationId, EventAdmissionError, EventId, EventPayload, EventSequence,
+    EventStreamId, IdempotencyKey, RootTaskId, RunEvent, SchemaVersion, UtcTimestamp,
 };
-use rusqlite::{OptionalExtension, Params, Row, params};
+use rusqlite::{OptionalExtension, Params, Row, Transaction, params};
 
 use crate::{Store, StoreError};
 
@@ -16,77 +16,57 @@ impl Store {
     /// the insert, including when other connections write to the same database.
     pub fn append_event(&mut self, event: &RunEvent) -> Result<(), StoreError> {
         event.validate_for_journal()?;
+        if matches!(
+            event.payload,
+            EventPayload::NativeRolloverRecorded(_) | EventPayload::NativeRolloverRebound(_)
+        ) {
+            return Err(StoreError::RolloverConflict);
+        }
         if let arma_domain::EventPayload::StructuredMemoryRecorded(record) = &event.payload {
             self.verify_memory_evidence(record)?;
         }
-        let payload = serde_json::to_string(&event.payload)?;
-        let (kind, stream_id) = stream_parts(event.stream_id);
-        let event_id = event.id.to_string();
-        let key = event.idempotency_key.to_string();
-
         let transaction = crate::locking::begin_write(&mut self.connection)?;
-        let (event_exists, key_exists): (bool, bool) = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM journal_events WHERE event_id = ?1),
-                    EXISTS(SELECT 1 FROM journal_events
-                           WHERE stream_kind = ?2 AND stream_id = ?3 AND idempotency_key = ?4)",
-            params![event_id, kind, stream_id, key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        if event_exists {
-            return Err(EventAdmissionError::DuplicateEvent(event.id).into());
-        }
-        if key_exists {
-            return Err(EventAdmissionError::DuplicateIdempotencyKey(event.idempotency_key).into());
-        }
-
-        let last = transaction
-            .query_row(
-                "SELECT stream_sequence FROM journal_events
-                 WHERE stream_kind = ?1 AND stream_id = ?2
-                 ORDER BY stream_sequence DESC LIMIT 1",
-                params![kind, stream_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .map(decode_sequence)
-            .transpose()?;
-        if let Some(last) = last
-            && event.sequence <= last
-        {
-            return Err(EventAdmissionError::NonIncreasingSequence {
-                last,
-                attempted: event.sequence,
-            }
-            .into());
-        }
-
-        transaction.execute(
-            "INSERT INTO journal_events (
-                journal_position, event_id, stream_kind, stream_id, stream_sequence, idempotency_key,
-                correlation_id, schema_version, occurred_at_ms, payload_json
-             ) VALUES (
-                (SELECT coalesce(max(journal_position), 0) + 1 FROM journal_events),
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-             )",
-            params![
-                event_id,
-                kind,
-                stream_id,
-                event.sequence.get().to_be_bytes(),
-                key,
-                event.correlation_id.to_string(),
-                event.schema_version.get(),
-                event.occurred_at.unix_millis(),
-                payload,
-            ],
-        )?;
-        crate::projections::apply(&transaction, event)?;
-        crate::account_projections::apply(&transaction, event)?;
-        if let arma_domain::EventPayload::StructuredMemoryRecorded(record) = &event.payload {
-            crate::retention::ensure_retained(&transaction, record.evidence.artifact.digest)?;
-        }
-        crate::audit_projections::apply(&transaction, event)?;
+        append(&transaction, event)?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Journal an attempt on an existing session. Replaying the same attempt is a no-op.
+    pub fn append_attempt(
+        &mut self,
+        root_task: RootTaskId,
+        attempt: Attempt,
+        now: UtcTimestamp,
+    ) -> Result<(), StoreError> {
+        let tx = crate::locking::begin_write(&mut self.connection)?;
+        let existing: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT work_unit_id, session_id FROM attempts WHERE id = ?1 AND root_task_id = ?2",
+                params![attempt.id.to_string(), root_task.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((work_unit, session)) = existing {
+            let same = work_unit == attempt.work_unit_id.to_string()
+                && session.as_deref() == attempt.session_id.map(|id| id.to_string()).as_deref();
+            return if same {
+                tx.commit()?;
+                Ok(())
+            } else {
+                Err(StoreError::TurnConflict)
+            };
+        }
+        append_next(
+            &tx,
+            EventStreamId::RootTask(root_task),
+            CorrelationId::generate(),
+            now,
+            EventPayload::AttemptRecorded {
+                root_task_id: root_task,
+                attempt,
+            },
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -112,7 +92,7 @@ impl Store {
         )
     }
 
-    fn read_events(
+    pub(crate) fn read_events(
         &self,
         filter_and_order: &str,
         params: impl Params,
@@ -130,6 +110,108 @@ impl Store {
         }
         Ok(events)
     }
+}
+
+pub(crate) fn append_next(
+    tx: &Transaction<'_>,
+    stream: EventStreamId,
+    correlation_id: CorrelationId,
+    now: UtcTimestamp,
+    payload: EventPayload,
+) -> Result<(), StoreError> {
+    let (kind, id) = stream_parts(stream);
+    let next = last_sequence(tx, kind, &id)?.map_or(1, |last| last.get().saturating_add(1));
+    append(
+        tx,
+        &RunEvent {
+            schema_version: SchemaVersion::V1,
+            id: EventId::generate(),
+            stream_id: stream,
+            sequence: EventSequence::new(NonZeroU64::new(next).expect("positive journal sequence")),
+            idempotency_key: IdempotencyKey::generate(),
+            correlation_id,
+            occurred_at: now,
+            payload,
+        },
+    )
+}
+
+fn last_sequence(
+    tx: &Transaction<'_>,
+    kind: &str,
+    id: &str,
+) -> Result<Option<EventSequence>, StoreError> {
+    tx.query_row(
+        "SELECT stream_sequence FROM journal_events
+         WHERE stream_kind = ?1 AND stream_id = ?2
+         ORDER BY stream_sequence DESC LIMIT 1",
+        params![kind, id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .map(decode_sequence)
+    .transpose()
+}
+
+fn append(transaction: &Transaction<'_>, event: &RunEvent) -> Result<(), StoreError> {
+    event.validate_for_journal()?;
+    let payload = serde_json::to_string(&event.payload)?;
+    let (kind, stream_id) = stream_parts(event.stream_id);
+    let event_id = event.id.to_string();
+    let key = event.idempotency_key.to_string();
+
+    let (event_exists, key_exists): (bool, bool) = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM journal_events WHERE event_id = ?1),
+                EXISTS(SELECT 1 FROM journal_events
+                       WHERE stream_kind = ?2 AND stream_id = ?3 AND idempotency_key = ?4)",
+        params![event_id, kind, stream_id, key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if event_exists {
+        return Err(EventAdmissionError::DuplicateEvent(event.id).into());
+    }
+    if key_exists {
+        return Err(EventAdmissionError::DuplicateIdempotencyKey(event.idempotency_key).into());
+    }
+
+    let last = last_sequence(transaction, kind, &stream_id)?;
+    if let Some(last) = last
+        && event.sequence <= last
+    {
+        return Err(EventAdmissionError::NonIncreasingSequence {
+            last,
+            attempted: event.sequence,
+        }
+        .into());
+    }
+
+    transaction.execute(
+        "INSERT INTO journal_events (
+            journal_position, event_id, stream_kind, stream_id, stream_sequence, idempotency_key,
+            correlation_id, schema_version, occurred_at_ms, payload_json
+         ) VALUES (
+            (SELECT coalesce(max(journal_position), 0) + 1 FROM journal_events),
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+         )",
+        params![
+            event_id,
+            kind,
+            stream_id,
+            event.sequence.get().to_be_bytes(),
+            key,
+            event.correlation_id.to_string(),
+            event.schema_version.get(),
+            event.occurred_at.unix_millis(),
+            payload,
+        ],
+    )?;
+    crate::projections::apply(transaction, event)?;
+    crate::account_projections::apply(transaction, event)?;
+    if let arma_domain::EventPayload::StructuredMemoryRecorded(record) = &event.payload {
+        crate::retention::ensure_retained(transaction, record.evidence.artifact.digest)?;
+    }
+    crate::audit_projections::apply(transaction, event)?;
+    Ok(())
 }
 
 fn stream_parts(stream: EventStreamId) -> (&'static str, String) {

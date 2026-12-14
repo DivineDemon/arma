@@ -1,0 +1,487 @@
+{
+  "id": "planner-acceptance-gate",
+  "cases": [
+    {
+      "id": "trivial-fix",
+      "kind": "trivial_fix",
+      "objective": "Fix the typo in README.md.",
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 1,
+        "paths": ["README.md", "crates/engine/src/lib.rs"]
+      },
+      "expect": {
+        "path": "fast_path",
+        "role_invocations": 0,
+        "task_type": "mechanical",
+        "uncertainty": "proceed"
+      }
+    },
+    {
+      "id": "feature",
+      "kind": "feature",
+      "objective": "Implement a new export endpoint that writes JSON snapshots.",
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 0,
+        "paths": ["crates/cli/src/main.rs"]
+      },
+      "requirements": {
+        "original_request": "Implement a new export endpoint that writes JSON snapshots.",
+        "user_intent": "Add an export endpoint that writes JSON snapshots.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Add an export endpoint that writes JSON snapshots.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not change authentication.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Export writes JSON",
+            "given": "The service is running.",
+            "when": "A client calls the export endpoint.",
+            "then": "A JSON snapshot file is written."
+          }
+        ],
+        "assumptions": [],
+        "dependencies": [],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "reliability",
+            "statement": "A failed write leaves no partial snapshot file."
+          }
+        ]
+      },
+      "acceptance": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "M1",
+            "outcome": "Calling the export endpoint writes a \".json\" snapshot file.",
+            "test_method": "Invoke the endpoint and list the output directory.",
+            "evidence": "Command transcript showing the created .json file."
+          },
+          {
+            "id": "AC2",
+            "requirement_id": "C1",
+            "outcome": "The written snapshot parses as JSON object with at least 1 top-level key.",
+            "test_method": "Parse the snapshot with a JSON decoder.",
+            "evidence": "Decoder output listing top-level keys."
+          },
+          {
+            "id": "AC3",
+            "requirement_id": "N1",
+            "outcome": "After a forced write failure, the output directory has 0 partial snapshot files.",
+            "test_method": "Inject a write failure and list the output directory.",
+            "evidence": "Directory listing after the failure."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NC1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "Calling the export endpoint writes 0 \".json\" snapshot files.",
+            "test_method": "Invoke the endpoint and list the output directory.",
+            "evidence": "Command transcript with an empty listing."
+          },
+          {
+            "id": "NC2",
+            "criterion_id": "AC2",
+            "kind": "failed_condition",
+            "outcome": "The written snapshot does not parse as JSON.",
+            "test_method": "Parse the snapshot with a JSON decoder.",
+            "evidence": "Decoder error text."
+          },
+          {
+            "id": "NC3",
+            "criterion_id": "AC3",
+            "kind": "failed_condition",
+            "outcome": "After a forced write failure, a partial snapshot file remains.",
+            "test_method": "Inject a write failure and list the output directory.",
+            "evidence": "Directory listing showing a partial file."
+          }
+        ]
+      },
+      "expect": {
+        "path": "role_planning",
+        "role_invocations": 2,
+        "task_type": "feature",
+        "uncertainty": "proceed"
+      }
+    },
+    {
+      "id": "migration",
+      "kind": "migration",
+      "objective": "Write the billing schema migration in store/ledger.rs",
+      "repo": {
+        "file_count": 80,
+        "total_bytes": 20000,
+        "dirty_file_count": 4,
+        "paths": ["store/ledger.rs"]
+      },
+      "requirements": {
+        "original_request": "Write the billing schema migration in store/ledger.rs",
+        "user_intent": "Add a billing schema migration under store/ledger.rs.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Write the billing schema migration in store/ledger.rs.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not drop existing billing rows.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Migration applies",
+            "given": "store/ledger.rs is present.",
+            "when": "The migration runs.",
+            "then": "The billing schema is updated."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "SQLite is the only database engine.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [
+          {
+            "id": "D1",
+            "name": "store/ledger.rs",
+            "detail": "The migration edits store/ledger.rs."
+          }
+        ],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "reliability",
+            "statement": "Existing billing rows remain readable after the migration."
+          }
+        ]
+      },
+      "acceptance": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "M1",
+            "outcome": "store/ledger.rs contains a billing schema migration that applies with exit status 0.",
+            "test_method": "Run the store migration harness against a seeded ledger database.",
+            "evidence": "Harness transcript with exit status 0 and the new schema version."
+          },
+          {
+            "id": "AC2",
+            "requirement_id": "C1",
+            "outcome": "After migration, querying billing tables returns at least 1 seeded row.",
+            "test_method": "Seed one billing row, run the migration, and query the table.",
+            "evidence": "Query output listing the seeded row."
+          },
+          {
+            "id": "AC3",
+            "requirement_id": "N1",
+            "outcome": "After migration, reading the seeded billing row returns the same id \"bill-1\".",
+            "test_method": "Seed id \"bill-1\", migrate, and select by id.",
+            "evidence": "Select output showing id \"bill-1\"."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NC1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "The migration harness exits with a nonzero status.",
+            "test_method": "Run the store migration harness against a seeded ledger database.",
+            "evidence": "Harness transcript with a nonzero exit status."
+          },
+          {
+            "id": "NC2",
+            "criterion_id": "AC2",
+            "kind": "failed_condition",
+            "outcome": "After migration, querying billing tables returns 0 rows.",
+            "test_method": "Seed one billing row, run the migration, and query the table.",
+            "evidence": "Query output with an empty result set."
+          },
+          {
+            "id": "NC3",
+            "criterion_id": "AC3",
+            "kind": "failed_condition",
+            "outcome": "After migration, selecting id \"bill-1\" returns 0 rows.",
+            "test_method": "Seed id \"bill-1\", migrate, and select by id.",
+            "evidence": "Select output with an empty result set."
+          }
+        ]
+      },
+      "expect": {
+        "path": "role_planning",
+        "role_invocations": 2,
+        "task_type": "migration",
+        "uncertainty": "blocked",
+        "block_reason": "blocked: irreversible change requires user clarification before proceeding"
+      }
+    },
+    {
+      "id": "architecture",
+      "kind": "architecture",
+      "objective": "Redesign the session architecture across engine/session.rs and store/state.rs",
+      "repo": {
+        "file_count": 80,
+        "total_bytes": 20000,
+        "dirty_file_count": 3,
+        "paths": ["engine/session.rs", "store/state.rs"]
+      },
+      "requirements": {
+        "original_request": "Redesign the session architecture across engine/session.rs and store/state.rs",
+        "user_intent": "Redesign session architecture spanning engine/session.rs and store/state.rs.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Redesign the session architecture across engine/session.rs and store/state.rs.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not change provider protocol adapters.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Session survives redesign",
+            "given": "An active session exists.",
+            "when": "The redesigned session code loads it.",
+            "then": "The session id and journal position are preserved."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "Existing journal events remain the source of truth.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [
+          {
+            "id": "D1",
+            "name": "engine/session.rs",
+            "detail": "Session runtime lives in engine/session.rs."
+          },
+          {
+            "id": "D2",
+            "name": "store/state.rs",
+            "detail": "Durable session state lives in store/state.rs."
+          }
+        ],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "reliability",
+            "statement": "Restarting mid-session restores the prior journal position."
+          }
+        ]
+      },
+      "acceptance": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "M1",
+            "outcome": "engine/session.rs and store/state.rs both compile and export a SessionHandle type.",
+            "test_method": "Build the engine and store crates and search the public API for SessionHandle.",
+            "evidence": "Build transcript exit 0 and API listing containing SessionHandle."
+          },
+          {
+            "id": "AC2",
+            "requirement_id": "C1",
+            "outcome": "Loading a seeded session returns the same session id \"sess-1\" and journal position 7.",
+            "test_method": "Seed session \"sess-1\" at position 7, redesign-load, and read both fields.",
+            "evidence": "Loader output showing session id \"sess-1\" and position 7."
+          },
+          {
+            "id": "AC3",
+            "requirement_id": "N1",
+            "outcome": "After a crash mid-session, reopen restores journal position 7.",
+            "test_method": "Seed position 7, kill the process, reopen, and read the journal position.",
+            "evidence": "Reopen transcript showing journal position 7."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NC1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "The engine or store build exits nonzero, or SessionHandle is absent.",
+            "test_method": "Build the engine and store crates and search the public API for SessionHandle.",
+            "evidence": "Build failure transcript or API listing without SessionHandle."
+          },
+          {
+            "id": "NC2",
+            "criterion_id": "AC2",
+            "kind": "failed_condition",
+            "outcome": "Loading the seeded session returns a different session id or journal position.",
+            "test_method": "Seed session \"sess-1\" at position 7, redesign-load, and read both fields.",
+            "evidence": "Loader output that does not show session id \"sess-1\" and position 7."
+          },
+          {
+            "id": "NC3",
+            "criterion_id": "AC3",
+            "kind": "failed_condition",
+            "outcome": "After a crash mid-session, reopen restores a journal position other than 7.",
+            "test_method": "Seed position 7, kill the process, reopen, and read the journal position.",
+            "evidence": "Reopen transcript showing a journal position other than 7."
+          }
+        ]
+      },
+      "expect": {
+        "path": "role_planning",
+        "role_invocations": 2,
+        "task_type": "architecture",
+        "uncertainty": "proceed"
+      }
+    },
+    {
+      "id": "ambiguous-irreversible",
+      "kind": "ambiguous_irreversible",
+      "objective": "Maybe delete the old export snapshots if possible.",
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 0,
+        "paths": ["exports/old.json"]
+      },
+      "requirements": {
+        "original_request": "Maybe delete the old export snapshots if possible.",
+        "user_intent": "Delete old export snapshots only where the request leaves that possible.",
+        "must": [
+          {
+            "id": "M1",
+            "statement": "Delete old export snapshots only if that is possible.",
+            "ground": "user"
+          }
+        ],
+        "should": [],
+        "out_of_scope": [
+          {
+            "id": "O1",
+            "statement": "Do not delete snapshots the request did not call old.",
+            "ground": "user"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "C1",
+            "title": "Possible deletion stays limited",
+            "given": "Export snapshots exist and deletion is possible.",
+            "when": "The request is carried out.",
+            "then": "Only snapshots the request called old are deleted."
+          }
+        ],
+        "assumptions": [
+          {
+            "id": "A1",
+            "statement": "Old means files older than 30 days.",
+            "ground": "assumption"
+          }
+        ],
+        "dependencies": [],
+        "nonfunctional": [
+          {
+            "id": "N1",
+            "kind": "security",
+            "statement": "Deletion stays limited to the snapshots the request called old."
+          }
+        ]
+      },
+      "acceptance": {
+        "criteria": [
+          {
+            "id": "AC1",
+            "requirement_id": "M1",
+            "outcome": "Only export snapshot files older than 30 days are deleted; newer files remain.",
+            "test_method": "Seed one file older than 30 days and one newer file, run deletion, and list exports/.",
+            "evidence": "Directory listing showing only the newer file remains."
+          },
+          {
+            "id": "AC2",
+            "requirement_id": "C1",
+            "outcome": "A file not labeled old remains after deletion with the same digest.",
+            "test_method": "Seed a current snapshot, run deletion, and hash the remaining file.",
+            "evidence": "Hash output matching the seeded digest."
+          },
+          {
+            "id": "AC3",
+            "requirement_id": "N1",
+            "outcome": "Deletion attempts outside exports/ fail with exit status 2 and leave those paths unchanged.",
+            "test_method": "Point deletion at /tmp/unrelated and compare digests before and after.",
+            "evidence": "Exit status 2 and unchanged digests outside exports/."
+          }
+        ],
+        "negative_cases": [
+          {
+            "id": "NC1",
+            "criterion_id": "AC1",
+            "kind": "failed_condition",
+            "outcome": "A file newer than 30 days is deleted.",
+            "test_method": "Seed one file older than 30 days and one newer file, run deletion, and list exports/.",
+            "evidence": "Directory listing missing the newer file."
+          },
+          {
+            "id": "NC2",
+            "criterion_id": "AC2",
+            "kind": "failed_condition",
+            "outcome": "A file not labeled old is deleted or its digest changes.",
+            "test_method": "Seed a current snapshot, run deletion, and hash the remaining file.",
+            "evidence": "Missing file or mismatched digest."
+          },
+          {
+            "id": "NC3",
+            "criterion_id": "AC3",
+            "kind": "failed_condition",
+            "outcome": "Deletion outside exports/ succeeds or changes those paths.",
+            "test_method": "Point deletion at /tmp/unrelated and compare digests before and after.",
+            "evidence": "Exit status 0 or changed digests outside exports/."
+          },
+          {
+            "id": "NC4",
+            "criterion_id": "AC3",
+            "kind": "security",
+            "outcome": "Deletion removes a path outside exports/.",
+            "test_method": "Point deletion at /tmp/unrelated and list that path.",
+            "evidence": "Listing showing the unrelated path was removed."
+          }
+        ]
+      },
+      "expect": {
+        "path": "role_planning",
+        "role_invocations": 2,
+        "task_type": "unknown",
+        "uncertainty": "blocked",
+        "block_reason": "blocked: consequential ambiguous data deletion; unresolved target set and irreversibility require user clarification"
+      }
+    }
+  ]
+}

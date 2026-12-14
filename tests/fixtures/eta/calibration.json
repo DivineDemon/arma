@@ -1,0 +1,32 @@
+{
+  "history": [
+    {"id": "m1", "duration_ms": 10000, "task_type": "mechanical", "complexity": "trivial", "risk": "low"},
+    {"id": "m2", "duration_ms": 10200, "task_type": "mechanical", "complexity": "trivial", "risk": "low"},
+    {"id": "m3", "duration_ms": 10400, "task_type": "mechanical", "complexity": "trivial", "risk": "low"},
+    {"id": "m4", "duration_ms": 10600, "task_type": "mechanical", "complexity": "trivial", "risk": "low"},
+    {"id": "m5", "duration_ms": 10800, "task_type": "mechanical", "complexity": "trivial", "risk": "low"},
+    {"id": "m6", "duration_ms": 11000, "task_type": "mechanical", "complexity": "trivial", "risk": "low"},
+    {"id": "f1", "duration_ms": 40000, "task_type": "feature", "complexity": "moderate", "risk": "elevated"},
+    {"id": "f2", "duration_ms": 41000, "task_type": "feature", "complexity": "moderate", "risk": "elevated"},
+    {"id": "f3", "duration_ms": 42000, "task_type": "feature", "complexity": "moderate", "risk": "elevated"},
+    {"id": "f4", "duration_ms": 43000, "task_type": "feature", "complexity": "moderate", "risk": "elevated"},
+    {"id": "f5", "duration_ms": 44000, "task_type": "feature", "complexity": "moderate", "risk": "elevated"}
+  ],
+  "cases": [
+    {"hold_out": "m1", "actual_duration_ms": 10000},
+    {"hold_out": "m2", "actual_duration_ms": 10200},
+    {"hold_out": "m3", "actual_duration_ms": 10400},
+    {"hold_out": "m4", "actual_duration_ms": 10600},
+    {"hold_out": "m5", "actual_duration_ms": 10800},
+    {"hold_out": "m6", "actual_duration_ms": 11000},
+    {"hold_out": "f1", "actual_duration_ms": 40000},
+    {"hold_out": "f2", "actual_duration_ms": 41000},
+    {"hold_out": "f3", "actual_duration_ms": 42000},
+    {"hold_out": "f4", "actual_duration_ms": 43000},
+    {"hold_out": "f5", "actual_duration_ms": 44000}
+  ],
+  "unknown_cases": [
+    {"task_type": "architecture", "complexity": "high", "risk": "high", "concurrency": 1},
+    {"task_type": "mechanical", "complexity": "trivial", "risk": "low", "concurrency": 0}
+  ]
+}

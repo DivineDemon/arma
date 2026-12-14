@@ -200,6 +200,15 @@ impl AttemptLifecycle {
         }
     }
 
+    /// Resume a lifecycle at the state already stored for this attempt.
+    pub fn at(id: AttemptId, work_unit_id: WorkUnitId, state: AttemptState) -> Self {
+        Self {
+            id,
+            work_unit_id,
+            state,
+        }
+    }
+
     pub fn id(&self) -> AttemptId {
         self.id
     }

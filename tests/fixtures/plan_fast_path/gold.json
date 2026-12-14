@@ -1,0 +1,127 @@
+{
+  "id": "plan-fast-path",
+  "mechanical": [
+    {
+      "id": "typo-readme",
+      "objective": "Fix the typo in README.md.",
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 1,
+        "paths": ["README.md", "crates/engine/src/lib.rs"]
+      }
+    },
+    {
+      "id": "rename-local",
+      "objective": "Rename the local variable count to total in src/lib.rs.",
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 0,
+        "paths": ["src/lib.rs"]
+      }
+    },
+    {
+      "id": "format-comment",
+      "objective": "Fix the comment typo in crates/engine/src/lib.rs.",
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 2,
+        "paths": ["crates/engine/src/lib.rs"]
+      }
+    }
+  ],
+  "role_warranted": {
+    "id": "feature-export",
+    "objective": "Implement a new export endpoint that writes JSON snapshots.",
+    "repo": {
+      "file_count": 40,
+      "total_bytes": 12000,
+      "dirty_file_count": 0,
+      "paths": ["crates/cli/src/main.rs"]
+    },
+    "requirements": {
+      "original_request": "Implement a new export endpoint that writes JSON snapshots.",
+      "user_intent": "Add an export endpoint that writes JSON snapshots.",
+      "must": [
+        {
+          "id": "M1",
+          "statement": "Add an export endpoint that writes JSON snapshots.",
+          "ground": "user"
+        }
+      ],
+      "should": [],
+      "out_of_scope": [],
+      "scenarios": [
+        {
+          "id": "C1",
+          "title": "Export writes JSON",
+          "given": "The service is running.",
+          "when": "A client calls the export endpoint.",
+          "then": "A JSON snapshot file is written."
+        }
+      ],
+      "assumptions": [],
+      "dependencies": [],
+      "nonfunctional": [
+        {
+          "id": "N1",
+          "kind": "reliability",
+          "statement": "A failed write leaves no partial snapshot file."
+        }
+      ]
+    },
+    "acceptance": {
+      "criteria": [
+        {
+          "id": "AC1",
+          "requirement_id": "M1",
+          "outcome": "Calling the export endpoint writes a \".json\" snapshot file.",
+          "test_method": "Invoke the endpoint and list the output directory.",
+          "evidence": "Command transcript showing the created .json file."
+        },
+        {
+          "id": "AC2",
+          "requirement_id": "C1",
+          "outcome": "The written snapshot parses as JSON object with at least 1 top-level key.",
+          "test_method": "Parse the snapshot with a JSON decoder.",
+          "evidence": "Decoder output listing top-level keys."
+        },
+        {
+          "id": "AC3",
+          "requirement_id": "N1",
+          "outcome": "After a forced write failure, the output directory has 0 partial snapshot files.",
+          "test_method": "Inject a write failure and list the output directory.",
+          "evidence": "Directory listing after the failure."
+        }
+      ],
+      "negative_cases": [
+        {
+          "id": "NC1",
+          "criterion_id": "AC1",
+          "kind": "failed_condition",
+          "outcome": "Calling the export endpoint writes 0 \".json\" snapshot files.",
+          "test_method": "Invoke the endpoint and list the output directory.",
+          "evidence": "Command transcript with an empty listing."
+        },
+        {
+          "id": "NC2",
+          "criterion_id": "AC2",
+          "kind": "failed_condition",
+          "outcome": "The written snapshot does not parse as JSON.",
+          "test_method": "Parse the snapshot with a JSON decoder.",
+          "evidence": "Decoder error text."
+        },
+        {
+          "id": "NC3",
+          "criterion_id": "AC3",
+          "kind": "failed_condition",
+          "outcome": "After a forced write failure, a partial snapshot file remains.",
+          "test_method": "Inject a write failure and list the output directory.",
+          "evidence": "Directory listing showing a partial file."
+        }
+      ]
+    }
+  }
+}

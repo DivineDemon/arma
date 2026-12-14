@@ -58,6 +58,12 @@ pub enum StoreError {
     CheckpointJson(#[source] serde_json::Error),
     #[error(transparent)]
     Handoff(#[from] arma_domain::HandoffError),
+    #[error("native checkpoint requires the latest settled turn at a safe work boundary")]
+    UnsafeNativeBoundary,
+    #[error("native rollover conflicts with the recorded checkpoint or successor")]
+    RolloverConflict,
+    #[error("native session was superseded by a successor")]
+    SessionSuperseded,
     #[error("provider turn does not match its recorded attempt, session, or held reservation")]
     InvalidTurnScope,
     #[error(
@@ -92,6 +98,8 @@ pub enum StoreError {
     ArtifactOnHold(arma_domain::Sha256Digest),
     #[error("invalid memory scope, revision or evidence")]
     InvalidMemory,
+    #[error("task plan payload or version id is invalid")]
+    InvalidTaskPlan,
     #[error("search scope or document is invalid")]
     InvalidSearchDocument,
     #[error("search collection version is stale or already in use")]
@@ -106,6 +114,14 @@ pub enum StoreError {
     SemanticIndexTooLarge,
     #[error("artifact {0:?} was purged")]
     ArtifactPurged(arma_domain::Sha256Digest),
+    #[error("worker pool must hold at least one slot and the critical reserve cannot exceed it")]
+    InvalidWorkerPool,
+    #[error("worker pool bounds conflict with the durable pool for this root task")]
+    WorkerPoolConflict,
+    #[error("schedule node, attempt, or dispatch reservation is inconsistent")]
+    InvalidSchedule,
+    #[error("acceptance revision is missing, duplicated, or inconsistent")]
+    InvalidAcceptance,
 }
 
 /// Stores user state at `user/state.sqlite3` and project state at
@@ -177,6 +193,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// Return the project scope attached to this store, if it is a user store.
+    pub fn project_id(&self) -> Option<ProjectId> {
+        self.project
+    }
+
     pub(crate) fn open(directory: &Path) -> Result<Self, StoreError> {
         Self::open_scoped(directory, None)
     }

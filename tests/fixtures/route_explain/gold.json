@@ -1,0 +1,27 @@
+{
+  "id": "route-explain",
+  "explanation_id": "explain-low-risk-001",
+  "features": {
+    "schema_version": 1,
+    "category": "mechanical",
+    "complexity": "trivial",
+    "risk": "low",
+    "uncertainty": "low",
+    "parallelism": "none",
+    "estimated_tokens": { "input_tokens": 400, "output_tokens": 100 }
+  },
+  "expect_selected": "free-capable",
+  "expect_preference_path": "free_first",
+  "expect_logical_effort": "low",
+  "expect_native_effort": "low",
+  "expect_rejection_ids": ["paid-blocked", "weak-free"],
+  "expect_alternative_ids": ["paid-stronger"],
+  "expect_policy_version": "route-policy/v1",
+  "expect_objective": "cost_efficient_among_feasible",
+  "cot_forbidden_substrings": [
+    "chain of thought",
+    "let me think",
+    "internal monologue",
+    "<thinking>"
+  ]
+}

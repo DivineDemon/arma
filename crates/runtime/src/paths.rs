@@ -154,6 +154,30 @@ impl ProjectRoot {
         &self.path
     }
 
+    /// Create missing project-relative directories using checked parent handles.
+    pub fn create_directories(
+        &self,
+        path: &Path,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<(), PathError> {
+        let mut prefix = PathBuf::new();
+        for component in relative(path)?.components() {
+            prefix.push(component);
+            self.authorize(&prefix, policy, subject, |path| Effect::Write(path))?;
+            let parent = self.check_parents(&prefix)?;
+            let name = file_name(&prefix)?;
+            if entry(&parent, name)?.is_none() {
+                match unix::mkdirat(&parent, name, Mode::RWXU) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => return Err(os_error(error)),
+                }
+            }
+            self.check_directory_path(&prefix)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn read_directory(
         &self,
         path: &Path,

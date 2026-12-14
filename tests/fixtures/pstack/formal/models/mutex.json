@@ -1,0 +1,17 @@
+{
+  "name": "mutex-lease",
+  "initial": "idle",
+  "states": ["idle", "acquiring", "held", "releasing", "double-held"],
+  "transitions": [
+    { "name": "request", "from": "idle", "to": "acquiring", "guard": null },
+    { "name": "grant", "from": "acquiring", "to": "held", "guard": null },
+    { "name": "release", "from": "held", "to": "releasing", "guard": null },
+    { "name": "idle-again", "from": "releasing", "to": "idle", "guard": null }
+  ],
+  "forbidden": ["double-held"],
+  "property": "At most one holder may own the lease at a time.",
+  "harm": "Two writers mutate the same resource and corrupt durable state.",
+  "covered_paths": ["src/lease.rs", "src/lease.rs::acquire", "src/lease.rs::release"],
+  "sync_commit": "deadbeef",
+  "bound_note": "Single-client lease phases; no network partitions."
+}

@@ -192,6 +192,7 @@ fn require_operation(
         OptionalOperation::CancelTurn => adapter.turn_cancellation().map(|_| ()),
         OptionalOperation::Usage => adapter.usage_provider().map(|_| ()),
         OptionalOperation::SelectSessionModel => adapter.session_selection().map(|_| ()),
+        OptionalOperation::ReconfigureSession => adapter.session_reconfiguration().map(|_| ()),
     }
 }
 
@@ -325,6 +326,7 @@ async fn feature_diagnostics(
         ("turn_cancel", Operation::CancelTurn),
         ("usage", Operation::Usage),
         ("session_selection", Operation::SelectSessionModel),
+        ("session_reconfigure", Operation::ReconfigureSession),
     ];
     operations
         .into_iter()

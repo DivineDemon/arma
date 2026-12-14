@@ -35,6 +35,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("search_index", include_str!("migrations/0020.sql")),
     ("structured_memory", include_str!("migrations/0021.sql")),
     ("context_retrieval", include_str!("migrations/0022.sql")),
+    ("task_plans", include_str!("migrations/0023.sql")),
+    ("schedule_dispatch", include_str!("migrations/0024.sql")),
+    ("schedule_recovery", include_str!("migrations/0025.sql")),
+    ("acceptance_revisions", include_str!("migrations/0026.sql")),
 ];
 
 pub(crate) fn apply(connection: &mut Connection) -> Result<(), StoreError> {

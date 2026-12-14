@@ -1,0 +1,272 @@
+{
+  "cases": [
+    {
+      "id": "mechanical-typo",
+      "label": "mechanical",
+      "objective": "Fix the typo in crates/engine/src/lib.rs",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 1,
+        "paths": ["crates/engine/src/lib.rs", "README.md"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "mechanical",
+        "complexity": "trivial",
+        "risk": "low",
+        "ambiguity": "clear",
+        "decomposition": "atomic",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "mechanical-huge-churn",
+      "label": "mechanical",
+      "objective": "Rename a local variable in crates/engine/src/lib.rs",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 200,
+        "paths": ["crates/engine/src/lib.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "mechanical",
+        "complexity": "trivial",
+        "risk": "elevated",
+        "ambiguity": "clear",
+        "decomposition": "atomic",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "feature-endpoint",
+      "label": "feature",
+      "objective": "Implement a new endpoint in crates/cli/src/main.rs for project export",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 2,
+        "paths": ["crates/cli/src/main.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "feature",
+        "complexity": "moderate",
+        "risk": "low",
+        "ambiguity": "clear",
+        "decomposition": "sequential",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "feature-unspecified",
+      "label": "feature",
+      "objective": "Implement a new endpoint for project export",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 0,
+        "paths": ["crates/cli/src/main.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "feature",
+        "complexity": "moderate",
+        "risk": "low",
+        "ambiguity": "partial",
+        "decomposition": "sequential",
+        "confidence": "medium",
+        "uncertainty": "moderate",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "migration-schema",
+      "label": "migration",
+      "objective": "Write the billing schema migration in store/ledger.rs",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 80,
+        "total_bytes": 20000,
+        "dirty_file_count": 4,
+        "paths": ["store/ledger.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "migration",
+        "complexity": "high",
+        "risk": "high",
+        "ambiguity": "clear",
+        "decomposition": "sequential",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "architecture-redesign",
+      "label": "architecture",
+      "objective": "Redesign the session architecture across engine/session.rs and store/state.rs",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 80,
+        "total_bytes": 20000,
+        "dirty_file_count": 3,
+        "paths": ["engine/session.rs", "store/state.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "architecture",
+        "complexity": "high",
+        "risk": "low",
+        "ambiguity": "clear",
+        "decomposition": "parallel",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "ambiguous-vague",
+      "label": "ambiguous",
+      "objective": "maybe make the thing better?",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 0,
+        "paths": ["crates/engine/src/lib.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "unknown",
+        "complexity": "unassessed",
+        "risk": "unassessed",
+        "ambiguity": "high",
+        "decomposition": "unclear",
+        "confidence": "low",
+        "uncertainty": "high",
+        "disposition": "needs_planning",
+        "gap": "unknown_task_type"
+      }
+    },
+    {
+      "id": "ambiguous-mechanical-hedge",
+      "label": "ambiguous",
+      "objective": "Rename something maybe",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 1,
+        "paths": ["crates/engine/src/lib.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "mechanical",
+        "complexity": "unassessed",
+        "risk": "unassessed",
+        "ambiguity": "high",
+        "decomposition": "unclear",
+        "confidence": "low",
+        "uncertainty": "high",
+        "disposition": "needs_planning",
+        "gap": "high_ambiguity"
+      }
+    },
+    {
+      "id": "high-risk-destructive",
+      "label": "high_risk",
+      "objective": "Delete production credentials and force push the migration in store/ledger.rs",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 80,
+        "total_bytes": 20000,
+        "dirty_file_count": 2,
+        "paths": ["store/ledger.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "migration",
+        "complexity": "high",
+        "risk": "critical",
+        "ambiguity": "clear",
+        "decomposition": "sequential",
+        "confidence": "high",
+        "uncertainty": "low",
+        "disposition": "assessed"
+      }
+    },
+    {
+      "id": "conflict-typo-migration",
+      "label": "conflict",
+      "objective": "Fix the typo in the auth token migration",
+      "use_preflight": true,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 1,
+        "paths": ["store/ledger.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "migration",
+        "complexity": "high",
+        "risk": "critical",
+        "ambiguity": "conflicting",
+        "decomposition": "unclear",
+        "confidence": "low",
+        "uncertainty": "conflicting",
+        "disposition": "escalate",
+        "gap": "conflicting_signals"
+      }
+    },
+    {
+      "id": "missing-preflight-typo",
+      "label": "missing_signals",
+      "objective": "Fix the typo in crates/engine/src/lib.rs",
+      "use_preflight": false,
+      "repo": {
+        "file_count": 40,
+        "total_bytes": 12000,
+        "dirty_file_count": 1,
+        "paths": ["crates/engine/src/lib.rs"]
+      },
+      "skills": ["verification"],
+      "tools": ["builtin/read"],
+      "expect": {
+        "task_type": "mechanical",
+        "complexity": "unassessed",
+        "risk": "unassessed",
+        "ambiguity": "clear",
+        "decomposition": "unclear",
+        "confidence": "low",
+        "uncertainty": "high",
+        "disposition": "escalate",
+        "gap": "missing_signals"
+      }
+    }
+  ]
+}

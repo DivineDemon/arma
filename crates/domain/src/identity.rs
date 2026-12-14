@@ -41,6 +41,7 @@ identifiers!(
     AttemptId,
     LeaseId,
     SessionId,
+    StrategyNodeId,
     CommandId,
     ToolCallId,
     EventId,

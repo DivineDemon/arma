@@ -1,0 +1,39 @@
+{
+  "id": "replan-triggers",
+  "policy": {
+    "min_interval_ms": 5000,
+    "stagnation_elapsed_ms": 30000,
+    "stagnation_max_progress_millionths": 100000
+  },
+  "sequence": [
+    { "kind": "set_clock", "now_ms": 0 },
+    { "kind": "set_boundary", "boundary": "safe_checkpoint" },
+    {
+      "kind": "fault",
+      "cause": "quota_exhaustion",
+      "detail": "shared pico budget hit zero"
+    },
+    { "kind": "set_clock", "now_ms": 100 },
+    {
+      "kind": "fault",
+      "cause": "failure",
+      "detail": "provider 500"
+    },
+    { "kind": "set_clock", "now_ms": 5100 },
+    { "kind": "set_boundary", "boundary": "in_flight" },
+    {
+      "kind": "fault",
+      "cause": "catalog_change",
+      "detail": "model removed from catalog"
+    },
+    { "kind": "set_clock", "now_ms": 5200 },
+    { "kind": "set_boundary", "boundary": "safe_checkpoint" },
+    { "kind": "tick" },
+    { "kind": "set_clock", "now_ms": 5300 },
+    {
+      "kind": "fault",
+      "cause": "price_change",
+      "detail": "zero became nonzero"
+    }
+  ]
+}

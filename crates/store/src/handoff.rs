@@ -20,7 +20,20 @@ impl Store {
         provenance: Provenance,
     ) -> Result<ArtifactRef, StoreError> {
         let snapshot = self.connection.unchecked_transaction()?;
-        let (journal_position, task, lease) = self.handoff_state(target, provenance.observed_at)?;
+        let handoff = self.capture_handoff(target, workspace, notes, provenance.observed_at)?;
+        let sealed = handoff.encode()?;
+        snapshot.commit()?;
+        self.put_artifact(sealed.bytes.as_slice(), HANDOFF_MEDIA_TYPE, provenance)
+    }
+
+    pub(crate) fn capture_handoff(
+        &self,
+        target: HandoffTarget,
+        workspace: HandoffWorkspace,
+        notes: HandoffNotes,
+        now: UtcTimestamp,
+    ) -> Result<Handoff, StoreError> {
+        let (journal_position, task, lease) = self.handoff_state(target, now)?;
         let handoff = Handoff {
             schema_version: SchemaVersion::V1,
             target,
@@ -30,10 +43,8 @@ impl Store {
             workspace,
             lease,
         };
-        let sealed = handoff.encode()?;
         self.verify_handoff_artifacts(&handoff)?;
-        snapshot.commit()?;
-        self.put_artifact(sealed.bytes.as_slice(), HANDOFF_MEDIA_TYPE, provenance)
+        Ok(handoff)
     }
 
     /// Validate completeness and freshness against a trusted current worktree
@@ -46,20 +57,20 @@ impl Store {
         workspace: &HandoffWorkspace,
         now: UtcTimestamp,
     ) -> Result<Handoff, StoreError> {
-        if self.project != Some(target.project) {
-            return Err(HandoffError::Target.into());
-        }
-        if reference.media_type != HANDOFF_MEDIA_TYPE {
-            return Err(HandoffError::Incomplete("artifact media type").into());
-        }
         let snapshot = self.connection.unchecked_transaction()?;
-        let handoff = Handoff::decode(&self.read_artifact(reference)?, reference.digest)?;
-        if handoff.target != target {
-            return Err(HandoffError::Target.into());
-        }
-        if !handoff.workspace.matches_observation(workspace) {
-            return Err(HandoffError::WorkspaceChanged.into());
-        }
+        let handoff = self.validate_handoff(reference, target, workspace, now)?;
+        snapshot.commit()?;
+        Ok(handoff)
+    }
+
+    pub(crate) fn validate_handoff(
+        &self,
+        reference: &ArtifactRef,
+        target: HandoffTarget,
+        workspace: &HandoffWorkspace,
+        now: UtcTimestamp,
+    ) -> Result<Handoff, StoreError> {
+        let handoff = self.read_handoff(reference, target, workspace)?;
         let (position, task, lease) = self.handoff_state(target, now)?;
         if handoff.journal_position != position || handoff.task != task {
             return Err(HandoffError::TaskChanged.into());
@@ -67,13 +78,34 @@ impl Store {
         if handoff.lease != lease {
             return Err(HandoffError::LeaseChanged.into());
         }
+        Ok(handoff)
+    }
+
+    pub(crate) fn read_handoff(
+        &self,
+        reference: &ArtifactRef,
+        target: HandoffTarget,
+        workspace: &HandoffWorkspace,
+    ) -> Result<Handoff, StoreError> {
+        if self.project != Some(target.project) {
+            return Err(HandoffError::Target.into());
+        }
+        if reference.media_type != HANDOFF_MEDIA_TYPE {
+            return Err(HandoffError::Incomplete("artifact media type").into());
+        }
+        let handoff = Handoff::decode(&self.read_artifact(reference)?, reference.digest)?;
+        if handoff.target != target {
+            return Err(HandoffError::Target.into());
+        }
+        if !handoff.workspace.matches_observation(workspace) {
+            return Err(HandoffError::WorkspaceChanged.into());
+        }
         self.verify_handoff_artifacts(&handoff)?;
-        snapshot.commit()?;
         Ok(handoff)
     }
 
     // Both callers open a read transaction before observing task and lease state.
-    fn handoff_state(
+    pub(crate) fn handoff_state(
         &self,
         target: HandoffTarget,
         now: UtcTimestamp,

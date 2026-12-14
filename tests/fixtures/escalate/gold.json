@@ -1,0 +1,102 @@
+{
+  "id": "escalate-policy",
+  "policy": {
+    "poor_streak_to_escalate": 2,
+    "gate_failures_to_escalate": 1,
+    "easy_successes_to_downgrade": 2,
+    "downgrade_cooldown_ms": 5000,
+    "max_escalation_steps": 3,
+    "stages": [
+      {
+        "stage": "draft",
+        "floor": { "min_risk": "low" },
+        "min_effort": "low"
+      },
+      {
+        "stage": "verify",
+        "floor": { "min_risk": "elevated" },
+        "min_effort": "medium"
+      },
+      {
+        "stage": "acceptance",
+        "floor": { "min_risk": "high" },
+        "min_effort": "high"
+      },
+      {
+        "stage": "critical",
+        "floor": { "min_risk": "critical" },
+        "min_effort": "x_high"
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "candidate_id": "cheap",
+      "provider_id": "local",
+      "model_id": "small",
+      "efforts": ["low", "medium"],
+      "risk_capability": "low",
+      "free": true,
+      "known_pico_usd": 0
+    },
+    {
+      "candidate_id": "mid",
+      "provider_id": "local",
+      "model_id": "medium",
+      "efforts": ["medium"],
+      "risk_capability": "elevated",
+      "free": false,
+      "known_pico_usd": 100
+    },
+    {
+      "candidate_id": "premium",
+      "provider_id": "premium",
+      "model_id": "large",
+      "efforts": ["high", "x_high"],
+      "risk_capability": "critical",
+      "free": false,
+      "known_pico_usd": 900
+    }
+  ],
+  "repeated_poor": {
+    "stage": "draft",
+    "candidate_id": "cheap",
+    "effort": "low",
+    "events": [
+      { "kind": "set_clock", "now_ms": 0 },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" },
+      { "kind": "outcome", "outcome": "poor_output" }
+    ]
+  },
+  "easy_follow_up": {
+    "stage": "draft",
+    "candidate_id": "premium",
+    "effort": "high",
+    "last_change_at_ms": 0,
+    "events": [
+      { "kind": "set_clock", "now_ms": 1000 },
+      { "kind": "outcome", "outcome": "easy_success" },
+      { "kind": "set_clock", "now_ms": 2000 },
+      { "kind": "outcome", "outcome": "easy_success" },
+      { "kind": "set_clock", "now_ms": 5000 },
+      { "kind": "outcome", "outcome": "easy_success" },
+      { "kind": "set_clock", "now_ms": 5100 },
+      { "kind": "outcome", "outcome": "poor_output" }
+    ]
+  },
+  "gate_cannot_waive": {
+    "stage": "acceptance",
+    "candidate_id": "cheap",
+    "effort": "low",
+    "events": [
+      { "kind": "set_clock", "now_ms": 0 },
+      { "kind": "outcome", "outcome": "gate_failed" }
+    ]
+  }
+}
