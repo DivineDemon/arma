@@ -708,7 +708,8 @@ fn provider_refresh_after_schema_upgrade_preserves_legacy_debits() {
     let db = fixture.dirs.open_user().unwrap();
     db.connection()
         .execute_batch(
-            "DROP TABLE IF EXISTS schedule_flights; DROP TABLE IF EXISTS dispatch_reservations; DROP TABLE IF EXISTS schedule_nodes; DROP TABLE IF EXISTS schedule_pools; DROP TABLE IF EXISTS task_plans; DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies;
+            "DROP TABLE acceptance_invalidations; DROP TABLE acceptance_revisions;
+             DROP TABLE IF EXISTS schedule_flights; DROP TABLE IF EXISTS dispatch_reservations; DROP TABLE IF EXISTS schedule_nodes; DROP TABLE IF EXISTS schedule_pools; DROP TABLE IF EXISTS task_plans; DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies;
          DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions;
          DROP INDEX quota_settlement_sequence;
          ALTER TABLE quota_settlements DROP COLUMN sequence;
