@@ -3,10 +3,11 @@
 mod identity;
 
 pub use identity::{
-    AcceptanceCriterionId, AttemptId, BillingAccountId, CommandId, CorrelationId, CredentialRefId,
-    DecisionId, EvaluationCaseId, EventId, IdempotencyKey, LeaseId, MemoryId, ProjectId,
-    ProviderAccountId, QuotaBudgetId, ReservationId, RootTaskId, SchemaVersion, SessionId,
-    StrategyNodeId, ToolCallId, TranscriptEntryId, UtcTimestamp, VerificationId, WorkUnitId,
+    AcceptanceCriterionId, AdjudicationId, AgentId, AgentMessageId, AttemptId, BillingAccountId,
+    ClaimId, ClaimVersionId, CommandId, ConflictId, CorrelationId, CredentialRefId, DecisionId,
+    EvaluationCaseId, EventId, IdempotencyKey, LeaseId, MemoryId, ProjectId, ProviderAccountId,
+    QuotaBudgetId, ReservationId, RootTaskId, SchemaVersion, SessionId, StrategyNodeId, ToolCallId,
+    TranscriptEntryId, UtcTimestamp, VerificationId, WorkUnitId,
 };
 
 mod task;
@@ -33,6 +34,7 @@ pub use routing::{
 
 mod strategy;
 mod strategy_schedule;
+mod swarm;
 pub use strategy::{
     BudgetDimension, EvidenceRequirement, ExecutionStyle, LockMode, NodeDependency, NodeRole,
     PrerequisiteOutcome, ResourceId, ResourceRequirement, StopCondition, StrategyBudget,
@@ -42,6 +44,63 @@ pub use strategy_schedule::{
     NodeObservation, NodeScheduleState, ScheduleSnapshot, StrategyScheduleError,
     resource_claims_conflict,
 };
+pub use swarm::{
+    SwarmConflictPolicy, SwarmPlan, SwarmPlanDeclarations, SwarmPlanError, SwarmPlanKind,
+    SwarmSelectionCriteria, SwarmStateClass, SwarmStopCondition,
+};
+
+mod agent_bus;
+pub use agent_bus::{
+    AgentBus, AgentBusError, AgentCapability, AgentIdentity, AgentMessage, AgentMessageDraft,
+    AgentMessageKind, CapabilityLease,
+};
+
+mod blackboard;
+pub use blackboard::{
+    Adjudication, AdjudicationDraft, AgentContext, Blackboard, BlackboardError, ClaimDraft,
+    ClaimOutcome, ClaimPost, ClaimRelation, ClaimVersion, ConflictMarker,
+};
+
+mod findings;
+pub use findings::{
+    AggregateStanding, ContestState, ContradictionReport, DuplicateCluster, FindingConfidence,
+    FindingsAggregate, FindingsError, SourceProvenance, StatementAggregate,
+};
+
+mod convergence;
+mod coordinator;
+pub use convergence::{SwarmConvergencePolicy, SwarmObservation, SwarmOutcome, SwarmStop};
+pub use coordinator::{
+    AgentAssignment, AgentBudget, CoordinatorError, IsolatedWorkspace, ReservationDeferral,
+    ReservationRequest, ReservationSchedule, SpawnRequest, SpawnedAgent, SwarmBudgetDimension,
+    SwarmCoordinator, SwarmDeferral, SwarmGlobalCaps, SwarmOpen, SwarmReservationLedger,
+    SwarmSchedule, SwarmSeat, coordinator_capabilities, worker_capabilities,
+};
+
+mod partition;
+pub use partition::{
+    DependencyReason, OverlapPeer, PartitionDraft, PartitionEdge, PartitionEditGate,
+    PartitionError, PartitionGraph, PartitionOverlap, PartitionOwner, PartitionResolution,
+    PartitionRole, PartitionUnitDraft, PartitionUnitId,
+};
+
+mod candidate;
+pub use candidate::{
+    BaselineSnapshot, CandidateArtifact, CandidateContext, CandidateError, CandidatePatch,
+    ComparisonBudget, ComparisonCharge, ComparisonDimension, ComparisonSlice, CompetitiveRace,
+    EvaluationInput, EvaluationRequest, RaceContract, SlotSnapshot, SnapshotFile,
+    candidate_workspace_digest,
+};
+
+mod collaborative_merge;
+mod evaluator;
+pub use collaborative_merge::{CollaborativeMerge, CollaborativePatch, MergeError, VerifiedMerge};
+pub use evaluator::{
+    AcceptanceHarness, CandidateReport, DimensionWitness, EvaluationDecision, EvaluatorError,
+    HarnessProbe, IndependentEvaluator, ProbeExpect, ProbeResult, QualityDimension, QualityFloor,
+    SCORE_SCALE, SealedCandidate, Selection,
+};
+
 mod evidence;
 
 pub use evidence::{

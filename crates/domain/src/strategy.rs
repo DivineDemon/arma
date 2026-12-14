@@ -16,7 +16,7 @@
 //! is that DAG with author order as the tie-break. [`StrategyPlan::ready_set`]
 //! decides which pending nodes may start.
 //!
-//! Swarm plans are separate payloads in P15.
+//! Swarm payloads live in [`crate::SwarmPlan`] (P15), not inside this graph.
 //! Team plans and council decision records are later phases (P16, P17).
 //! Strategy schema v1 leaves those out on purpose. New strategy-graph fields
 //! belong in a later [`SchemaVersion`]. Unknown fields fail closed.

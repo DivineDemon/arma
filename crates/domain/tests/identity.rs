@@ -1,7 +1,8 @@
 use std::{collections::HashSet, fmt::Debug};
 
 use arma_domain::{
-    AttemptId, CommandId, CorrelationId, EventId, ProjectId, RootTaskId, SchemaVersion, SessionId,
+    AdjudicationId, AgentId, AgentMessageId, AttemptId, ClaimId, ClaimVersionId, CommandId,
+    ConflictId, CorrelationId, EventId, ProjectId, RootTaskId, SchemaVersion, SessionId,
     UtcTimestamp, WorkUnitId,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -14,6 +15,12 @@ fn round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: T) {
 #[test]
 fn identity_values_round_trip() {
     round_trip(ProjectId::generate());
+    round_trip(AgentId::generate());
+    round_trip(AgentMessageId::generate());
+    round_trip(ClaimId::generate());
+    round_trip(ClaimVersionId::generate());
+    round_trip(ConflictId::generate());
+    round_trip(AdjudicationId::generate());
     round_trip(RootTaskId::generate());
     round_trip(WorkUnitId::generate());
     round_trip(AttemptId::generate());

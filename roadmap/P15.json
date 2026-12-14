@@ -8,70 +8,159 @@
   "exit": "Multiple agents can work on the same problem safely, share useful findings, compare candidates and converge under explicit budgets and proof.",
   "tasks": {
     "P15.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define swarm plan types for collaborative research, partitioned investigation, cooperative implementation and competitive independent candidate race.",
-      "proof": "Each type declares shared vs private state, selection criteria, conflict policy, agent count and stop condition."
+      "proof": "Each type declares shared vs private state, selection criteria, conflict policy, agent count and stop condition.",
+      "evidence": [
+        "crates/domain/src/swarm.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/src/strategy.rs",
+        "crates/domain/tests/swarm.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. SwarmPlan schema_version 1 is a separate payload refining one StrategyNodeId; it is not embedded in StrategyPlan. SwarmPlanKind covers collaborative_research, partitioned_investigation, cooperative_implementation, and competitive_candidate_race. Each kind declares shared_state, private_state, selection, conflict_policy, agent_count (>=2), and stop_conditions via SwarmPlan::declarations and validate. Collaborative kinds map to SwarmMode::Collaborative; competitive_candidate_race maps to SwarmMode::Competitive. Kind contracts pin selection/conflict pairs (corroborated_evidence+contested_until_adjudicated, partition_coverage+detect_overlap_then_repartition_or_serialize, merged_verification+dedicated_merge_unit, independent_comparison+reject_contamination), required shared/private SwarmStateClass sets, and required stops (research also requires sufficient_evidence). Shared/private overlap, duplicates, missing success, forbidden shared collaborative surfaces on a race, unknown fields, and unsupported schemas fail closed. No bus, blackboard store, coordinator, or live model calls."
     },
     "P15.02": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement scoped agent identity, capability lease, communication bus and immutable typed messages (finding, hypothesis, question, result, warning).",
-      "proof": "Unauthorized cross-project recipient/read rejected; dedupe and ordered delivery tested."
+      "proof": "Unauthorized cross-project recipient/read rejected; dedupe and ordered delivery tested.",
+      "evidence": [
+        "crates/domain/src/agent_bus.rs",
+        "crates/domain/src/identity.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/tests/agent_bus.rs",
+        "crates/domain/tests/identity.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. AgentIdentity binds AgentId to one project, root task, swarm StrategyNodeId, and attempt. Registering that id again fails, including a rebind onto another project, and an attempt already bound to an agent cannot take a second identity. CapabilityLease is separate from the store attempt worker lease. Grant copies the agent's project, task, and node. One live lease per attempt: a second grant fails while expires_at is in the future; expiry or release allows a replacement with a new LeaseId. Renew moves the heartbeat and deadline forward without a second id and rejects a backward clock or a shorter deadline. A presented lease whose project differs from the registered agent is ForeignProjectLease. Expired leases and replaced holders fail closed. AgentBus is an in-memory delivery log. AgentMessage schema_version 1 is finding, hypothesis, question, result, or warning, and the bus never updates a stored message. Publish requires Send, deliver requires Receive, read requires Read, and authorize_act requires Act. The sender is the lease holder. A recipient in another project is CrossProjectRecipient and nothing is appended. A recipient on another task or swarm node is CrossScopeRecipient. read of a message in another project is CrossProjectRead, checked before party membership. A same-project agent who is neither sender nor recipient gets UnauthorizedRead. Identical sender, recipient, kind, and body returns the original id and sequence and is delivered once. The same body from another sender or another kind is a new message. Accepted messages take the next sequence starting at 1. deliver returns that recipient's messages sorted by sequence. Six agent-bus tests plus identity round-trip, all offline. No durable bus table, no blackboard, and no live model calls."
     },
     "P15.03": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement shared blackboard with evidence-linked claims, versioning, conflict markers and per-agent retrieval.",
-      "proof": "Two conflicting findings persist as contested until adjudicated; irrelevant messages not injected into every context."
+      "proof": "Two conflicting findings persist as contested until adjudicated; irrelevant messages not injected into every context.",
+      "evidence": [
+        "crates/domain/src/blackboard.rs",
+        "crates/domain/src/agent_bus.rs",
+        "crates/domain/src/identity.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/src/swarm.rs",
+        "crates/domain/tests/blackboard.rs",
+        "crates/domain/tests/identity.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. Blackboard is an in-memory shared claim store beside AgentBus, scoped by project, root task, and swarm node. It does not edit SwarmPlan or stored bus messages. ClaimVersion schema_version 1 cites finding or hypothesis messages the author can already read. version starts at 1 and increases for every accepted posting; stored versions are not edited. A same-author replacement sets supersedes and moves the head, leaving the prior statement readable. A different author posting a different statement opens a ConflictMarker and does not move the head. outcome stays Contested until adjudicate. A further posting while that contest is open returns SubjectContested. Adjudicate requires Act, a non-author in the same project, task, and node, and a non-empty rationale. It selects an existing side, keeps the rejected version, and a second adjudication of that conflict fails. An author, including one later granted Act, cannot close their own contest. The same statement from another author is a Support version: it keeps its evidence, does not move the head, does not open a contest, and does not become a fact. retrieve returns that agent's in-scope claims and only evidence message bodies that agent sent or received. A question delivered to the coordinator and a warning delivered to another agent stay on the bus and are absent from every blackboard context. Claims and contests from another node or project are omitted. Identical author, subject, statement, and evidence replays the original version. Empty subjects, empty statements, empty or repeated evidence, non-finding evidence, unreadable evidence, and a backward claim clock fail closed. Five blackboard tests plus identity round-trip, all offline. No durable blackboard table and no live model calls."
     },
     "P15.04": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement swarm coordinator assigning roles/models/effort/budgets, unique agent attempts and isolated workspaces where code changes.",
-      "proof": "Scheduler respects global caps and nested reservations; agents cannot self-spawn without coordinator lease."
+      "proof": "Scheduler respects global caps and nested reservations; agents cannot self-spawn without coordinator lease.",
+      "evidence": [
+        "crates/domain/src/coordinator.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/src/swarm.rs",
+        "crates/domain/tests/coordinator.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. SwarmCoordinator opens on a validated SwarmPlan and does not edit the plan, the bus log, or blackboard claim rules. Seats expand in author order into slots with a role, preferred model route, reasoning effort, and a token and spend budget. An even split gives earlier slots the remainder. The coordinator lease must include Act and must not include Send, so it cannot publish findings it may adjudicate. Worker leases are Send, Receive, and Read, and never Act. spawn is the only attempt registration and it requires that coordinator lease: a worker lease and a different agent who holds Act are CoordinatorLeaseRequired. One live attempt occupies a slot. A second live attempt for that slot fails. An attempt id, including the coordinator's, cannot be reused after release, and the coordinator cannot occupy a slot. Plans whose private state includes Workspace allocate workspaces/{node}/{slot}/{attempt}. Research plans do not. One key is not a path prefix of another. A Blackboard is mounted only when shared state includes Blackboard. agent_context returns blackboard retrieve, so a question delivered on the bus is absent from every agent context. SwarmReservationLedger is the admission scheduler. A nested reserve debits its parent hold and does not debit the global root again. Releasing the child restores the parent only. schedule admits a greedy subset that fits each parent's remainder and the live-attempt cap, and defers the rest without mutating the ledger. A later smaller request can still be admitted. An envelope above the global remainder fails closed. Two slot budgets of 60 under a parent hold of 100 admit one agent and defer the other even though both fit the global cap; spawning the deferred slot fails NestedReservation. close returns the swarm envelope to the global remainder only after live agents are released. Five coordinator tests, all offline. No durable coordinator table and no live model calls. The strategy-node scheduler for direct, loop, and graph execution is unchanged."
     },
     "P15.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement partition planner for concurrent investigations or cooperative edits with ownership and dependency graph.",
-      "proof": "Overlap/conflict detected before edits; repartition or serialize when required."
+      "proof": "Overlap/conflict detected before edits; repartition or serialize when required.",
+      "evidence": [
+        "crates/domain/src/partition.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/src/coordinator.rs",
+        "crates/domain/tests/partition.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. PartitionGraph schema_version 1 is produced by PartitionGraph::plan from a validated SwarmPlan plus the coordinator slot list. PartitionDraft::from_assignments copies SwarmCoordinator::assignments and does not spawn, edit the plan, or touch the bus or blackboard. Partitioned investigation and cooperative implementation are accepted; collaborative research and the candidate race fail closed. Surfaces are normalized relative keys. Two keys overlap when they are equal or one is a slash-delimited prefix of the other, and that overlap is stored from the draft before any key is removed or ordered. Investigation follows DetectOverlapThenRepartitionOrSerialize. A unit that still has a non-overlapping surface gives up the contested key. A unit whose only surface is the conflict is ordered behind the other owner, including when an author dependency already provides that order. The edit gate lets the retained owner edit immediately, returns NotOwner for the unit that lost the key, and returns PredecessorPending for the serialized successor until the predecessor completes. After completion the predecessor cannot edit that surface again. Cooperative implementation follows DedicatedMergeUnit. Overlapping edit keys, and any edit that covers a declared interface path, move to one merge unit on the lowest contributor slot. Contributors keep exclusive keys and may edit those at the same time. The merge unit waits on MergeGate edges and is the only successful authorize_edit for the contested surface. Eleven partition tests, all offline. No durable partition table and no live model calls."
     },
     "P15.06": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement collaborative findings aggregation with duplicate detection, corroboration, source provenance and confidence.",
-      "proof": "Contradictory reports surfaced; consensus alone cannot convert unsupported claim into fact."
+      "proof": "Contradictory reports surfaced; consensus alone cannot convert unsupported claim into fact.",
+      "evidence": [
+        "crates/domain/src/findings.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/src/agent_bus.rs",
+        "crates/domain/src/blackboard.rs",
+        "crates/domain/tests/findings.rs"
+      ],
+      "record": "Offline proof, 2026-12-07. FindingsAggregate::collect is a read-only view over one reader's bus inbox and blackboard retrieval. It does not append messages, post claims, adjudicate, or edit SwarmPlan, SwarmCoordinator, or PartitionGraph. Duplicate detection groups finding and hypothesis bodies in that reader's project, task, and node after trim and internal-whitespace collapse. The same text from two senders stays two bus messages and one cluster. Questions are not grouped, and clusters do not compare file paths or partition surfaces. A statement is a fact only when the outcome is the current head or an adjudicated winner, at least two authors each cite a finding they sent, the caller can read those findings, and each normalized body equals the statement. A hypothesis, a citation of another sender's message, and an uncited repeat do not count. FindingConfidence is Unsupported, SingleSource, or Corroborated from that corroborating-author count alone. The agreement count is stored separately and cannot raise confidence or standing. An open contest is a ContradictionReport listing both statements. Neither side is a fact while it is open, including a side whose confidence is already Corroborated. Adjudicating the single-source side leaves that side Adjudicated and not a fact, and the rejected corroborated side stays a non-fact. A claim that cites only a hypothesis, with three agents repeating the same finding text, stays a Claim at Unsupported confidence. One cited finding plus extra agreement, including a support that cites the first author's message, stays SingleSource. Two authors citing their own matching findings, with no contest, is the fact case. Four findings tests, all offline. No durable aggregate table and no live model calls."
     },
     "P15.07": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement competitive candidate mode using equivalent isolated snapshots/contracts, independent contexts and bounded comparison budgets.",
-      "proof": "Fixture produces competing patches; no candidate can contaminate another workspace or evaluation."
+      "proof": "Fixture produces competing patches; no candidate can contaminate another workspace or evaluation.",
+      "evidence": [
+        "crates/domain/src/candidate.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/Cargo.toml",
+        "crates/domain/tests/candidate.rs",
+        "tests/fixtures/competitive/race.json"
+      ],
+      "record": "Offline proof, 2026-12-10. CompetitiveRace opens only on a validated competitive_candidate_race plan and the full field of agents SwarmCoordinator already spawned. It does not edit SwarmPlan, AgentBus, Blackboard, SwarmCoordinator, PartitionGraph, or FindingsAggregate, and it accepts no findings aggregate. Each candidate gets a separate copy of one baseline snapshot at the coordinator key workspaces/{node}/{slot}/{attempt}. At open every workspace digest equals that baseline digest, and every context carries the same immutable contract digest. The contract is the only shared surface. A patch replaces one relative path in the caller's own copy and must match that copy's current bytes. tests/fixtures/competitive/race.json starts both candidates from src/answer.rs returning 0 and submits two full-file results, 42 and 41. After the first patch the other workspace is still the baseline, so the second patch still applies against the original base. Replaying the same bytes returns the same artifact. A stale base is rejected and leaves the file unchanged. A context lists only that candidate's transcript and artifacts. A path containing .. is PathEscape. A path or note that names another candidate's workspace key or agent id is ForeignMaterial and is not stored. The coordinator lease cannot read a candidate context or submit a patch. A worker lease cannot charge an evaluation or list sealed inputs. ComparisonBudget is split like seat budgets: lower slots receive the remainder, and each slice must fit that slot's assignment. A charge spends only that slot's tokens, spend, and one evaluation. An empty charge, a digest from another workspace, and a charge above the slice fail closed and do not record an input or debit the other slice. A sealed EvaluationInput stores that slot's workspace digest, artifact manifest, and the shared contract digest. It does not store another candidate's transcript or bytes, and it does not select a winner. Three candidate tests, all offline. No durable race table and no live model calls. Comparison spend is not settled on the reservation ledger."
     },
     "P15.08": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement independent evaluator selecting candidate or evidence-backed synthesis; compare correctness, tests, maintainability, performance and cost.",
-      "proof": "Same acceptance harness evaluates candidates; cheapest passing candidate not chosen if violates quality floor."
+      "proof": "Same acceptance harness evaluates candidates; cheapest passing candidate not chosen if violates quality floor.",
+      "evidence": [
+        "crates/domain/src/evaluator.rs",
+        "crates/domain/src/candidate.rs",
+        "crates/domain/src/lib.rs",
+        "crates/domain/tests/evaluator.rs",
+        "tests/fixtures/competitive/evaluate.json"
+      ],
+      "record": "Offline proof, 2026-12-10. IndependentEvaluator is built beside CompetitiveRace and does not edit SwarmPlan, AgentBus, Blackboard, SwarmCoordinator, PartitionGraph, or FindingsAggregate. It takes no findings aggregate and it never sees the reservation ledger. Construction binds one AcceptanceHarness and one QualityFloor; select and select_from_race cannot swap in a second harness. Scoring uses only sealed EvaluationInput values. select_from_race skips a slot that has not been charged. Every scored input must carry the harness contract digest, the workspace bytes must hash to the sealed digest, and the latest artifact for each path must match those bytes. A file or path that names another sealed attempt is ForeignMaterial and is not scored. CompetitiveRace::read_slot is the coordinator's slot-scoped copy. It does not append a transcript, record an artifact, or write the copy into any workspace. A worker lease cannot call it, including for its own slot; the owning worker still reads its files through read_file. The harness probes correctness, tests, maintainability, and performance. Cost is the token and pico-usd charge already stored on the sealed input, ranked only after the floor: lower spend, then lower tokens, then lower slot. A candidate passes the harness when every correctness probe passes. The floor is a separate minimum on all four quality dimensions. tests/fixtures/competitive/evaluate.json shares the contract \"The function answer returns 42.\" and one probe list. Slot 0 returns 42 through unwrap, has no test, and is charged 10 tokens and 5 pico-usd. It passes correctness, scores 0 on tests and half on maintainability, and misses the floor of 1000000. Slot 1 returns 42, contains assert_eq!(answer(), 42), forbids unwrap and thread::sleep, and is charged 40 tokens and 30 pico-usd. Both reports store the same harness digest and the same contract digest. The selection is slot 1. Changing one probe needle changes the harness digest. When both candidates meet the floor, the 5 pico-usd charge wins over the 30 pico-usd charge. When slot 0 is correct, maintainable, and free of sleep but untested, and slot 1 is correct and tested but calls thread::sleep, neither meets the floor. The selection is a synthesis: slot 0 witnesses correctness, maintainability, and performance, and slot 1 witnesses tests. Witnesses cite the sealed workspace digest and the passing probe ids. They do not carry file bytes. After that decision slot 0 still has no tests/answer.rs and slot 1 still contains thread::sleep. An empty field, a digest or contract mismatch, a stale artifact, a path escape, a floor above the score scale, a harness missing a dimension, and a dimension with no sealed passing evidence fail closed. The uncovered case does not invent a winner. Charging and selecting leave SwarmReservationLedger global remainder and live count unchanged. Six evaluator tests, all offline. No durable evaluator table and no live model calls."
     },
     "P15.09": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement swarm convergence and stopping policy (sufficient evidence, diminishing returns, stagnation, failure, time and global quota).",
-      "proof": "Avoid endless fanout; cancel unnecessary agents and reconcile unused reservations."
+      "proof": "Avoid endless fanout; cancel unnecessary agents and reconcile unused reservations.",
+      "evidence": [
+        "crates/domain/src/convergence.rs",
+        "crates/domain/src/coordinator.rs",
+        "crates/domain/src/agent_bus.rs",
+        "crates/domain/src/swarm.rs",
+        "crates/domain/tests/coordinator/convergence.rs"
+      ],
+      "record": "Offline coordinator proof, 2026-12-14. The default policy allows twice the declared agent count in total starts and thirty minutes of elapsed time. Callers can supply explicit limits. Research convergence requires the configured number of corroborated facts and resolution of open contests. Other swarm kinds can report their verified outcome and progress. Plan declarations enable stagnation and diminishing-return stops. The coordinator also enforces hard time, attempt and quota limits, and honors terminal failure and explicit cancellation. A stop blocks admission, revokes worker leases including renewed leases, and records the affected attempts for the caller to cancel. The ledger preserves cumulative usage reported before worker release and returns unused token and spend holds through the reservation tree. Cleanup is retryable when a nested hold is outstanding, with the original decision preserved. Six offline convergence tests cover evidence, progress, bounded starts, quota, failure cleanup, verified completion and explicit cancellation."
     },
     "P15.10": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement conflict recovery, coordinator merge and final aggregate verification for collaborative patches.",
-      "proof": "Conflicting candidate rejected or resolved in dedicated work unit; final merged proof required."
+      "proof": "Conflicting candidate rejected or resolved in dedicated work unit; final merged proof required.",
+      "evidence": [
+        "crates/domain/src/collaborative_merge.rs",
+        "crates/domain/src/coordinator.rs",
+        "crates/domain/src/partition.rs",
+        "crates/domain/src/evaluator.rs",
+        "crates/domain/tests/coordinator/merge.rs"
+      ],
+      "record": "Offline coordinator proof, 2026-12-14. The coordinator binds a validated cooperative partition, baseline snapshot, and pinned acceptance harness to the active merge session. Workers submit whole batches under their assigned live slots. The partition edit gate rejects competing contributor edits on shared paths and holds the dedicated merge unit until its predecessors complete. A stale base, invalid path, or failed ownership check rejects the batch before changing the snapshot or completing its unit. The dedicated unit submits the resolved bytes against the current base. Finalization requires every unit to complete and runs the pinned harness on the actual combined bytes. The resulting proof records workspace, contract and harness digests with probe outcomes. Cooperative convergence requires successful final verification. Two offline tests cover a rejected conflict and its dedicated resolution, and a completed merge that still fails aggregate verification."
     },
     "P15.11": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "GATE P15: parallelism, race and swarm-quality review.",
-      "proof": "Demonstrate same-task multi-agent research, collaborative implementation and independent alternatives; no conflicting writes, uncontrolled spawning or excessive messaging."
+      "proof": "Demonstrate same-task multi-agent research, collaborative implementation and independent alternatives; no conflicting writes, uncontrolled spawning or excessive messaging.",
+      "evidence": [
+        "crates/domain/tests/coordinator/swarm_gate.rs",
+        "crates/domain/tests/coordinator.rs",
+        "crates/domain/tests/coordinator/merge.rs",
+        "crates/domain/tests/coordinator/convergence.rs",
+        "crates/domain/tests/agent_bus.rs",
+        "crates/domain/src/agent_bus.rs",
+        "crates/domain/src/coordinator.rs"
+      ],
+      "record": "Offline domain gate, 2026-12-14. Reproduce with cargo test --locked --offline -p arma-domain --test coordinator --test agent_bus. One root task runs three swarm nodes on one bus and reservation ledger with a two-live-attempt cap. Two researchers independently cite two requirements. Four retries return the original four messages. The corroborated requirements become the race contract. Two candidates start from the same baseline. The cheaper implementation omits the assertion and the evaluator selects the tested alternative. Two cooperative owners integrate the selected source and test. A batch that also touches the other owner's file is rejected atomically. Final probes pass and the workspace, contract and harness digests match the selection. A worker spawn is denied. All worker holds close and the reported comparison charges remain debited. The review closed two bus gaps: competitive workers could exchange messages, and unique messages had no bound. The bus now rejects traffic to or from competitive candidates and admits at most 128 distinct messages per project/task/node with at most 4096 UTF-8 bytes each. Replays still work at capacity, new attempts share the same allowance, and other scopes retain their budgets. The gate uses in-memory workers and byte probes. Live provider execution and filesystem concurrency are outside this proof."
     }
   }
 }

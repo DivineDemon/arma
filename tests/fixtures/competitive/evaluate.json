@@ -1,0 +1,121 @@
+{
+  "contract": "The function answer returns 42.",
+  "floor": {
+    "correctness": 1000000,
+    "tests": 1000000,
+    "maintainability": 1000000,
+    "performance": 1000000
+  },
+  "baseline": [
+    {
+      "path": "src/answer.rs",
+      "text": "pub fn answer() -> i32 {\n    0\n}\n"
+    }
+  ],
+  "probes": [
+    {
+      "id": "correct-result",
+      "dimension": "correctness",
+      "kind": "contains",
+      "path": "src/answer.rs",
+      "needle": "42"
+    },
+    {
+      "id": "tested-result",
+      "dimension": "tests",
+      "kind": "contains",
+      "path": "tests/answer.rs",
+      "needle": "assert_eq!(answer(), 42)"
+    },
+    {
+      "id": "maintainable-source",
+      "dimension": "maintainability",
+      "kind": "forbids",
+      "path": "src/answer.rs",
+      "needle": "unwrap"
+    },
+    {
+      "id": "bounded-source",
+      "dimension": "maintainability",
+      "kind": "max_bytes",
+      "path": "src/answer.rs",
+      "limit": 400
+    },
+    {
+      "id": "bounded-latency",
+      "dimension": "performance",
+      "kind": "forbids",
+      "path": "src/answer.rs",
+      "needle": "thread::sleep"
+    }
+  ],
+  "budget": {
+    "tokens": 100,
+    "spend_pico_usd": 80,
+    "evaluations": 2
+  },
+  "slot_tokens": 100,
+  "slot_spend": 40,
+  "floor_race": [
+    {
+      "slot": 0,
+      "tokens": 10,
+      "spend_pico_usd": 5,
+      "patches": [
+        {
+          "path": "src/answer.rs",
+          "base": "pub fn answer() -> i32 {\n    0\n}\n",
+          "text": "pub fn answer() -> i32 {\n    let value = Some(42);\n    value.unwrap()\n}\n"
+        }
+      ]
+    },
+    {
+      "slot": 1,
+      "tokens": 40,
+      "spend_pico_usd": 30,
+      "patches": [
+        {
+          "path": "src/answer.rs",
+          "base": "pub fn answer() -> i32 {\n    0\n}\n",
+          "text": "pub fn answer() -> i32 {\n    42\n}\n"
+        },
+        {
+          "path": "tests/answer.rs",
+          "base": "",
+          "text": "#[test]\nfn holds() {\n    assert_eq!(answer(), 42);\n}\n"
+        }
+      ]
+    }
+  ],
+  "synthesis_race": [
+    {
+      "slot": 0,
+      "tokens": 10,
+      "spend_pico_usd": 5,
+      "patches": [
+        {
+          "path": "src/answer.rs",
+          "base": "pub fn answer() -> i32 {\n    0\n}\n",
+          "text": "pub fn answer() -> i32 {\n    42\n}\n"
+        }
+      ]
+    },
+    {
+      "slot": 1,
+      "tokens": 40,
+      "spend_pico_usd": 30,
+      "patches": [
+        {
+          "path": "src/answer.rs",
+          "base": "pub fn answer() -> i32 {\n    0\n}\n",
+          "text": "pub fn answer() -> i32 {\n    thread::sleep(std::time::Duration::from_millis(1));\n    42\n}\n"
+        },
+        {
+          "path": "tests/answer.rs",
+          "base": "",
+          "text": "#[test]\nfn holds() {\n    assert_eq!(answer(), 42);\n}\n"
+        }
+      ]
+    }
+  ]
+}
