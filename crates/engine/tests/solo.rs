@@ -7,38 +7,52 @@ use std::{
     num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
 };
 
 use arma_domain::{
-    AcceptanceCriterionId, AdapterKind, AttemptId, AttemptOutcome, AttemptState, EventPayload,
-    EventStreamId, EvidenceRequirement, ExecutionStyle, ModelId, ModelRoute, NodeRole,
-    NodeScheduleState, ProjectId, ProviderAccountId, ProviderId, Role, RoleBudget, RolePolicy,
-    RootTaskId, SchemaVersion, Sha256Digest, StopCondition, StrategyBudget, StrategyNode,
-    StrategyNodeId, StrategyParentCaps, StrategyPlan, TaskPhase, TaskState, UtcTimestamp,
-    VerificationResult, VerificationVerdict, WorkUnitId,
+    AcceptanceCriterionId, AdapterKind, AttemptId, AttemptState, EvidenceRequirement,
+    ExecutionStyle, ModelId, ModelRoute, NodeRole, ProjectId, ProviderAccountId, ProviderId, Role,
+    RoleBudget, RolePolicy, RootTaskId, SchemaVersion, StopCondition, StrategyBudget, StrategyNode,
+    StrategyNodeId, StrategyParentCaps, StrategyPlan, TaskState, UtcTimestamp, WorkUnitId,
 };
+#[cfg(target_os = "macos")]
+use arma_domain::{
+    AttemptOutcome, EventPayload, EventStreamId, NodeScheduleState, Sha256Digest, TaskPhase,
+    VerificationResult, VerificationVerdict,
+};
+#[cfg(target_os = "macos")]
+use arma_engine::solo::{AttemptDisposition, ExecutableCheck, SoloAttemptResult};
 use arma_engine::{
     scheduler::{NodeAdmission, ScheduleGrant, ScheduleRequest, schedule},
     solo::{
-        AttemptAdapterError, AttemptDisposition, AttemptStep, ExecutableCheck,
-        ScriptedAttemptAdapter, SoloAttemptResult, SoloError, SoloRequest, SoloTools, execute_solo,
+        AttemptAdapterError, AttemptStep, ScriptedAttemptAdapter, SoloError, SoloRequest,
+        SoloTools, execute_solo,
     },
 };
 use arma_runtime::{
-    paths::{ProjectRoot, edits},
-    permissions::{Command, Grants, PermissionPolicy, Subject},
+    paths::ProjectRoot,
+    permissions::{Grants, PermissionPolicy, Subject},
+    subprocess::Cancellation,
+    tools::{ToolContext, ToolRegistry},
+};
+#[cfg(target_os = "macos")]
+use arma_runtime::{
+    paths::edits,
+    permissions::Command,
     project_tools,
     sandbox::{Route, Scope},
-    subprocess::{Cancellation, Limits},
-    tools::{ToolContext, ToolRegistry},
+    subprocess::Limits,
 };
 use arma_store::{StateDirs, Store, WorkerPoolBounds};
 use serde_json::json;
+#[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "macos")]
+use std::time::Duration;
 
 const T0: UtcTimestamp = UtcTimestamp::from_unix_millis(1_000);
 const T1: UtcTimestamp = UtcTimestamp::from_unix_millis(5_000);
+#[cfg(target_os = "macos")]
 const PROVE: &str = "set -e\nIFS= read -r line < note.txt\n[ \"$line\" = \"solo-proof\" ]\nprintf '%s\\n' \"$line\"\n";
 
 struct Lab {
@@ -233,10 +247,12 @@ fn route() -> ModelRoute {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn tool_digest() -> Sha256Digest {
     Sha256Digest(Sha256::digest(b"p14.04").into())
 }
 
+#[cfg(target_os = "macos")]
 fn prove(root: &ProjectRoot) -> Command {
     Command {
         executable: "/bin/bash".into(),
@@ -250,6 +266,7 @@ fn prove(root: &ProjectRoot) -> Command {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn check_for(ready: &Ready) -> ExecutableCheck {
     ExecutableCheck {
         criterion_id: ready.unit.criterion,
@@ -286,6 +303,7 @@ fn tool_step(content: &str) -> Result<AttemptStep, AttemptAdapterError> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn run_attempt(
     ready: &mut Ready,
     kind: AdapterKind,
@@ -361,6 +379,7 @@ fn attempt_state(store: &Store, attempt: AttemptId) -> AttemptState {
     serde_json::from_str(&json).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn work_state(store: &Store, work: WorkUnitId) -> TaskState {
     let json: String = store
         .connection()
@@ -373,6 +392,7 @@ fn work_state(store: &Store, work: WorkUnitId) -> TaskState {
     serde_json::from_str(&json).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn verifications(store: &Store, root: RootTaskId) -> Vec<VerificationResult> {
     store
         .replay_stream(EventStreamId::RootTask(root))
@@ -385,6 +405,7 @@ fn verifications(store: &Store, root: RootTaskId) -> Vec<VerificationResult> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn artifact_with<'a>(result: &'a VerificationResult, method: &str) -> &'a arma_domain::ArtifactRef {
     result
         .evidence
@@ -393,6 +414,7 @@ fn artifact_with<'a>(result: &'a VerificationResult, method: &str) -> &'a arma_d
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn root_untouched(store: &Store, root: RootTaskId) {
     let state: Option<String> = store
         .connection()
@@ -405,6 +427,7 @@ fn root_untouched(store: &Store, root: RootTaskId) {
     assert!(state.is_none());
 }
 
+#[cfg(target_os = "macos")]
 fn attempt_count(store: &Store, root: RootTaskId) -> i64 {
     store
         .connection()

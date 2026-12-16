@@ -10,30 +10,37 @@ use std::{
 };
 
 use arma_domain::{
-    AcceptanceCriterionId, AdapterKind, AttemptId, AttemptOutcome, AttemptState, EventPayload,
-    EventStreamId, EvidenceRequirement, ExecutionStyle, ModelId, ModelRoute, NodeRole,
-    NodeScheduleState, ProjectId, ProviderAccountId, ProviderId, Role, RoleBudget, RolePolicy,
-    RootTaskId, SchemaVersion, Sha256Digest, StopCondition, StrategyBudget, StrategyKind,
-    StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan, TaskPhase, TaskState,
-    UtcTimestamp, VerificationVerdict, WorkUnitId,
+    AcceptanceCriterionId, AdapterKind, AttemptId, AttemptState, EvidenceRequirement,
+    ExecutionStyle, ModelId, ModelRoute, NodeRole, NodeScheduleState, ProjectId, ProviderAccountId,
+    ProviderId, Role, RoleBudget, RolePolicy, RootTaskId, SchemaVersion, Sha256Digest,
+    StopCondition, StrategyBudget, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
+    TaskState, UtcTimestamp, WorkUnitId,
+};
+#[cfg(target_os = "macos")]
+use arma_domain::{
+    AttemptOutcome, EventPayload, EventStreamId, StrategyKind, TaskPhase, VerificationVerdict,
+};
+#[cfg(target_os = "macos")]
+use arma_engine::iterative::{
+    DiagnosisKind, LoopPhase, LoopResult, MeasurableProgress, ProgressHooks,
 };
 use arma_engine::{
     iterative::{
-        DiagnosisKind, FingerprintProgress, LoopEnvironment, LoopError, LoopPhase, LoopRequest,
-        LoopResult, LoopSchedule, LoopStop, MeasurableProgress, ProgressEvaluator, ProgressHooks,
-        run_iterative_loop,
+        FingerprintProgress, LoopEnvironment, LoopError, LoopRequest, LoopSchedule, LoopStop,
+        ProgressEvaluator, run_iterative_loop,
     },
     scheduler::{self, NodeAdmission, ScheduleRequest, schedule},
     solo::{AttemptAdapter, AttemptAdapterError, AttemptStep, AttemptTurn, ExecutableCheck},
 };
 use arma_runtime::{
-    paths::{ProjectRoot, edits},
+    paths::ProjectRoot,
     permissions::{Command, Grants},
-    project_tools,
     sandbox::{Route, Scope},
     subprocess::{Cancellation, Limits},
     tools::ToolRegistry,
 };
+#[cfg(target_os = "macos")]
+use arma_runtime::{paths::edits, project_tools};
 use arma_store::{StateDirs, Store, WorkerPoolBounds};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -260,6 +267,7 @@ fn route() -> ModelRoute {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn tool_digest() -> Sha256Digest {
     Sha256Digest(Sha256::digest(b"p14.05").into())
 }
@@ -316,6 +324,7 @@ fn write_existing(content: &str, previous: &str) -> Vec<u8> {
     .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn run(
     ready: &mut Ready,
     mode: ScriptMode,
@@ -325,6 +334,7 @@ fn run(
     run_with(ready, mode, cancel_after_effects, &progress)
 }
 
+#[cfg(target_os = "macos")]
 fn run_with(
     ready: &mut Ready,
     mode: ScriptMode,
@@ -405,6 +415,7 @@ fn attempt_state(store: &Store, attempt: AttemptId) -> AttemptState {
     serde_json::from_str(&json).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn work_state(store: &Store, work: WorkUnitId) -> TaskState {
     let json: String = store
         .connection()
@@ -428,6 +439,7 @@ fn attempt_count(store: &Store, root: RootTaskId) -> i64 {
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn root_untouched(store: &Store, root: RootTaskId) {
     let state: Option<String> = store
         .connection()
@@ -440,6 +452,7 @@ fn root_untouched(store: &Store, root: RootTaskId) {
     assert!(state.is_none());
 }
 
+#[cfg(target_os = "macos")]
 fn phases() -> Vec<LoopPhase> {
     vec![
         LoopPhase::Plan,
