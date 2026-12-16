@@ -14,20 +14,21 @@ use arma_domain::{
     ExecutionStyle, ModelId, ModelRoute, NodeRole, NodeScheduleState, ProjectId, ProviderAccountId,
     ProviderId, Role, RoleBudget, RolePolicy, RootTaskId, SchemaVersion, Sha256Digest,
     StopCondition, StrategyBudget, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
-    TaskState, UtcTimestamp, WorkUnitId,
+    UtcTimestamp, WorkUnitId,
 };
 #[cfg(target_os = "macos")]
 use arma_domain::{
-    AttemptOutcome, EventPayload, EventStreamId, StrategyKind, TaskPhase, VerificationVerdict,
+    AttemptOutcome, EventPayload, EventStreamId, StrategyKind, TaskPhase, TaskState,
+    VerificationVerdict,
 };
 #[cfg(target_os = "macos")]
 use arma_engine::iterative::{
-    DiagnosisKind, LoopPhase, LoopResult, MeasurableProgress, ProgressHooks,
+    DiagnosisKind, LoopPhase, LoopResult, MeasurableProgress, ProgressEvaluator, ProgressHooks,
 };
 use arma_engine::{
     iterative::{
         FingerprintProgress, LoopEnvironment, LoopError, LoopRequest, LoopSchedule, LoopStop,
-        ProgressEvaluator, run_iterative_loop,
+        run_iterative_loop,
     },
     scheduler::{self, NodeAdmission, ScheduleRequest, schedule},
     solo::{AttemptAdapter, AttemptAdapterError, AttemptStep, AttemptTurn, ExecutableCheck},
@@ -74,7 +75,9 @@ struct Ready {
 #[derive(Clone, Copy)]
 enum ScriptMode {
     Fix,
+    #[cfg(target_os = "macos")]
     Repeat,
+    #[cfg(target_os = "macos")]
     Keep,
 }
 
@@ -138,7 +141,9 @@ impl AttemptAdapter for Script {
         let targeted = turn.objective.contains("targeted fix:");
         let arguments = match (self.mode, targeted) {
             (ScriptMode::Fix, true) => write_existing("loop-proof\n", "wrong\n"),
+            #[cfg(target_os = "macos")]
             (ScriptMode::Repeat, true) => write_existing("wrong\n", "wrong\n"),
+            #[cfg(target_os = "macos")]
             (ScriptMode::Keep, _) => write_absent("kept\n"),
             (_, false) => write_absent("wrong\n"),
         };
