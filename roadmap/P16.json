@@ -7,70 +7,142 @@
   "exit": "One lead engineer can assign, supervise and integrate multiple specialized employees across multiple tasks; lead and workers are independently routed and budgeted.",
   "tasks": {
     "P16.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define hierarchical TeamPlan, lead authority, employee roles, delegation depth, work ownership, escalation and contract propagation.",
-      "proof": "Validate bounded acyclic hierarchy; child cannot expand scope or budget beyond parent."
+      "proof": "Validate bounded acyclic hierarchy; child cannot expand scope or budget beyond parent.",
+      "evidence": [
+        "crates/domain/src/team.rs",
+        "crates/domain/tests/team.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test team. The versioned TeamPlan validates against a caller-supplied mandate for one root task, strategy node and appointed lead. The tests cover nested leads in unordered input, assignment authority, unique work owners, escalation, size and depth limits, self and disconnected cycles, and inherited acceptance criteria. Edit scope narrows by whole path components. At each lead the sum of token, spend and attempt allocations must fit the parent, including at u64::MAX. Each child inherits a wall-clock ceiling. The validated view exposes the budget retained for each member's own work."
     },
     "P16.02": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement lead planner role that decomposes root objective into engineer-owned work units and interface/dependency contracts.",
-      "proof": "Gold multi-module task yields accountable owners and measurable criteria; missing interface agreement blocks premature integration."
+      "proof": "Gold multi-module task yields accountable owners and measurable criteria; missing interface agreement blocks premature integration.",
+      "evidence": [
+        "crates/engine/src/team_plan.rs",
+        "crates/intelligence/src/team_plan.rs",
+        "crates/engine/tests/team_plan.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan. The gold storage, API and CLI task exercises the configured lead route and quota ledger using a scripted adapter. The planner assigns work to authorized direct engineers, preserves measurable criteria and negative cases, and validates ordered dependencies and edit scope. Integration requires verification of the unit and its prerequisites and exact interface agreement from both owners on each cross-owner edge. Missing, stale and third-party agreements leave dependent integration blocked."
     },
     "P16.03": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement employee allocation and task queues by specialization, model capabilities, quota and deadlines; support one engineer handling multiple work units.",
-      "proof": "Simulated load balances assignments and avoids exceeding workers/global quota."
+      "proof": "Simulated load balances assignments and avoids exceeding workers/global quota.",
+      "evidence": [
+        "crates/intelligence/src/team_allocate.rs",
+        "crates/intelligence/src/team_plan.rs",
+        "crates/engine/tests/team_plan.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan. The allocator uses an authorized team's capacity snapshot. It prioritizes dependency-ready work by deadline and eligible engineer count, then chooses the earliest feasible finish. Multiple work units can queue serially per engineer. Simulated work splits across two engineers while honoring worker and aggregate quota. Tests cover model and specialization filtering, deadlines, prerequisite readiness, edit scope and interface attribution after pre-dispatch reallocation."
     },
     "P16.04": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement task assignment, acknowledgement, progress, result, escalation and reassignment messages with durable correlation.",
-      "proof": "Agent failure or lost lease reassigns only safe pending work; original results remain attributable."
+      "proof": "Agent failure or lost lease reassigns only safe pending work; original results remain attributable.",
+      "evidence": [
+        "crates/domain/src/team_messages.rs",
+        "crates/store/src/migrations/0027.sql",
+        "crates/store/src/team_messages.rs",
+        "crates/engine/src/team_dispatch.rs",
+        "crates/engine/tests/team/dispatch.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan dispatch::. The lead issues an assignment from an eligible queue head. Acknowledgement and start are separate. Messages and assignment state commit with the attempt and lease in project state. Restart tests preserve correlation and reassign work after a pending lease expires or the worker reports failure before start. An expired started attempt stays blocked for reconciliation. Stale and forged updates cannot change the replacement. Late results remain in the journal under the original agent and attempt."
     },
     "P16.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
-      "deliverable": "Implement concise lead status aggregation from evidence links, task graph and unresolved blockers rather than full transcript fan-in.",
-      "proof": "Large synthetic team remains within lead context budget; critical conflict surfaced."
+      "deliverable": "Derive deterministic, budgeted lead snapshots and deltas from the team journal and task graph. Pin owners, attempts, dependency state, unresolved escalations, conflicts and evidence links. Define explicit resolution and snapshot identity. See docs/token-efficiency.md.",
+      "proof": "Large-team replay beats transcript fan-in on serialized tokens with all critical facts intact. A missing base forces rebuild. Late results cannot settle replacement work or erase conflict. If required state cannot fit, block or hand off explicitly.",
+      "evidence": [
+        "crates/engine/src/team_status.rs",
+        "crates/store/src/team_messages.rs",
+        "crates/engine/tests/team/dispatch.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan. The fixture projects 33 units and 1,024 repeated updates, and the framed snapshot uses less than one tenth of the serialized transcript tokens under the fixture tokenizer. Replay after restart produces the same snapshot. The test covers dependency blockers, evidence-linked escalation, late success after reassignment, an explicit artifact-backed resolution, exact delta base validation, full snapshot fallback and an insufficient context budget. Verification and resolution records are supplied by the trusted coordinator. The budget check uses the caller's tokenizer and framing."
     },
     "P16.06": {
-      "done": false,
+      "done": true,
       "profile": "SH",
-      "deliverable": "Implement dependency handoff between engineers with versioned interface artifact and acceptance contract.",
-      "proof": "Receiver validates changes; interface drift triggers impacted-node replan instead of silent mismatch."
+      "deliverable": "Implement dependency handoff between engineers with versioned interface artifact and acceptance contract. Send only relevant interface changes and linked evidence to authorized dependents.",
+      "proof": "Receiver validates changes; interface drift triggers impacted-node replan instead of silent mismatch. A missed change forces refresh and unrelated workers receive no duplicate context.",
+      "evidence": [
+        "crates/engine/src/team_handoff.rs",
+        "crates/engine/tests/team/handoff.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan. A publication seals the plan interface, owners, acceptance criteria, version chain, and linked evidence under one digest. The consumer who holds the previous version receives only the new evidence, scoped to the root task. The receiver accepts that delta. A spec or version mismatch replans the dependent and its downstream units and does not install the artifact. A skipped version or wrong base is rejected and replaced by the full current publication. The producer, downstream engineers, and a consumer who already holds the head receive no copy."
     },
     "P16.07": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement hierarchical nested budgets, model/effort routing and safe subteam limits with centralized quota enforcement.",
-      "proof": "Concurrent team and swarm cannot overbook shared account or recursion cap."
+      "proof": "Concurrent team and swarm cannot overbook shared account or recursion cap.",
+      "evidence": [
+        "crates/domain/src/nested_budget.rs",
+        "crates/domain/tests/nested_budget.rs",
+        "crates/store/src/orchestration.rs",
+        "crates/store/src/migrations/0028.sql",
+        "crates/engine/src/team_budget.rs",
+        "crates/engine/tests/team/budget.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan and cargo test --locked -p arma-domain --test nested_budget. One account envelope is the root for team subteams and swarms. A child token, spend, attempt, and wall-clock allocation must fit the parent remainder. The writer lock selects the first model and effort quote that fits that child's envelope, so a lead and a worker can take different routes. A direct child debits the shared provider pool once; a nested child spends only the parent remainder already charged to that pool. Each admitted member consumes one slot of the account recursion cap. Depth and subteam size fail closed and do not debit. Concurrent team and swarm admits cannot drive the pool or the recursion cap negative. Ordinary admits also stop at the premium floor. Releasing a leaf returns its hold; a parent with children stays held."
     },
     "P16.08": {
-      "done": false,
+      "done": true,
       "profile": "SH",
-      "deliverable": "Implement lead-controlled integration order, conflict resolution work units and independent verification reviewer.",
-      "proof": "Lead cannot mark incomplete engineer acceptance done; final integrated tests run."
+      "deliverable": "Implement lead-controlled integration order, conflict resolution work units and independent verification reviewer. Supply a versioned, self-contained integration brief to an isolated reviewer without private worker history.",
+      "proof": "Lead cannot mark incomplete engineer acceptance done; final integrated tests run. Seed an unstated interface assumption and expose it from the brief and scoped sources.",
+      "evidence": [
+        "crates/engine/src/team_integration.rs",
+        "crates/engine/tests/team/integration.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan. The lead schedule is a deterministic order over the team dependency graph. Overlapping edit scopes and disagreeing interface contracts become owned resolution units with criteria, placed after their contributors and before dependents that need the resolved surface. Integrating an engineer unit reuses check_integration, so a missing agreement or an unverified prerequisite blocks the step. Marking the integration done requires a locally measured pass for every engineer criterion. A lead success flag and a provider-reported pass are refused while that acceptance is incomplete. After the order is integrated, the root acceptance checks are invoked against the integrated revision and recorded. The reviewer receives a digest-sealed brief containing the objective, acceptance text, interface contracts, order, and scoped source artifacts. Worker chat, peer answers, and prior conclusions are not fields of the brief. An assumption present only in a linked source, and absent from every interface contract, is reported by the isolated review path."
     },
     "P16.09": {
-      "done": false,
+      "done": true,
       "profile": "SM",
-      "deliverable": "Implement automatic team resize/reassignment policy based on estimated marginal benefit, observed progress and resource constraints.",
-      "proof": "Underutilized workers released; adding new worker requires reasoned expected benefit; no idle chatter."
+      "deliverable": "Implement automatic team resize/reassignment policy based on estimated marginal benefit, observed progress and resource constraints. Include repeated context, coordination, rework and cancellation costs. Route optional progress only to interested recipients. Estimate overlap in affected interfaces, tests and shared resources before parallelizing work.",
+      "proof": "Underutilized workers released; adding new worker requires reasoned expected benefit; no idle chatter. Compare with broadcast and solo controls. All required escalations and invalidations still arrive. Two disjoint paths sharing a contract trigger coordination. Independent work still runs in parallel.",
+      "evidence": [
+        "crates/engine/src/team_resize.rs",
+        "crates/engine/tests/team/resize.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan. The resize policy values the unfinished share of a coordinator estimate. It seats a worker only when that marginal benefit exceeds repeated context, coordination, rework, and cancellation, and the worker quota, shared remainder, and executor cap all fit. A seated worker whose unfinished value no longer covers the keep cost is released. Moving work requires a lost lease or a failure before start; started work stays with its holder. Optional progress goes to the owner, direct dependents, and a lead who needs the fact. The same notice under broadcast reaches idle workers, and under solo it stays with the one worker. Escalations and interface invalidations still reach the lead and the other affected parties. Two disjoint units that share a contract, a test, or an exclusive resource are placed in an explicit coordination group. Independent units, and a dependency that already orders its endpoints, stay parallel or ordered without a second coordination unit."
     },
     "P16.10": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement team run recovery and dashboard-less CLI inspection with parent/employee/task/model/effort/status and evidence.",
-      "proof": "Restart reconstructs organization and resumes without redundant work."
+      "proof": "Restart reconstructs organization and resumes without redundant work.",
+      "evidence": [
+        "crates/domain/src/team_messages.rs",
+        "crates/store/src/team_run.rs",
+        "crates/store/src/migrations/0029.sql",
+        "crates/engine/src/team_dispatch.rs",
+        "crates/cli/src/team.rs",
+        "crates/engine/tests/team/recovery.rs",
+        "crates/cli/tests/team.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan recovery:: and cargo test --locked -p arma-cli --test team. Recording a team writes the validated hierarchy, work units, and admitted route quotes into the root journal and a matching projection. Reopening the store and replaying that journal rebuilds the same members, parent links, assignments, routes, and phases. Effort is stored on the assignment from the admitted quote. An assignment recorded with only a model route takes the effort from that persisted quote, and a disagreement fails closed. Finished work and started work that still holds a live lease are not issued again. A lost lease or a failure before start can be reassigned under the existing rules, and a late result from the original holder stays attributed to that attempt. arma team inspect prints parent, employee, task, model, effort, status, and verified evidence for the reconstructed run. --json prints the same view."
     },
     "P16.11": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "GATE P16: hierarchical orchestration audit.",
-      "proof": "Multiple employees work on dependent and independent tasks, one crashes, another changes interface; prove lead integrates defensibly and budget/scope constraints hold."
+      "proof": "Multiple employees work on dependent and independent tasks, one crashes, another changes interface; prove lead integrates defensibly and budget/scope constraints hold. Rebuild a lead view after a dropped delta, account for all agents and recover exact conflict evidence.",
+      "evidence": [
+        "crates/engine/tests/team/gate.rs",
+        "crates/engine/tests/team_plan.rs",
+        "crates/engine/src/team_status.rs",
+        "crates/engine/tests/team/dispatch.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-engine --test team_plan gate::. One lead plan assigns store and notes independently and chains the API onto store and the CLI onto the API. Store and API share crates/shared/types.rs. The notes worker acknowledges and loses the lease before start, and that unit is reassigned. The store worker has started under a live lease, and a replacement attempt is refused. A late success from the original notes worker stays on that attempt and does not finish the replacement. A versioned store interface reaches only the API consumer. A drifted contract replans the API and CLI and is not delivered to the notes worker. API integration stays blocked until both owners agree and the store result is verified, and the CLI stays behind the edit-scope resolution. The lead cannot close on a provider-reported pass or skip the conflict check. The reviewer brief omits private worker history, exposes an unstated source assumption, and round-trips the conflict surfaces and contributors. A missing status base rebuilds a full snapshot. Reopening the journal reproduces it, and the snapshot names the lead, the current owners, and the replaced worker. A child edit path or token budget outside the parent is rejected, and concurrent team and swarm admits cannot overbook the shared account. The audit added the reporting agent to each status finding so a fully reassigned worker remains in the lead view."
     }
   }
 }

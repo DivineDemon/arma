@@ -11,22 +11,32 @@
   "exit": "No task finishes solely from model claims; tests, real behavior verification, independent review and reproducible evidence enforce requirement-specific outcomes.",
   "tasks": {
     "P18.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define verification policy by task type/risk with required checks, acceptance mapping, independent reviewer threshold, evidence classes and fail behavior.",
-      "proof": "Critical tests/security requirements cannot be skipped by executor; trivial change gets proportionate checks."
+      "proof": "Critical tests/security requirements cannot be skipped by executor; trivial change gets proportionate checks.",
+      "evidence": [
+        "crates/domain/src/verification_policy.rs",
+        "crates/domain/tests/verification_policy.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test verification_policy (13 passed) and cargo test --locked -p arma-domain --lib check_positions_follow (1 passed). resolve_verification_policy derives a versioned policy for one root task from the classifier task-type and risk vocabulary and from acceptance obligations. It does not call the classifier. A low-risk mechanical, docs, or test change with no critical or security obligation is proportionate: revision pin and affected-surface check only. A low-risk feature or refactor adds the required suite and omits the independent reviewer. Elevated, high, critical, or unassessed risk requires a reviewer, as do migration, architecture, and unknown work. A critical or security obligation keeps that check, the suite, and a reviewer, including when the task type is mechanical or test. judge_verification derives the policy from the case again. An executor waiver of a required check is rejected. A model claim or a manual observation does not satisfy a required check. Missing, failed, and inconclusive required checks block completion. A submitted failure blocks even when that check was outside the required set; omitting that check does not. Each obligation maps to the checks that discharge it, so an ordinary obligation does not take on a sibling's critical or security check. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected."
     },
     "P18.02": {
-      "done": false,
+      "done": true,
       "profile": "SM",
-      "deliverable": "Implement baseline verification capture before edits (existing failed tests, environment constraints, known issues, revision).",
-      "proof": "Distinguish pre-existing failures from regressions; baseline not excuse for unmet acceptance."
+      "deliverable": "Implement baseline verification capture before edits (existing failed tests, environment constraints, known issues, revision). For reproducible bugs, bind a failing regression check to the original defect before repair when feasible.",
+      "proof": "Distinguish pre-existing failures from regressions; baseline not excuse for unmet acceptance. Distinguish the intended failure from a broken setup or already-passing test. Verify the same check after repair.",
+      "evidence": [
+        "crates/domain/src/verification_baseline.rs",
+        "crates/domain/tests/verification_baseline.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test verification_baseline (13 passed). capture_verification_baseline records the pre-edit revision, environment constraints, known issues, acceptance checks, and observed checks, including failures that already existed. A regression bind is stored only when the issue is reproducible and the named check failed with a defect signature at that revision. A check that already passed, a setup break, an inconclusive result, or an issue that is not reproducible is refused and does not become a binding. judge_baseline_repair classifies the same check and the same failure signature as a pre-existing failure. A new check, a check that passed before, a changed signature, or a setup break that became a defect failure is a regression. An unrechecked pre-existing failure that is neither an acceptance check nor a bound repair is left unclassified rather than invented as a regression. Acceptance checks are read from the baseline. A pre-existing failure, a missing recheck, a setup break, or a different failure leaves that criterion unmet. A bound issue is repaired only when that same check passes. Another check passing, the same check still failing, a changed signature, a setup break, or a missing recheck does not repair it. The same environment constraints in any order match. A changed constraint blocks completion even when every observed check passed. A stored binding whose signature, revision, or observation disagrees with the capture is rejected. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected."
     },
     "P18.03": {
       "done": false,
       "profile": "SM",
-      "deliverable": "Implement verification runner with typed command invocation, time/resource limits, captured logs, exit code, artifact and revision hashes.",
-      "proof": "Tests detect timeout, flaky exit, stale revision and result tampering; passing exit alone not proof of uncovered criteria."
+      "deliverable": "Implement verification runner with typed command invocation, time/resource limits, captured logs, exit code, artifact and revision hashes. Prioritize affected tests for intermediate feedback and compare new diagnostics with the baseline. Preserve the required final suite. Test trusted post-edit formatting and fast compiler or lint checks on touched files under existing grants.",
+      "proof": "Tests detect timeout, flaky exit, stale revision and result tampering; passing exit alone not proof of uncovered criteria. Missed dependency edges cannot suppress mandatory checks. A green subset cannot complete a root. Reject unrelated rewrites and recursive hook triggers. Rebind evidence after any edit."
     },
     "P18.04": {
       "done": false,
@@ -43,14 +53,14 @@
     "P18.06": {
       "done": false,
       "profile": "SH",
-      "deliverable": "Implement independent review role with fresh context, relevant diff, requirements and evidence (correctness, security, architecture, maintainability, regressions).",
-      "proof": "Reviewer can detect seeded defect; does not merely repeat executor conclusion; cost and scope constrained."
+      "deliverable": "Implement risk-triggered EGM-style review of a brief before costly work and independent final review with fresh context, requirements, diff and evidence covering correctness, security, architecture, maintainability and regressions. Review assumptions, avoidable complexity and unrelated edits against the stated intent.",
+      "proof": "A brief-only check finds missing assumptions. Scoped source review catches an infeasible interface. A separate final review catches a seeded defect despite author confidence. Enforce scope, isolation, cost and required-review floors. A passing patch with an unrelated behavior change is flagged."
     },
     "P18.07": {
       "done": false,
       "profile": "SM",
-      "deliverable": "Implement failure classification and repair route with evidence (test failure, requirement miss, regression, config, flaky infra, premise invalidity).",
-      "proof": "Engine retries isolated repair or reopens impacted graph; repeated failed premise triggers redesign rather than churn."
+      "deliverable": "Implement failure classification and repair route with evidence (test failure, requirement miss, regression, config, flaky infra, premise invalidity). For reproducible failures, test bounded local input reduction before another model diagnosis. Include the original evidence and the smallest confirmed reproducer found.",
+      "proof": "Engine retries isolated repair or reopens impacted graph; repeated failed premise triggers redesign rather than churn. A changed failure signature, flake or exhausted reduction budget returns to original evidence. Count reduction work and retest the original case."
     },
     "P18.08": {
       "done": false,
@@ -61,8 +71,8 @@
     "P18.09": {
       "done": false,
       "profile": "SM",
-      "deliverable": "Implement measurement harness for performance/token/cost claims (same inputs, baseline, warm/cold assumptions, repeated runs, noise/limits).",
-      "proof": "Reject unsupported claimed speedup; reproducible benchmark reveals regression where present."
+      "deliverable": "Implement measurement harness for performance/token/cost claims (same inputs, baseline, warm/cold assumptions, repeated runs, noise/limits). Implement paired whole-root accounting and quality tests from docs/benchmark-budgets.md. Report first-try success, success within a fixed attempt budget and consistency across repeated trials separately.",
+      "proof": "Reproduce a real regression and reject unsupported speedups. Test shorter output offset by cache loss, retries or reads, plus unverified roots and incomplete usage. Recompute paired decisions from recorded evidence. A flaky improvement cannot pass by reporting its best attempt."
     },
     "P18.10": {
       "done": false,
@@ -74,7 +84,7 @@
       "done": false,
       "profile": "SM",
       "deliverable": "Implement final task report generator with achieved criteria, proof, changes, decisions, usage and residual limitations; concise default, audit detail on request.",
-      "proof": "Report derives from records; no fake tests, hidden failure or extravagant narrative."
+      "proof": "Report derives from records; no fake tests, hidden failure or extravagant narrative. User language, required detail, qualifications, identifiers, commands and citations survive every internal output style."
     },
     "P18.12": {
       "done": false,

@@ -762,7 +762,7 @@ fn raw_unit(
     let planned = criteria
         .iter()
         .map(|criterion| PlannedCriterion {
-            criterion_id: stable_uuid("graph-plan/criterion", draft.root, &criterion.id),
+            criterion_id: planned_criterion_id(draft.root, &criterion.id),
             id: criterion.id.clone(),
             requirement_id: criterion.requirement_id.clone(),
             outcome: criterion.outcome.clone(),
@@ -1114,7 +1114,11 @@ fn same_ids<'a>(got: &[String], expected: impl Iterator<Item = &'a str>) -> bool
     expected == got_refs && expected.windows(2).all(|pair| pair[0] != pair[1])
 }
 
-fn stable_uuid<T>(kind: &str, root: RootTaskId, key: &str) -> T
+pub(crate) fn planned_criterion_id(root: RootTaskId, key: &str) -> AcceptanceCriterionId {
+    stable_uuid("graph-plan/criterion", root, key)
+}
+
+pub(crate) fn stable_uuid<T>(kind: &str, root: RootTaskId, key: &str) -> T
 where
     T: FromStr,
     T::Err: std::fmt::Debug,

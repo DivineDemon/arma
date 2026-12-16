@@ -1,6 +1,6 @@
 # arma — Implementation Plan
 
-**Status:** approved scope baseline for implementation | **Revision:** 1.0 | **Date:** 2026-11-29
+**Status:** approved scope baseline (1.0, 2026-11-29) with token-efficiency planning updates | **Revision:** 1.2 | **Date:** 2026-12-14
 
 This is the single implementation roadmap for a standalone, CLI-first Rust engineering harness. Every requirement is mandatory for the final release. Phases are dependency-ordered implementation slices, not reduced feature tiers. Do not replace a difficult requirement with a stub, pretend an unknown metric is exact, or mark a feature done merely because a happy-path demo works.
 
@@ -16,11 +16,13 @@ The user supplies an objective; the harness owns requirement formulation, diffic
 - Independently configurable LLM roles for difficulty/ETA classification, requirements formulation, acceptance formulation, execution, lead, review, research, council chair, context curation and learning. Each role can use a different provider/model/effort and policy.
 - Adaptive automatic model and native reasoning-level selection for every work unit; safe mid-session switching, independent verification, fallback/escalation, latency and token efficiency optimization.
 - Durable canonical task/session state, raw evidence, project intelligence, model-specific context accounting, lossless archival of original information, retrieval, context deduplication, safe rollover, and automatic cross-provider handoff.
+- Measure and minimize total tokens per verified root across all roles and attempts. Select reversible context, tool, communication and output policies by workload, with evidence for quality, cost, quota, latency and rollback.
 - Native lifecycle integration of Lauren Tan's **PStack** (Poteto), initialized for every project, with upstream playbooks/principles and project-specific verification skills mapped to harness responsibilities.
 - Automatic skill discovery, selection, composition, generation, evaluation, versioning, safe updates, learning, and tool/MCP selection.
 - Solo, iterative loop, dependency-graph, collaborative swarm, hierarchical lead/engineer, competitive execution and Decision Council/Orchestrator strategies; adaptive composition of strategies and nested orchestration with global resource bounds.
 - Autonomous evidence-driven engineering, durable decision records, research provenance, independent verification and later council audit/overturn of material decisions.
-- Continuous project-level and cross-project learning, historical evaluations, success/cost/latency feedback, policy improvement, rollback; no uncontrolled self-modification.
+- Continuous self-learning and self-improvement through scoped lessons, measured policy and skill experiments, historical evaluations, success/cost/latency feedback, staged promotion and rollback. Protect permissions, budgets, evaluation integrity and project boundaries.
+- Provider-aware prompt caching and verified semantic caching for eligible read-only subproblems. Account for exact reuse, semantic reuse and provider cache reads and writes separately. Never accept a similarity score as proof.
 - CLI sufficient for all daily use, optionally exposed to T3 Code via ACP without depending on T3 Code for operation.
 
 ### Priority order and honest limits
@@ -76,6 +78,28 @@ Task states (minimum): received → planning → ready → running → verifying
 - Default to direct/solo low-overhead route for bounded low-risk tasks. Promote to loop/graph/teams/swarm/council only when expected quality or completion benefit exceeds overhead. Budget retry count, elapsed time, depth, agents and tokens; retain checkpoint and persist reason at exhaustion; escalate or wait, rather than spin.
 - Do not ask the user routine questions; proceed on reversible assumptions recorded with uncertainty. Ask only when meaningful intent cannot be resolved safely, explicit authorization is missing, or a consequential irreversible action requires it. Never let agents grant themselves tools or spend.
 
+### Token efficiency across the task lifecycle
+
+Use the [research and design notes](docs/token-efficiency.md) and [paired evaluation protocol](docs/benchmark-budgets.md#token-efficiency-experiments) with the phase contracts. Implement and test the candidates below. Enable each only for the provider, role, risk and workload conditions in which it passes. The current eligible policy is always a control. A smaller message alone earns no promotion.
+
+| When | Work and decision |
+|---|---|
+| P16.05–P16.11 | Derive bounded lead updates from the journal and dependency graph. Send changes against a known snapshot, keep conflicts visible and fetch exact evidence on demand. Charge every worker, handoff and reassignment to the root. |
+| P17.04–P18.09 | Adapt Google's Elephant Goldfish Model (EGM) to independent review. Give a fresh reviewer a versioned brief and scoped sources. Measure missed assumptions and avoided rework against review overhead. Keep mandatory final verification independent. |
+| P19.02–P19.13 | Establish full-task accounting, frozen controls, held-out comparisons, staged promotion and rollback before optimizing individual representations. |
+| P19.14–P19.19 | Start with unnecessary calls and repeated inputs. Test stable prefixes, identical read reuse, command-specific filters, lazy MCP schemas and local execution of bounded read-only workflows. |
+| P19.20–P19.23 | Narrow source reads and edits, extract cited document and UI evidence, and select compact formats for repeated data. Test exact recovery and downstream interpretation separately. |
+| P19.24–P19.27 | Compare history masking, branch folding, indexed checkpoints, selective memory, Caveman-style internal brevity and smaller task-specific skills. Preserve authoritative text, evidence and readable user communication. |
+| P19.28–P19.30 | Compare effort cascades and verified early stopping, challenge deterministic retrieval with learned selection, and build the evaluation for combined policies. |
+| P19.31–P19.37 | Validate semantic reuse and provider prompt caching separately, eliminate idle model calls, turn practitioner findings into experiments, extend PStack routing, run bounded improvement cycles and audit the combined result. |
+| P20.06, P21.09 and P21.16–P21.18 | Expose attribution in the CLI and reproduce gains on unseen tasks. Keep unsupported or inconclusive combinations disabled. |
+
+### Continuous improvement and practitioner research
+
+Use the [practitioner findings and cache rules](docs/optimization-practices.md) to guide P16–P21. P11 pins the PStack inventory and routes three of its 22 playbooks. P19.35 extends that bridge and P21.10 checks required coverage. P18 verifies behavior. P19 learns from successes, corrections, rejected candidates and failures. P20 schedules authorized evaluations and P21 tests the full cycle. Prefer a deterministic check for recurring mistakes. Treat tips from X, Reddit, maintainers and papers as hypotheses until reproduced on Arma. Revisit rejected ideas when the underlying model, tools or workload change.
+
+Revision 1.2 adds six tasks after P19.30 and moves the unstarted P19 audit from P19.31 to P19.37. Earlier implementation tasks and completed gates retain their IDs.
+
 ## 3. Task profiles
 
 | Code | OpenAI model | Reasoning | Intended workload | Fallback |
@@ -130,6 +154,7 @@ P00.11 defines environment-specific latency and memory budgets, real-provider li
 - **100%** known-exact tokenizer golden vectors match reference implementation; unknown provider-side quantities remain explicitly unknown or estimated.
 - **No measured quality regression** on held-out evaluation for a promoted efficiency policy versus its baseline at the applicable task class/risk floor, with sample sufficiency and uncertainty checked. Report actual result rather than guarantee universal equal quality.
 - At least one demonstrated reduction in token/rework/premium-quota consumption on relevant held-out workloads from adaptive retrieval/routing compared with the simpler baseline; benchmark the opportunity cost and classify where more intelligence is warranted.
+- Demonstrate a net reduction in **total tokens per verified root** on at least one predeclared held-out workload against the current harness, including failed work, extra reads, reviews and recovery. Require the paired quality and resource checks above for every promoted configuration. Report negative results, unknowns and the scope of each claim.
 
 ## 6. Feature-to-proof traceability
 
@@ -147,15 +172,15 @@ F01–F20 are stable, mandatory product requirement IDs. Keep each ID attached t
 | F08 | Give requirements formulation and acceptance formulation separate, independently configurable LLM roles that turn user objectives into validated criteria and evidence obligations. | P12, P18 | S02, S12 |
 | F09 | Configure provider, model, native reasoning effort and policy independently for classifier, requirements, acceptance, execution, lead, review, research, council chair, context curation and learning. Adapt selections per work unit using task difficulty, ETA, capabilities, data policy, free-first economics, quota and verified quality. Optimize latency and token use within those constraints. | P12, P13, P19 | S01, S02, S05, S09 |
 | F10 | Automatically switch models or providers at a safe mid-task boundary for fallback or escalation, preserving task state, permissions, budgets and quality verification. | P10, P13, P14 | S05, S07 |
-| F11 | Count the full known serialized context with model-specific tokenizer and framing when available, reconcile reported usage, and explicitly label hidden or unavailable quantities. Budget output, reasoning and tool headroom. Deduplicate active context and retain lossless archives and retrievable project intelligence. | P09, P10 | S07 |
+| F11 | Count the full known serialized context with model-specific tokenizer and framing when available, reconcile reported usage, and explicitly label hidden or unavailable quantities. Budget output, reasoning and tool headroom. Deduplicate active context, test prompt caching, verified semantic caching and reversible reductions, and retain lossless archives and retrievable project intelligence. | P09–P11, P19–P21 | S07, S08, S09, S11 |
 | F12 | Automatically split sessions, roll over context and resume across providers or restarts under the same root task. Preserve pinned constraints, criteria, unresolved actions, revision and exact retrievable evidence, and reconcile uncertain actions before retry. | P02, P10 | S07 |
-| F13 | Initialize Lauren Tan's PStack (Poteto) by default for each project, map verified upstream playbooks and principles to harness responsibilities, and apply verified project-specific skills including behavioral and formal verification where applicable. | P11, P18, P20 | S08, S12 |
+| F13 | Initialize Lauren Tan's PStack (Poteto) by default for each project, map verified upstream playbooks and principles to harness responsibilities, and apply verified project-specific skills including behavioral and formal verification where applicable. | P11, P18–P21 | S08, S09, S12 |
 | F14 | Automatically discover, select and compose trusted skills and tools including MCP. Generate, evaluate, version, safely update and roll back skills based on evidence, with permissions enforced through the tool runtime. | P03, P11, P19 | S08, S09, S11 |
 | F15 | Choose and compose solo, iterative-loop and dependency-graph strategies automatically, with bounded nesting across strategies, recorded criteria, dependency-aware execution and recovery. | P14–P17 | S01, S02, S03, S04 |
 | F16 | Run collaborative and competitive swarms on the same task, sharing useful evidence and comparing independently produced candidates before integrating a verified result within isolation and global resource bounds. | P15 | S03, S10 |
-| F17 | Route a lead and multiple engineers independently, assign and supervise concurrent tasks, isolate workspace writes, and verify coordinated integration within shared budgets. | P16 | S02, S10 |
+| F17 | Route a lead and multiple engineers independently, assign and supervise concurrent tasks through bounded evidence-linked updates, isolate workspace writes, and verify coordinated integration within shared budgets. | P16, P18 | S02, S10, S12 |
 | F18 | Run a Decision Council / Orchestrator with independent research and review, source provenance, dissent and durable evidence-backed decisions. Support later audit, challenge and supersession of material decisions. | P17, P18 | S04 |
-| F19 | Learn continuously within and across projects from historical evaluations, corrections, successful and failed attempts, cost and latency. Evaluate and version changes to preferences, skills, routing and policies against a baseline and quality floor, with protected controls and rollback. | P19 | S09 |
+| F19 | Learn continuously within and across projects from historical evaluations, corrections, successful and failed attempts, cost and latency. Evaluate and version changes to preferences, skills, routing and policies against a baseline and quality floor, with protected controls and rollback. Attribute token savings per verified root, including interactions between policies. | P18–P21 | S01, S02, S07, S09 |
 | F20 | Keep autonomy continuously enabled within explicit permissions. Own canonical task state and history, evidence, independent verification and recovery. Support user intervention, pause, resume, challenge and reopen. Provide daily operation through a standalone local CLI, optional T3 Code interoperability through ACP, and a provider extension interface. | P02–P04, P14, P18, P20–P22 | S01–S12 |
 
 ### Forbidden shortcuts

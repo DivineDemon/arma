@@ -22,6 +22,12 @@ impl Store {
         ) {
             return Err(StoreError::RolloverConflict);
         }
+        if matches!(
+            event.payload,
+            EventPayload::TeamTaskMessage(_) | EventPayload::TeamRunRecorded(_)
+        ) {
+            return Err(StoreError::TeamConflict);
+        }
         if let arma_domain::EventPayload::StructuredMemoryRecorded(record) = &event.payload {
             self.verify_memory_evidence(record)?;
         }
@@ -119,21 +125,67 @@ pub(crate) fn append_next(
     now: UtcTimestamp,
     payload: EventPayload,
 ) -> Result<(), StoreError> {
+    append_next_with_key(
+        tx,
+        stream,
+        correlation_id,
+        IdempotencyKey::generate(),
+        now,
+        payload,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn append_next_with_key(
+    tx: &Transaction<'_>,
+    stream: EventStreamId,
+    correlation_id: CorrelationId,
+    idempotency_key: IdempotencyKey,
+    now: UtcTimestamp,
+    payload: EventPayload,
+) -> Result<RunEvent, StoreError> {
     let (kind, id) = stream_parts(stream);
     let next = last_sequence(tx, kind, &id)?.map_or(1, |last| last.get().saturating_add(1));
-    append(
-        tx,
-        &RunEvent {
-            schema_version: SchemaVersion::V1,
-            id: EventId::generate(),
-            stream_id: stream,
-            sequence: EventSequence::new(NonZeroU64::new(next).expect("positive journal sequence")),
-            idempotency_key: IdempotencyKey::generate(),
-            correlation_id,
-            occurred_at: now,
-            payload,
-        },
-    )
+    let event = RunEvent {
+        schema_version: SchemaVersion::V1,
+        id: EventId::generate(),
+        stream_id: stream,
+        sequence: EventSequence::new(NonZeroU64::new(next).expect("positive journal sequence")),
+        idempotency_key,
+        correlation_id,
+        occurred_at: now,
+        payload,
+    };
+    append(tx, &event)?;
+    Ok(event)
+}
+
+pub(crate) fn event_with_key(
+    tx: &Transaction<'_>,
+    stream: EventStreamId,
+    key: IdempotencyKey,
+) -> Result<Option<RunEvent>, StoreError> {
+    let (kind, id) = stream_parts(stream);
+    let mut statement = tx.prepare(
+        "SELECT event_id, stream_kind, stream_id, stream_sequence, idempotency_key,
+                correlation_id, schema_version, occurred_at_ms, payload_json
+         FROM journal_events WHERE stream_kind = ?1 AND stream_id = ?2 AND idempotency_key = ?3",
+    )?;
+    let mut rows = statement.query(params![kind, id, key.to_string()])?;
+    rows.next()?.map(read_event).transpose()
+}
+
+pub(crate) fn event_by_id(
+    tx: &Transaction<'_>,
+    id: EventId,
+) -> Result<Option<RunEvent>, StoreError> {
+    let mut statement = tx.prepare(
+        "SELECT event_id, stream_kind, stream_id, stream_sequence, idempotency_key,
+                correlation_id, schema_version, occurred_at_ms, payload_json
+         FROM journal_events WHERE event_id = ?1",
+    )?;
+    let mut rows = statement.query([id.to_string()])?;
+    rows.next()?.map(read_event).transpose()
 }
 
 fn last_sequence(

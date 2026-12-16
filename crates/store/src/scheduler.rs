@@ -328,7 +328,8 @@ impl Store {
         let claimed = tx.execute(
             "INSERT INTO attempt_leases (attempt_id, lease_id, worker, acquired_at_ms,
                                          heartbeat_at_ms, expires_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5)
+             SELECT ?1, ?2, ?3, ?4, ?4, ?5
+             WHERE NOT EXISTS (SELECT 1 FROM team_attempts WHERE attempt_id = ?1)
              ON CONFLICT (attempt_id) DO UPDATE SET
                  lease_id = excluded.lease_id, worker = excluded.worker,
                  acquired_at_ms = excluded.acquired_at_ms,
@@ -498,12 +499,13 @@ impl Store {
         Ok(reclaimed)
     }
 
-    /// Delete a lease that no schedule row and no consumed dispatch still owns.
+    /// Delete a lease that no schedule, consumed dispatch or team assignment owns.
     pub fn release_orphan_lease(&mut self, attempt_id: AttemptId) -> Result<bool, StoreError> {
         let tx = begin_write(&mut self.connection)?;
         let attempt = attempt_id.to_string();
         let owned: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM schedule_nodes WHERE attempt_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM schedule_nodes WHERE attempt_id = ?1)
+                 OR EXISTS(SELECT 1 FROM team_attempts WHERE attempt_id = ?1 AND is_current = 1)",
             [&attempt],
             |row| row.get(0),
         )?;

@@ -51,8 +51,8 @@
     "P20.06": {
       "done": false,
       "profile": "SM",
-      "deliverable": "Implement audit CLI commands context count/history/handoff, decisions inspect/challenge, evidence fetch/reproduce, usage ledger and skills inspect/evaluate/rollback.",
-      "proof": "Given task/decision ID, exact evidence chain, provenance and historical context visible without manual Markdown search."
+      "deliverable": "Implement audit CLI commands context count/history/handoff, decisions inspect/challenge, evidence fetch/reproduce, usage ledger and skills inspect/evaluate/rollback. Explain token use by root, role, turn and transform with readbacks, cache categories, confidence, rejected choices and bypass reasons. Show eligible cache layer, invalidation or rejection reason, prompt prefix changes and attributed costs.",
+      "proof": "Given task/decision ID, exact evidence chain, provenance and historical context visible without manual Markdown search. Reconcile to ledger without leaking source content. Distinguish observed usage from hypothetical savings. Explain a rejected near match and an unknown provider hit without exposing another scope."
     },
     "P20.07": {
       "done": false,
@@ -69,8 +69,8 @@
     "P20.09": {
       "done": false,
       "profile": "SM",
-      "deliverable": "Implement unattended scheduling for ongoing task execution/catalog polling/learning evaluation with configurable resource limits and secure storage.",
-      "proof": "Virtual-clock and restart tests; queued task resumes at reset; schedule never consumes unapproved paid quota."
+      "deliverable": "Implement unattended scheduling for ongoing task execution/catalog polling/learning evaluation with configurable resource limits and secure storage. Schedule bounded improvement runs from P19.34–P19.36 only within authorized data access and resource limits.",
+      "proof": "Virtual-clock and restart tests; queued task resumes at reset; schedule never consumes unapproved paid quota. Offline mode uses local candidates. Stale candidates and duplicate triggers cannot start unbounded work."
     },
     "P20.10": {
       "done": false,

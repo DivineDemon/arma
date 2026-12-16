@@ -65,6 +65,7 @@ impl Store {
                 Err(StoreError::TurnConflict)
             };
         }
+        crate::team_messages::check_turn(&tx, &turn)?;
         let (work_unit, native_session, project) = validate_scope(&tx, &turn)?;
         if native_session.is_some() {
             crate::rollover::validate_rollover_dispatch(&tx, &turn)?;

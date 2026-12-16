@@ -9,6 +9,7 @@ mod catalog;
 mod context;
 mod project_export;
 mod route;
+mod team;
 
 fn usage() -> String {
     format!(
@@ -22,10 +23,12 @@ Usage:
   {audit}
   {project}
   {route}
+  {team}
   {line}",
         project = project_export::USAGE,
         audit = audit::USAGE,
         route = route::USAGE,
+        team = team::USAGE,
         line = catalog::USAGE_LINE
     )
 }
@@ -46,6 +49,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|command| command == "route") {
         return route::run(&args[1..]);
+    }
+    if args.first().is_some_and(|command| command == "team") {
+        return team::run(&args[1..]);
     }
     let usage = usage();
     let result = match args.as_slice() {

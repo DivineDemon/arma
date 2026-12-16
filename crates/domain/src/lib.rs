@@ -32,9 +32,17 @@ pub use routing::{
     RoleBudget, RolePolicy, StrategyKind,
 };
 
+mod nested_budget;
 mod strategy;
 mod strategy_schedule;
 mod swarm;
+mod team;
+mod team_messages;
+pub use nested_budget::{
+    NestedBudgetError, OrchestrationAdmit, OrchestrationGrant, OrchestrationKind,
+    OrchestrationView, RouteQuote, SharedAccountOpen, SubteamLimits, check_subteam_limits,
+    fit_nested, route_under_envelope,
+};
 pub use strategy::{
     BudgetDimension, EvidenceRequirement, ExecutionStyle, LockMode, NodeDependency, NodeRole,
     PrerequisiteOutcome, ResourceId, ResourceRequirement, StopCondition, StrategyBudget,
@@ -47,6 +55,17 @@ pub use strategy_schedule::{
 pub use swarm::{
     SwarmConflictPolicy, SwarmPlan, SwarmPlanDeclarations, SwarmPlanError, SwarmPlanKind,
     SwarmSelectionCriteria, SwarmStateClass, SwarmStopCondition,
+};
+
+pub use team::{
+    TeamBudget, TeamContract, TeamEscalation, TeamHierarchy, TeamMandate, TeamMember, TeamPlan,
+    TeamPlanError,
+};
+
+pub use team_messages::{
+    TeamAssignment, TeamAssignmentStatus, TeamAttemptPhase, TeamMessageKind,
+    TeamReassignmentReason, TeamResult, TeamRunRecord, TeamRunUnit, TeamTaskMessage, TeamWorker,
+    TeamWorkerUpdate,
 };
 
 mod agent_bus;
@@ -119,6 +138,95 @@ pub use journal::{
     EventAdmissionError, EventIndex, EventPayload, EventSequence, EventStreamId, NativeSessionRef,
     Reservation, ReservationState, RunEvent, Sha256Digest, TaskOutcomeRecord, VerificationResult,
     VerificationVerdict,
+};
+
+mod adr;
+mod chair_synthesis;
+mod convene_later;
+mod council;
+mod council_output;
+mod cross_examination;
+mod debate_stop;
+mod decision;
+mod evidence_grade;
+mod proposal_round;
+mod research;
+mod verification_baseline;
+mod verification_policy;
+pub use adr::{ArchitectureDecision, ArchitectureDecisionError, RejectedOption, ResidualRisk};
+pub use chair_synthesis::{
+    ChairCitation, ChairSynthesis, ChairSynthesisError, ChairSynthesisReport, RecordedDissent,
+    ReviewCondition, TradeOff, assess_chair_synthesis,
+};
+pub use convene_later::{
+    AffectedReason, AffectedTask, CheckOutcome, ConveneLaterDisposition, ConveneLaterError,
+    ConveneLaterId, ConveneLaterReport, ConveneLaterRound, DecisionChallenge, FreshReview,
+    ReproducedCheck, RetrievedEvidenceCanon, TaskCandidate, assess_convene_later,
+    hash_retrieved_evidence, retrieved_evidence,
+};
+pub use council::{
+    CouncilConfig, CouncilDisposition, CouncilGrounds, CouncilMandate, CouncilMember, CouncilPlan,
+    CouncilPlanError, CouncilRisk, CouncilRoster, CouncilRosterError, CouncilSeat,
+    DiversityOutcome, DiversityPreference, SpecialistPolicy, ValidatedCouncil, plan_council,
+};
+pub use council_output::{
+    CodeChangeGrant, CouncilObjective, CouncilOutput, CouncilOutputError, CouncilOutputMode,
+    CouncilOutputReport, ProposedWrite, WriteKind, assess_council_output,
+};
+pub use cross_examination::{
+    Challenge, ChallengeId, ChallengeKind, Contradiction, Counterevidence, CounterevidenceId,
+    CrossExamExcerpt, CrossExamSource, CrossExaminationBudget, CrossExaminationError,
+    CrossExaminationReport, CrossExaminationRound, ExaminedClaim, ExaminedClaimId,
+    RetainedObjection, RetrievedSource, RouteId, RouteSubject, RoutedPacket, SupportDisposition,
+    SupportRejection, SupportSubject, UnresolvedRisk, UnresolvedRiskId, assess_cross_examination,
+};
+pub use debate_stop::{
+    CapStatus, DebateBudget, DebateClaim, DebateClaimId, DebateDisposition, DebateEvidence,
+    DebateRound, DebateSpend, DebateStop, DebateStopError, DebateStopReport, DebateVote,
+    DisagreementReport, DisconfirmingEvidence, MaterialChange, PriorStop, RecordedVote,
+    SettlementClaim, StopReason, assess_debate_stop,
+};
+pub use decision::{
+    AdmissibleEvidenceClass, Alternative, AlternativeId, ConflictOfInterest, ConflictOfInterestId,
+    CriterionDimension, DecisionEvidence, DecisionEvidenceId, DecisionIntake, DecisionIntakeError,
+    DecisionRequest, DecisionScope, Dissent, DissentId, EvaluationCriterion, EvaluationCriterionId,
+    EvidenceKind, Falsifier, FalsifierId, FalsifierTarget, Materiality, Stake, StakeId, StakeKind,
+    StakeReversibility, Uncertainty, UncertaintyId, ValidatedDecision,
+};
+pub use evidence_grade::{
+    AlternativeRanking, ConfidenceClaim, ConfidenceClaimId, EVIDENCE_SCORE_SCALE,
+    EvidenceGradeError, EvidenceGradeReport, EvidenceGradeRound, EvidenceQualityTier,
+    GradedConfidence, GradedEvidence, MATRIX_AXES, MatrixAxis, MatrixCell, MatrixCellInput,
+    assess_comparison_matrix, assess_evidence_grades,
+};
+pub use proposal_round::{
+    AllowlistCanon, AllowlistSourceCanon, AllowlistedSource, AmbientInjection,
+    AmbientInjectionKind, AuthorContextPolicy, BriefCanon, BriefCriterionCanon, ContextObservation,
+    IsolationAttestation, IsolationFinding, IsolationLimits, PeerAnswer, ProposalCitation,
+    ProposalRound, ProposalRoundDisposition, ProposalRoundError, ProposalRoundReport,
+    ProposalSubmission, RecordedIsolationLimits, RecordedProposal, ReviewerProposal,
+    SealedProposalContext, SharedBrief, SharedCriterion, SourceRetrieval, VersionedAllowlist,
+    assess_proposal_round, hash_allowlist, hash_brief, shared_criteria,
+};
+pub use research::{
+    ResearchAccessCanon, ResearchArtifactCanon, ResearchCitation, ResearchCitationId,
+    ResearchConflict, ResearchDisposition, ResearchError, ResearchEvidenceCanon, ResearchExcerpt,
+    ResearchExcerptCanon, ResearchObservation, ResearchReport, SourceAccess, UncertaintyCause,
+    assess_research, hash_claim, hash_evidence,
+};
+pub use verification_baseline::{
+    AcceptanceCheck, AcceptanceJudgment, AcceptanceStatus, BaselineCapture, BaselineCompletion,
+    BaselineConstraint, BaselineError, BaselineRepairReport, CheckClassification, CheckComparison,
+    KnownIssue, KnownIssueId, ObservedCheck, ObservedOutcome, RecheckStatus, RegressionBind,
+    RegressionBinding, RegressionKind, RegressionRecheck, RepairObservation, VerificationBaseline,
+    capture_verification_baseline, judge_baseline_repair,
+};
+pub use verification_policy::{
+    AcceptanceObligation, CheckGate, CheckSubmission, CompletionDecision, CriterionMapping,
+    FailBehavior, GateReport, GateStatus, MappedCheck, RequiredCheck, ReviewerThreshold,
+    VerificationCase, VerificationCheck, VerificationEvidenceClass, VerificationJudgeError,
+    VerificationOutcome, VerificationPolicy, VerificationPolicyError, VerificationRisk,
+    VerificationTaskType, WaiverRule, judge_verification, resolve_verification_policy,
 };
 
 mod config;

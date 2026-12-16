@@ -1,6 +1,6 @@
 //! Hierarchical budget scopes and premium capacity reserves.
 
-use arma_domain::{QuotaBudget, QuotaBudgetScope, QuotaReservation, ScopedQuotaBucketKey};
+use arma_domain::{QuotaBudget, QuotaBudgetScope, ScopedQuotaBucketKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{QuotaLedger, StoreError, locking::begin_write, quota};
@@ -81,11 +81,11 @@ pub(crate) fn sync_floor(db: &Connection, key: &str, initial: &str) -> Result<()
 
 pub(crate) fn protect_ordinary(
     db: &Connection,
-    request: &QuotaReservation,
+    ordinary: bool,
     key: &str,
     remaining_after: &str,
 ) -> Result<(), StoreError> {
-    if !request.admission.is_ordinary() {
+    if !ordinary {
         return Ok(());
     }
     let row: Option<(String, i64)> = db

@@ -122,6 +122,24 @@ pub enum StoreError {
     InvalidSchedule,
     #[error("acceptance revision is missing, duplicated, or inconsistent")]
     InvalidAcceptance,
+    #[error("team assignment or message conflicts with the current work, actor, or lease")]
+    TeamConflict,
+    #[error("team work cannot be reassigned at its current execution boundary")]
+    UnsafeTeamReassignment,
+    #[error("team run {0} is not recorded for this root task")]
+    TeamRunMissing(arma_domain::StrategyNodeId),
+    #[error("architecture decision conflicts with its root task, policy, or supersession chain")]
+    DecisionConflict,
+    #[error(transparent)]
+    ArchitectureDecision(#[from] arma_domain::ArchitectureDecisionError),
+    #[error(transparent)]
+    ConveneLater(#[from] arma_domain::ConveneLaterError),
+    #[error(transparent)]
+    NestedBudget(#[from] arma_domain::NestedBudgetError),
+    #[error("orchestration envelope {0} does not exist")]
+    UnknownOrchestration(arma_domain::ReservationId),
+    #[error("orchestration envelope {0} still has nested holds")]
+    OrchestrationInUse(arma_domain::ReservationId),
 }
 
 /// Stores user state at `user/state.sqlite3` and project state at

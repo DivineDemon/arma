@@ -17,7 +17,8 @@
 //! decides which pending nodes may start.
 //!
 //! Swarm payloads live in [`crate::SwarmPlan`] (P15), not inside this graph.
-//! Team plans and council decision records are later phases (P16, P17).
+//! Team payloads live in [`crate::TeamPlan`] (P16). Council intake lives in
+//! [`crate::DecisionIntake`] (P17).
 //! Strategy schema v1 leaves those out on purpose. New strategy-graph fields
 //! belong in a later [`SchemaVersion`]. Unknown fields fail closed.
 //!

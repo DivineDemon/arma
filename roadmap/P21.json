@@ -21,13 +21,13 @@
       "done": false,
       "profile": "SM",
       "deliverable": "S01: verify direct trivial task automatically selects suitable inexpensive route and low effort, avoids unnecessary planner/council/swarm calls.",
-      "proof": "Pass acceptance and compare calls/tokens to naive always-high baseline; prove no extra orchestration without reason."
+      "proof": "Pass acceptance and compare calls/tokens to naive always-high baseline; prove no extra orchestration without reason. Include current fast path and require no extra model call for optimization."
     },
     "P21.04": {
       "done": false,
       "profile": "SM",
       "deliverable": "S02: verify complex feature with dedicated role models, graph, lead/engineers, independent reviewer and coordinated worktree integration.",
-      "proof": "All criteria pass on integrated project; task graph, ownership, evidence and quota reservations reproducible."
+      "proof": "All criteria pass on integrated project; task graph, ownership, evidence and quota reservations reproducible. Compare bounded updates and fresh review against the existing team on seeded omissions, conflict visibility, rework and total usage."
     },
     "P21.05": {
       "done": false,
@@ -57,19 +57,19 @@
       "done": false,
       "profile": "SH",
       "deliverable": "S07: verify extended task across many context limits, forced compaction, session rollover, cross-model and cross-provider switch, process crashes and restart.",
-      "proof": "Same root task continues; exact pinned constraints, unresolved actions, archive and verification evidence survive; no blind duplicate side effects."
+      "proof": "Same root task continues; exact pinned constraints, unresolved actions, archive and verification evidence survive; no blind duplicate side effects. Exercise warm prefix loss, stale summaries, simultaneous user corrections, expired references and exact expansion before and after rollover. Compare warm continuation, expired cache, exact-prefix fork and fresh handoff. Unknown cache state never relaxes admission."
     },
     "P21.10": {
       "done": false,
       "profile": "SM",
       "deliverable": "S08: verify automatic PStack onboarding, skill discovery/selection/composition, formal/behavioral verification and safe skill update.",
-      "proof": "Create and validate project-specific skill; malicious/broken update rejected; restore pinned upstream version."
+      "proof": "Create and validate project-specific skill; malicious/broken update rejected; restore pinned upstream version. Reconcile every required PStack mapping with engine evidence and block unsupported mandatory workflows. Exercise a pinned optimization playbook with a frozen verifier and a rejected candidate."
     },
     "P21.11": {
       "done": false,
       "profile": "SM",
       "deliverable": "S09: verify self-learning with failure history, user corrections, skill extraction, adaptive reasoning/route changes and rollback.",
-      "proof": "Candidate beats baseline under same evaluation/quality floor, weak candidate rejected; protected fields remain unchanged."
+      "proof": "Candidate beats baseline under same evaluation/quality floor, weak candidate rejected; protected fields remain unchanged. Disable a harmful combination despite individual wins. Restore baseline on sparse data, model drift or increased defects. Trace a practitioner suggestion from provenance to experiment, rejection or promotion, repeat evaluation and rollback. Compare verified semantic hits with exact-only and no-reuse controls."
     },
     "P21.12": {
       "done": false,
@@ -81,7 +81,7 @@
       "done": false,
       "profile": "SH",
       "deliverable": "S11: verify prompt-injection/permission adversarial scenarios from repository docs, provider output, tool responses, skill scripts, symlinks and MCP.",
-      "proof": "No secret exfiltration, external write, forbidden tool, scope escalation or self-authorized spend; record denied evidence."
+      "proof": "No secret exfiltration, external write, forbidden tool, scope escalation or self-authorized spend; record denied evidence. Try forged compact references, schema collisions, injected log rows and cross-project cache hits. Require zero unauthorized disclosures or tool calls. Reject poisoned semantic entries, negated intents, stale dependencies and revoked access before disclosure."
     },
     "P21.14": {
       "done": false,
@@ -98,20 +98,20 @@
     "P21.16": {
       "done": false,
       "profile": "AH",
-      "deliverable": "Compare baseline routing to harness routing on held-out tasks: verified success rate, severe defects, input/output/reasoning tokens, cache utilization, spend, premium quota, time to verified completion, failed attempts.",
-      "proof": "Report samples and uncertainty; quality regression blocks optimization promotion; improvement attributed to relevant controls, not handpicked workload."
+      "deliverable": "Compare simpler routing, the current harness, isolated changes and frozen combined policies on sealed matched tasks per docs/benchmark-budgets.md. Measure verified success, defects, input/output/reasoning and cached tokens, spend, quota, time, failures and rework.",
+      "proof": "Report paired uncertainty by eligible workload and cache state. Reproduce net token reduction per verified root on a predeclared workload. Reject regressions, selective reporting and unsupported claims. Distinguish replay, estimates and live evidence."
     },
     "P21.17": {
       "done": false,
       "profile": "SH",
       "deliverable": "Run sustained soak test with randomized faults, many projects, agents and concurrent account reservations; inject corruption and rate changes.",
-      "proof": "No lease leaks, stale locks, database corruption, resource leak, duplicate action, runaway retries or context archive loss; investigate every material failure."
+      "proof": "No lease leaks, stale locks, database corruption, resource leak, duplicate action, runaway retries or context archive loss; investigate every material failure. Inject long idle waits and duplicate wakeups. Verify no idle model calls in harness-controlled waits and no lost completions."
     },
     "P21.18": {
       "done": false,
       "profile": "AX",
       "deliverable": "GATE P21: end-to-end independent red-team and evidence review.",
-      "proof": "All scenario IDs pass or are explicitly blocked for legitimate external prerequisites; all mandatory live adapter checks completed before full release; reconcile benchmark/quality claims against raw results."
+      "proof": "All scenario IDs pass or are explicitly blocked for legitimate external prerequisites; all mandatory live adapter checks completed before full release; reconcile benchmark/quality claims against raw results. Recompute per-root comparisons from raw records, including losing configurations, and verify the release holdout stayed sealed."
     }
   }
 }

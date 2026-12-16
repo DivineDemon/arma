@@ -75,7 +75,7 @@ fn traces_verification_evidence_and_preserves_policy_history_through_rollback() 
     store
         .connection()
         .execute_batch(
-            "DROP TABLE acceptance_invalidations; DROP TABLE acceptance_revisions;
+            "DROP TABLE convene_later_audits; DROP TABLE architecture_decisions; DROP TABLE team_runs; DROP TABLE orchestration_envelopes; DROP TABLE team_attempts; DROP TABLE acceptance_invalidations; DROP TABLE acceptance_revisions;
              DROP TABLE IF EXISTS schedule_flights; DROP TABLE IF EXISTS dispatch_reservations; DROP TABLE IF EXISTS schedule_nodes; DROP TABLE IF EXISTS schedule_pools; DROP TABLE IF EXISTS task_plans; DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies; DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions; DROP TABLE quota_settlements; DROP TABLE quota_holds; DROP TABLE quota_budget_limits; DROP TABLE quota_budgets; DROP TABLE quota_capacity; DROP TABLE quota_buckets; DROP INDEX reservation_journal_by_id; DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints; DROP TRIGGER enqueue_journal_event;
          DROP TABLE outbox_consumers; DROP TABLE event_outbox; DROP TABLE attempt_leases;
          DROP TABLE artifact_metadata; DROP VIEW criterion_verification_artifacts;

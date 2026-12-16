@@ -10,6 +10,7 @@ mod catalog_history;
 mod catalog_refresh;
 mod classifier;
 mod contract_validate;
+mod council_select;
 mod deadline_schedule;
 mod eta;
 mod formal_verification_skill;
@@ -44,6 +45,8 @@ mod status_projection;
 mod strategy_compose;
 mod strategy_select;
 mod task_features;
+mod team_allocate;
+mod team_plan;
 mod tool_select;
 mod uncertainty;
 mod verification_skill;
@@ -93,6 +96,10 @@ pub use contract_validate::{
     Contradiction, ContradictionKind, CoverageMatrix, CoverageRow, ObjectiveDrift, PlanHistory,
     PlanReport, PlanValidationError, PlanVersion, PlanVersionError, SupersessionFault,
     UserAmendment, coverage_matrix, plan_contradictions, validate_plan,
+};
+pub use council_select::{
+    CouncilCandidate, CouncilSelectError, CouncilSelectionRequest, council_risk_from_profile,
+    select_council,
 };
 pub use deadline_schedule::{
     DEFAULT_LATENCY_PRIOR_MS, FlaggedInfeasible, RouteEstimate, ScheduleAssumption,
@@ -264,6 +271,15 @@ pub use task_features::{
     ContextFeatures, FeatureCell, FeatureVectorError, ParallelismHint, ReworkEstimate,
     TASK_FEATURE_COLUMNS, TASK_FEATURE_SCHEMA_VERSION, TaskFeatureVector, TokenEstimate,
     ToolFeatures,
+};
+pub use team_allocate::{
+    EmployeeCapacity, EmployeeQueue, QueuedTeamWork, TeamAllocation, TeamAllocationError,
+    TeamAllocationRequest, TeamDeferral, TeamWorkDemand, allocate_team,
+};
+pub use team_plan::{
+    InterfaceAgreement, InterfaceSpec, LeadPlanError, LeadPlanRequest, LeadPlanner,
+    TeamIntegrationError, TeamInterface, TeamWorkDependency, TeamWorkPlan, TeamWorkUnit,
+    lead_output_schema,
 };
 pub use tool_select::{
     AdmittedToolSchema, ToolCatalog, ToolCatalogEntry, ToolCostTier, ToolPermissionClass,

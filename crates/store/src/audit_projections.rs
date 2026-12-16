@@ -8,7 +8,7 @@ impl Store {
     pub fn rebuild_audit_projections(&mut self) -> Result<(), StoreError> {
         let tx = crate::locking::begin_write(&mut self.connection)?;
         tx.execute_batch(
-            "DELETE FROM active_policies; DELETE FROM policy_versions; DELETE FROM project_memory;
+            "DELETE FROM convene_later_audits; DELETE FROM architecture_decisions; DELETE FROM active_policies; DELETE FROM policy_versions; DELETE FROM project_memory;
              DELETE FROM memory_revisions; DELETE FROM skills; DELETE FROM task_outcomes; DELETE FROM verification_results;
              DELETE FROM acceptance_criteria; DELETE FROM decisions;",
         )?;
@@ -20,6 +20,12 @@ impl Store {
 
 pub(crate) fn apply(tx: &Transaction<'_>, event: &RunEvent) -> Result<(), StoreError> {
     match &event.payload {
+        EventPayload::ArchitectureDecisionRecorded(decision) => {
+            return crate::decisions::project_decision(tx, event, decision);
+        }
+        EventPayload::ConveneLaterRecorded(report) => {
+            return crate::convene_later::project_audit(tx, event, report);
+        }
         EventPayload::DecisionRecorded(record) => tx.execute(
             "INSERT INTO decisions VALUES (?1, ?2, ?3, ?4)",
             params![event.id.to_string(), record.id.to_string(), record.root_task_id.to_string(),

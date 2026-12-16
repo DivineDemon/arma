@@ -172,6 +172,8 @@ pub enum EventPayload {
         state: AttemptState,
     },
     DecisionRecorded(DecisionRecord),
+    ArchitectureDecisionRecorded(Box<crate::ArchitectureDecision>),
+    ConveneLaterRecorded(Box<crate::ConveneLaterReport>),
     CriterionRecorded(AcceptanceCriterion),
     OutcomeRecorded(TaskOutcomeRecord),
     SkillRecorded {
@@ -194,6 +196,8 @@ pub enum EventPayload {
     VerificationRecorded(VerificationResult),
     TranscriptEntryRecorded(crate::TranscriptEntry),
     TranscriptCompacted(crate::TranscriptCompaction),
+    TeamTaskMessage(Box<crate::TeamTaskMessage>),
+    TeamRunRecorded(Box<crate::TeamRunRecord>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +256,12 @@ impl RunEvent {
             EventPayload::DecisionRecorded(record) => {
                 self.stream_id == EventStreamId::RootTask(record.root_task_id)
             }
+            EventPayload::ArchitectureDecisionRecorded(record) => {
+                self.stream_id == EventStreamId::RootTask(record.root_task_id)
+            }
+            EventPayload::ConveneLaterRecorded(report) => {
+                self.stream_id == EventStreamId::RootTask(report.original.root_task_id)
+            }
             EventPayload::CriterionRecorded(criterion) => {
                 self.stream_id == EventStreamId::RootTask(criterion.root_task_id)
             }
@@ -275,6 +285,12 @@ impl RunEvent {
             }
             EventPayload::TranscriptCompacted(compaction) => {
                 self.stream_id == EventStreamId::RootTask(compaction.root_task_id)
+            }
+            EventPayload::TeamTaskMessage(message) => {
+                self.stream_id == EventStreamId::RootTask(message.assignment.root_task_id)
+            }
+            EventPayload::TeamRunRecorded(record) => {
+                self.stream_id == EventStreamId::RootTask(record.plan.root_task_id)
             }
             EventPayload::RootTaskState { .. }
             | EventPayload::WorkUnitState { .. }

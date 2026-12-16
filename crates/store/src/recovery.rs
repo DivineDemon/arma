@@ -102,6 +102,7 @@ impl Store {
             tx.commit()?;
             return Ok(gate(existing.status));
         }
+        crate::team_messages::check_flight(&tx, open)?;
         let id = format!("{}:{}", open.attempt_id, open.idempotency_key);
         let inserted = tx.execute(
             "INSERT INTO schedule_flights (
@@ -269,7 +270,7 @@ impl Store {
             .map_err(StoreError::from)
     }
 
-    /// Drop leases that no schedule row and no consumed dispatch still own.
+    /// Drop leases that no schedule, consumed dispatch or team assignment owns.
     pub fn release_unowned_leases(
         &mut self,
         root_task_id: RootTaskId,
@@ -286,6 +287,10 @@ impl Store {
                AND NOT EXISTS (
                    SELECT 1 FROM dispatch_reservations AS d
                    WHERE d.attempt_id = l.attempt_id AND d.status = 'dispatched'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM team_attempts AS t
+                   WHERE t.attempt_id = l.attempt_id AND t.is_current = 1
                )
              ORDER BY l.attempt_id",
         )?;

@@ -33,7 +33,8 @@ impl Store {
         let changed = self.connection.execute(
             "INSERT INTO attempt_leases (attempt_id, lease_id, worker, acquired_at_ms,
                                          heartbeat_at_ms, expires_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5)
+             SELECT ?1, ?2, ?3, ?4, ?4, ?5
+             WHERE NOT EXISTS (SELECT 1 FROM team_attempts WHERE attempt_id = ?1)
              ON CONFLICT (attempt_id) DO UPDATE SET
                  lease_id = excluded.lease_id, worker = excluded.worker,
                  acquired_at_ms = excluded.acquired_at_ms,

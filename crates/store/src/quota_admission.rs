@@ -191,7 +191,12 @@ impl QuotaLedger {
             }
             let remaining =
                 subtract(&remaining, charge.quantity.amount).ok_or(StoreError::QuotaUnavailable)?;
-            crate::quota_budget::protect_ordinary(&tx, &request, key, &remaining)?;
+            crate::quota_budget::protect_ordinary(
+                &tx,
+                request.admission.is_ordinary(),
+                key,
+                &remaining,
+            )?;
             valid_until = valid_until.min(expiry);
             match bucket.reset_status(now) {
                 QuotaResetStatus::BoundaryReached { .. } => {
@@ -953,7 +958,12 @@ fn debit_reservation(
         }
         let remaining =
             subtract(&remaining, charge.quantity.amount).ok_or(StoreError::QuotaUnavailable)?;
-        crate::quota_budget::protect_ordinary(db, &canonical, key, &remaining)?;
+        crate::quota_budget::protect_ordinary(
+            db,
+            canonical.admission.is_ordinary(),
+            key,
+            &remaining,
+        )?;
         if matches!(
             bucket.reset_status(now),
             QuotaResetStatus::BoundaryReached { .. }

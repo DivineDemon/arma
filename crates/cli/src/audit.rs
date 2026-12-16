@@ -1,6 +1,6 @@
 use std::{ffi::OsString, io::Write, path::Path, process::ExitCode};
 
-use arma_domain::{ArtifactRef, EventId, EventPayload, RootTaskId, Sha256Digest};
+use arma_domain::{ArtifactRef, EventId, EventPayload, EvidenceKind, RootTaskId, Sha256Digest};
 use arma_store::{StateDirs, Store};
 
 pub const USAGE: &str = "  arma audit <state-dir> <project-id> handoff <root-task-id>\n  arma audit <state-dir> <project-id> event <event-id>\n  arma audit <state-dir> <project-id> evidence <sha256-hex>";
@@ -135,6 +135,18 @@ fn payload_evidence(payload: &EventPayload) -> Vec<&ArtifactRef> {
     match payload {
         EventPayload::OutcomeRecorded(record) => record.evidence.iter().collect(),
         EventPayload::DecisionRecorded(record) => record.evidence.iter().collect(),
+        EventPayload::ArchitectureDecisionRecorded(record) => record
+            .sources
+            .iter()
+            .filter_map(|item| match &item.source {
+                EvidenceKind::ArtifactDigest { artifact } => Some(artifact),
+                EvidenceKind::Benchmark {
+                    artifact: Some(artifact),
+                    ..
+                } => Some(artifact),
+                _ => None,
+            })
+            .collect(),
         EventPayload::SkillRecorded { artifact, .. }
         | EventPayload::MemoryRecorded { artifact, .. }
         | EventPayload::PolicyVersionRecorded { artifact, .. } => vec![artifact],

@@ -9,76 +9,145 @@
   "exit": "Difficult architecture, research and high-level questions receive independent, adversarial, evidence-based recommendations; past decisions can be challenged and superseded.",
   "tasks": {
     "P17.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define decision request, stakes, alternatives, evaluation criteria, evidence types, dissent, conflicts of interest, uncertainty and materiality.",
-      "proof": "Record includes explicit decision scope and what would falsify it, without private reasoning transcripts."
+      "proof": "Record includes explicit decision scope and what would falsify it, without private reasoning transcripts.",
+      "evidence": [
+        "crates/domain/src/decision.rs",
+        "crates/domain/tests/decision.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test decision. DecisionIntake is a versioned council record for one root task and an optional strategy node. Validation requires a non-empty disjoint in-scope and out-of-scope, public rationale, stakes, at least two alternatives, named criteria, an admissible evidence vocabulary, an explicit uncertainty, reopen conditions, and at least one falsifier of the conclusion or a scope assumption. Alternative-only falsifiers do not make the decision falsifiable. Dissents and conflicts of interest reference those ids. A material objection must meet the cited-evidence floor, and high confidence does not meet it. The objection remains when it disagrees with the recommendation. The schema has no private-reasoning field. Unknown keys, including chain_of_thought and a criterion score, are rejected. The thin journal DecisionRecord is unchanged."
     },
     "P17.02": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement council configuration and automatic membership selection: chair, independent architect/researcher, critic, domain/security/performance specialists as warranted.",
-      "proof": "High-risk case selects diverse relevant capabilities/model families when available; low-risk task avoids unnecessary panel."
+      "proof": "High-risk case selects diverse relevant capabilities/model families when available; low-risk task avoids unnecessary panel.",
+      "evidence": [
+        "crates/domain/src/council.rs",
+        "crates/domain/tests/council.rs",
+        "crates/intelligence/src/council_select.rs",
+        "crates/intelligence/tests/council_select.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test council -p arma-intelligence --test council_select (13 passed). CouncilConfig is the caller mandate: max members, required seats, specialist policy, and a model-family diversity preference. plan_council declines trivial or low reversible work. High, critical, or unassessed risk, or any irreversible stake, convenes a chair, one independent architect or researcher, and a critic. Security, operability, and correctness or spend add only that specialist. select_council binds those seats to candidates and prefers an unused model family, using the provider id when no finer family is set. A single-family pool still fills the seats and records diversity as unavailable. Validation rejects a missing chair, a duplicate seat, and a roster over max_members. The schema has no private-reasoning field."
     },
     "P17.03": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement structured research tool interface with source URL/path, timestamp, commit/version, quoted excerpt bounds, claim and evidence hash.",
-      "proof": "Research claims cite primary sources and exact code artifacts; inaccessible or contradictory data marked uncertain."
+      "proof": "Research claims cite primary sources and exact code artifacts; inaccessible or contradictory data marked uncertain.",
+      "evidence": [
+        "crates/domain/src/research.rs",
+        "crates/domain/tests/research.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test research (5 passed). assess_research records a locator, observation time, optional commit or version, inclusive excerpt bounds, and optional artifact digest. The claim hash is SHA-256 of the trimmed UTF-8 claim. The evidence hash is SHA-256 of compact JSON for ResearchEvidenceCanon, in field declaration order: access, artifact digest hex and byte length, excerpt, locator, observed statement, timestamp, and revision. Provenance and media type are outside that hash. The same inputs keep both hashes. A readable, uncontradicted citation becomes DecisionEvidence: PrimarySource, plus CommitOrVersion, QuotedExcerpt, and ArtifactDigest when those fields are present. An excerpt whose end is before its start, or whose quote is blank, is rejected. An inaccessible source is Uncertain and is omitted from supporting evidence. Readable observations that share a claim hash and differ in the trimmed observed text are a conflict: each side is Uncertain, findings stay in input order, and supporting evidence is empty. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected."
     },
     "P17.04": {
-      "done": false,
+      "done": true,
       "profile": "SM",
-      "deliverable": "Implement independent proposal round with isolated prompts/contexts and fixed shared question/criteria.",
-      "proof": "Proposals do not see others' answers before first submission; retries and cost bounded."
+      "deliverable": "Implement independent proposal round with isolated prompts/contexts and fixed shared question/criteria. Bind a versioned source allowlist and record isolation limits per reviewer.",
+      "proof": "Proposals do not see others' answers before first submission; retries and cost bounded. Detect inherited author context and unauthorized retrieval. Do not claim an independent review on unverifiable isolation.",
+      "evidence": [
+        "crates/domain/src/proposal_round.rs",
+        "crates/domain/tests/proposal_round.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test proposal_round (7 passed). assess_proposal_round binds one shared brief (the decision question plus criterion ids and statements) and one source allowlist. Each version is SHA-256 of compact JSON in field declaration order: BriefCanon is criteria, decision id, question; each allowlist source is digest hex, locator, and revision. Every reviewer receives that same brief, allowlist, and governing rules. The sealed context's peer_answers and author_context stay empty, including when another reviewer has already submitted. A retry past max_retries, an attempt outside 1..=max_attempts, or a token or cost sum past its cap is rejected. Peer answers visible before the first submission, inherited author context, and a retrieval or citation outside the pinned locator, revision, or digest block an independent-review claim. An unverifiable host attestation or author-context policy yields Reroute. claims_independent_review is true only for Independent. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected."
     },
     "P17.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
-      "deliverable": "Implement cross-examination round where members challenge assumptions, seek disconfirming evidence and identify unresolved risks.",
-      "proof": "Contradictions and dissent persisted; evidence-free assertion rejected as support."
+      "deliverable": "Implement cross-examination round where members challenge assumptions, seek disconfirming evidence and identify unresolved risks. Route changed claims and counterevidence by ID to relevant members within a shared budget.",
+      "proof": "Contradictions and dissent persisted; evidence-free assertion rejected as support. Retrieval recovers exact sources. An unpopular material objection survives deduplication.",
+      "evidence": [
+        "crates/domain/src/cross_examination.rs",
+        "crates/domain/tests/cross_examination.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test cross_examination (7 passed). assess_cross_examination validates a shared challenge/token/cost budget, records assumption and disconfirming challenges, unresolved risks, contradictions, and dissent, and routes changed claims and counterevidence by id to authors and challengers. An assertion, challenge, or counterevidence item with no cited evidence is Rejected as support. Counterevidence binds locator, timestamp, optional revision/digest/excerpt; retrieve_source returns that exact citation. Deduplication collapses paraphrase clusters by normalized statement text, and a material objection that meets the cited-evidence floor is retained even as a singleton minority. The schema has no private-reasoning field. Unknown keys, including chain_of_thought and a challenge score, are rejected."
     },
     "P17.06": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement evidence quality grader and deterministic comparison matrix using requirements, benchmarks, reproducibility, risk, complexity and cost.",
-      "proof": "Same inputs yield consistent comparisons; evidence quality ranked, confidence not mistaken for proof."
+      "proof": "Same inputs yield consistent comparisons; evidence quality ranked, confidence not mistaken for proof.",
+      "evidence": [
+        "crates/domain/src/evidence_grade.rs",
+        "crates/domain/tests/evidence_grade.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test evidence_grade (5 passed). assess_evidence_grades ranks DecisionEvidence by EvidenceQualityTier from ConfidenceOnly through BenchmarkWithArtifact and builds a fixed comparison matrix on requirements, benchmarks, reproducibility, risk, complexity, and cost. Effective cell scores are min(declared, best cited evidence quality) and unsupported when no proof-admitting citation is present. ConfidenceClaim, including High, always has admits_as_proof false and quality zero. The same EvidenceGradeRound yields identical grades, cells, and AlternativeRanking. Ranking walks MATRIX_AXES then alternative id. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected."
     },
     "P17.07": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Implement chair synthesis role with explicit alternatives, justified recommendation, trade-offs, confidence, dissent and conditions for review.",
-      "proof": "Chair references actual artifact/source IDs; validator rejects fabricated evidence or missing hard constraints."
+      "proof": "Chair references actual artifact/source IDs; validator rejects fabricated evidence or missing hard constraints.",
+      "evidence": [
+        "crates/domain/src/chair_synthesis.rs",
+        "crates/domain/tests/chair_synthesis.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test chair_synthesis (5 passed). assess_chair_synthesis binds the chair, decision, at least two alternatives, a recommendation among them, public justification, trade-offs covering every alternative, Confidence, acknowledged dissent ids, and review conditions. Supporting citations must be a DecisionEvidenceId, an ArtifactRef digest, a ResearchCitationId, or a CounterevidenceId present on the supplied round. A digest counts only when it is on decision evidence, including a benchmark artifact, a supporting research artifact, or counterevidence. An uncertain research citation cannot support the recommendation, and its digest is rejected. Confidence, including High, is recorded with admits_as_proof false and does not replace a citation. Each acknowledged dissent id must exist. A material retained objection must be acknowledged. Review conditions may be empty only when no uncertainty remains and no retained objection is material; otherwise each open uncertainty and each material dissent id needs a condition. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected. The thin journal DecisionRecord is unchanged."
     },
     "P17.08": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement high-level question/architecture/research output mode that answers without modifying code unless objective authorized code changes.",
-      "proof": "Read-only council fixture produces sourced answer and zero unauthorized writes."
+      "proof": "Read-only council fixture produces sourced answer and zero unauthorized writes.",
+      "evidence": [
+        "crates/domain/src/council_output.rs",
+        "crates/domain/tests/council_output.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test council_output (5 passed). assess_council_output binds a harness CouncilObjective (question, architecture, or research) to a CouncilOutput for the same root task, decision, and mode. The objective carries CodeChangeGrant. The answer record has no grant field, so the council cannot authorize its own writes. A successful answer is non-blank and cites at least one DecisionEvidenceId, supporting ResearchCitationId, CounterevidenceId, or artifact digest present on the supplied records. An uncertain research citation cannot support the answer. Confidence, including High, is recorded with admits_as_proof false and does not replace a citation. CodeChangeGrant::ReadOnly admits no writes: a proposed path is UnauthorizedWrite and is absent from the report, so a read-only fixture yields a sourced answer and an empty admitted_writes list. CodeChangeGrant::Authorized admits only the proposed writes after trim, and rejects a blank or duplicate path. The function does not apply writes and does not write the journal DecisionRecord. The schema has no private-reasoning field. Unknown keys, including chain_of_thought and a code_changes grant on the answer, are rejected."
     },
     "P17.09": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement decision/ADR event persistence and supersession chain; material choices record reason, alternatives, sources, rejected options and residual risk.",
-      "proof": "Audit exact historical choice and policy/version after restart or later code changes."
+      "proof": "Audit exact historical choice and policy/version after restart or later code changes.",
+      "evidence": [
+        "crates/domain/src/adr.rs",
+        "crates/domain/tests/adr.rs",
+        "crates/domain/src/journal.rs",
+        "crates/store/src/decisions.rs",
+        "crates/store/src/migrations/0030.sql",
+        "crates/store/tests/decisions.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test adr -p arma-store --test decisions (4 passed). ArchitectureDecision is the material choice: reason, at least two alternatives, sources, a rejection reason for every option not chosen, residual risk, and the policy version plus artifact digest in force at admission. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected. record_architecture_decision appends ArchitectureDecisionRecorded and the architecture_decisions row in one transaction. The root task must belong to the project. The named policy version must be active and its stored artifact digest must match the pin. The same body replays the original event, including after a later policy activation. A different body for the same id or idempotency key is rejected and leaves the stored JSON unchanged. Supersession inserts a new decision that names the earlier id. A second successor of that id is rejected. After policy 2 is activated, the store is reopened, and audit projections are rebuilt, the first decision still audits as the original choice, sources, rejections, residual risk, and policy 1 artifact while the active policy is version 2. The journal payload is that same choice. Replacing the policy 1 artifact so its digest no longer matches the pin makes the audit fail and leaves the decision payload in place. The thin journal DecisionRecord is unchanged."
     },
     "P17.10": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement convene-later audit: retrieve original evidence, independent fresh review, reproduce checks, challenge and propose superseding decision.",
-      "proof": "Injected flawed previous ADR can be overturned without altering original record; affected tasks identified."
+      "proof": "Injected flawed previous ADR can be overturned without altering original record; affected tasks identified.",
+      "evidence": [
+        "crates/domain/src/convene_later.rs",
+        "crates/domain/tests/convene_later.rs",
+        "crates/domain/src/journal.rs",
+        "crates/store/src/convene_later.rs",
+        "crates/store/src/migrations/0031.sql",
+        "crates/store/tests/convene_later.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test convene_later -p arma-store --test convene_later (6 passed). assess_convene_later retrieves the public choice, alternatives, reason, rejections, residual risk, and sources. The fresh review's evidence version is SHA-256 of that RetrievedEvidenceCanon. An independent review withholds author context, requires a sealed prompt, and rejects author, peer, or unclassified injections. Every original source is checked. A reproduced observation must match the stored claim. A diverged observation must differ, and an inaccessible source records a reason. A challenge overturns the choice only when it cites a failed check and the proposal supersedes the original, chooses a different alternative, and records each cited observation. The original value is copied into the report and is not edited. Affected tasks are the decision's root, tasks that cite the decision or implemented the overturned choice, and tasks that depend on an affected work unit. Unrelated tasks and dependency cycles that never meet an affected unit stay out. record_convene_later loads the journaled decision, appends the successor and the audit, and leaves the subject record_json unchanged. The same keys replay. A different body conflicts. A missing work unit or a review that is not independent writes nothing. After reopen and audit rebuild, the original choice, the successor, and the affected tasks remain. Replacing the subject record_json makes the audit fail and leaves the journal payload in place. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, are rejected. The thin journal DecisionRecord is unchanged."
     },
     "P17.11": {
-      "done": false,
+      "done": true,
       "profile": "SM",
-      "deliverable": "Implement bounded debate stopping criteria, budget/agent cap, disagreement report and escalation only when unresolved stakes justify it.",
-      "proof": "Council terminates with dissent when evidence incomplete; no forced consensus or voting-as-proof."
+      "deliverable": "Implement bounded debate stopping criteria, budget/agent cap, disagreement report and escalation only when unresolved stakes justify it. Stop optional rounds when no material claim or evidence changes.",
+      "proof": "Council terminates with dissent when evidence incomplete; no forced consensus or voting-as-proof. Repeated paraphrases buy no extra round. New disconfirming evidence reopens the affected decision.",
+      "evidence": [
+        "crates/domain/src/debate_stop.rs",
+        "crates/domain/tests/debate_stop.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test debate_stop (9 passed). assess_debate_stop bounds one debate with inclusive round, agent, token, and cost caps. The first round is the baseline and does not grant another round. A later round grants another only when a material claim or an evidence statement is new and every cap still has room. Optional rounds, and any later round, stop when nothing material changed. Paraphrases collapse by trimmed case-insensitive whitespace, so a repeated statement with a different locator buys no extra round. A new sentence marked non-material also buys none. Incomplete evidence terminates with the dissent still on the disagreement report. admits_as_proof is always false. A 9-to-1 vote is recorded and does not change the disposition. ForcedConsensus and VotingAsProof, including a tally offered as proof, are rejected. There is no consensus outcome. Escalation is admitted only when the caller asks and at least one unresolved stake is costly to reverse or irreversible, in unresolved-list order. A reversible stake does not justify it, and an open settlement does not escalate. Escalation does not grant another round. New disconfirming evidence whose statement is not a paraphrase reopens that same decision, including past the round cap, and does not grant an extra debate round. A paraphrase of the closed record does not reopen. A new claim without new disconfirming evidence leaves the decision stopped. A token overrun still rejects the reopen. A prior stop for a different decision is rejected. Crossing a round, token, cost, or agent cap rejects the round. Reaching the agent or token cap on a later material round stops with BudgetExhausted. The schema has no private-reasoning field. Unknown keys, including chain_of_thought, consensus, and a vote score, are rejected. The thin journal DecisionRecord is unchanged."
     },
     "P17.12": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "GATE P17: adversarial research and decision audit.",
-      "proof": "Run architecture comparison with deceptive source, missing evidence, conflicting votes and subsequent council challenge; ensure decision defendable from records and unsupported certainty absent."
+      "proof": "Run architecture comparison with deceptive source, missing evidence, conflicting votes and subsequent council challenge; ensure decision defendable from records and unsupported certainty absent.",
+      "evidence": [
+        "crates/store/tests/council_gate.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-store --test council_gate (1 passed). The comparison asks whether a material architecture choice is an append-only journal record or a mutable status row. High irreversible architecture risk convenes a chair, an architect, and a critic from three model families. A trivial plan declines. The journal replay, pinned to a revision, excerpt, and artifact, is the only supporting citation. A blog and a local reading of the same durability claim disagree, so both stay uncertain. The blog citation and its digest cannot support the chair or the answer. An inaccessible cost source stays uncertain and is omitted. Reviewers may read the blog from the allowlist. An off-list certainty note blocks an independent-review claim. The sealed round shows no peer answers and no author context. An evidence-free certainty assertion is rejected. Retrieval returns the local divergence exactly. A singleton material objection survives a popular paraphrase. The matrix ranks the journal first. A high-confidence mutable benchmark and a high-confidence journal cost, each with no citation, stay unsupported at effective score zero. Confidence claims stay at quality zero with admits_as_proof false. The chair recommends the journal at high confidence, which does not admit as proof, and covers the material dissent and both uncertainties. A read-only architecture answer cites the journal source, admits no writes, and rejects the blog citation, the blog digest, and an empty citation list. A 9-to-1 vote for the mutable row terminates with the dissent while evidence is incomplete. VotingAsProof, ForcedConsensus, and a tally offered as proof are rejected. A paraphrase of the blog buys no extra round. admits_as_proof stays false. The journaled choice records the journal replay, the local divergence, the rejection, and the unmeasured fsync cost. The stored JSON does not contain a vote, a confidence field, chain_of_thought, the blog finding, or a certainty claim. The same body replays. A body that says the vote decided it conflicts and leaves the payload in place. A later council that reproduces every stored source cannot overturn the choice, writes no audit, and leaves the payload unchanged. A flawed record that stored the blog finding is overturned. Its payload stays. The successor chooses the journal and records the local divergence. Affected tasks are the writer that implemented the mutable row, the CLI that depends on that writer, the importer that cites the decision, and the decision root. The documentation task is not affected. After reopen and an audit rebuild, the defended choice, the flawed payload, the successor, and the overturn remain. The thin journal DecisionRecord is unchanged."
     }
   }
 }

@@ -275,6 +275,14 @@ pub fn accept_acceptance(
 ) -> Result<AcceptanceContract, AcceptanceError> {
     let contract: AcceptanceContract =
         serde_json::from_value(payload.clone()).map_err(|_| AcceptanceError::Shape)?;
+    validate_acceptance(requirements, &contract)?;
+    Ok(contract)
+}
+
+pub(crate) fn validate_acceptance(
+    requirements: &RequirementsContract,
+    contract: &AcceptanceContract,
+) -> Result<(), AcceptanceError> {
     if contract.criteria.is_empty() || contract.negative_cases.is_empty() {
         return Err(AcceptanceError::Incomplete);
     }
@@ -358,7 +366,7 @@ pub fn accept_acceptance(
             return Err(AcceptanceError::MissingSecurityNegative);
         }
     }
-    Ok(contract)
+    Ok(())
 }
 
 fn blank(text: &str) -> bool {

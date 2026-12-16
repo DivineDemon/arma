@@ -311,7 +311,7 @@ fn upgrade_preserves_lexical_retrieval_from_existing_documents() {
     store
         .connection()
         .execute_batch(
-            "DROP TABLE acceptance_invalidations; DROP TABLE acceptance_revisions;
+            "DROP TABLE convene_later_audits; DROP TABLE architecture_decisions; DROP TABLE team_runs; DROP TABLE orchestration_envelopes; DROP TABLE team_attempts; DROP TABLE acceptance_invalidations; DROP TABLE acceptance_revisions;
              DROP TABLE IF EXISTS schedule_flights; DROP TABLE IF EXISTS dispatch_reservations; DROP TABLE IF EXISTS schedule_nodes; DROP TABLE IF EXISTS schedule_pools; DROP TABLE IF EXISTS task_plans; DROP TABLE search_retrieval_metadata;
              DELETE FROM schema_migrations WHERE version >= 22;
              PRAGMA user_version = 21;",

@@ -18,15 +18,15 @@
     },
     "P19.02": {
       "done": false,
-      "profile": "SL",
-      "deliverable": "Implement outcome telemetry linked to task profile, model/effort/strategy/skill versions, usage, latency, rework, verification and reviewer findings.",
-      "proof": "Rows reconstruct cost per verified task; failures and abandoned work included, not survivor-biased."
+      "profile": "SM",
+      "deliverable": "Implement outcome telemetry linked to task profile, model/effort/strategy/skill versions, usage, latency, rework, verification and reviewer findings. Attribute component, role, policy, cache, tool expansion, cancellation and background work to distinct roots and attempts.",
+      "proof": "Rows reconstruct cost per verified task; failures and abandoned work included, not survivor-biased. Reconcile inclusive and disjoint counters without double counting. Separate actuals, estimates and unknowns."
     },
     "P19.03": {
       "done": false,
       "profile": "SM",
-      "deliverable": "Implement curated evaluation corpus of deterministic fixtures plus anonymized representative coding/research tasks; hold out test set and version baselines.",
-      "proof": "Test runner validates labels, objective and exact success criteria; no secrets or test leakage into generated context."
+      "deliverable": "Implement curated evaluation corpus of deterministic fixtures plus anonymized representative coding/research tasks; hold out test set and version baselines. Split by repository and task family. Separate tuning, promotion and sealed release cohorts with paired cold and warm histories.",
+      "proof": "Test runner validates labels, objective and exact success criteria; no secrets or test leakage into generated context. Related variants never leak across splits. Include long histories, conflicting evidence, multilingual requests and read-heavy, output-heavy and trivial controls."
     },
     "P19.04": {
       "done": false,
@@ -61,8 +61,8 @@
     "P19.09": {
       "done": false,
       "profile": "SH",
-      "deliverable": "Implement recurring failure miner and skill-generation trigger; prefer deterministic lint/test/tool rule over textual instruction when feasible.",
-      "proof": "Repeated seeded defect becomes validated regression guard; single speculative failure does not create permanent bad rule."
+      "deliverable": "Implement recurring failure miner and skill-generation trigger; prefer deterministic lint/test/tool rule over textual instruction when feasible. Route repeated mistakes to an actionable diagnostic, a scoped skill caveat or a regression fixture.",
+      "proof": "Repeated seeded defect becomes validated regression guard; single speculative failure does not create permanent bad rule. Show fewer repeat failures on unseen variants without growing every prompt."
     },
     "P19.10": {
       "done": false,
@@ -73,14 +73,14 @@
     "P19.11": {
       "done": false,
       "profile": "SH",
-      "deliverable": "Implement context retrieval/skill/strategy policy candidate generation and evaluation with ablation, quality floor and resource metrics.",
-      "proof": "Show selective retrieval and skill routing reduces tokens while preserving required facts and passing held-out tests."
+      "deliverable": "Implement context retrieval/skill/strategy policy candidate generation and evaluation with ablation, quality floor and resource metrics. Register the unchanged harness, simplest eligible control and each transform separately.",
+      "proof": "Show selective retrieval and skill routing reduces tokens while preserving required facts and passing held-out tests. Detect negative interactions and prohibit tuning on held-out outcomes."
     },
     "P19.12": {
       "done": false,
       "profile": "SH",
-      "deliverable": "Implement staged policy promotion (candidate → validated → canary → active), rollback, audit, scheduler boundaries and version pinning per run.",
-      "proof": "Bad candidate fails or rolls back automatically; running attempts retain previous version; protected policy cannot be edited by learner."
+      "deliverable": "Implement staged policy promotion (candidate → validated → canary → active), rollback, audit, scheduler boundaries and version pinning per run. Scope eligibility to the measured workload and route version. Add per-transform and global bypass.",
+      "proof": "Bad candidate fails or rolls back automatically; running attempts retain previous version; protected policy cannot be edited by learner. Simulate model drift, a lost acceptance fact and a recall surge. Stop applying affected policies at safe boundaries and restore verified context."
     },
     "P19.13": {
       "done": false,
@@ -90,9 +90,147 @@
     },
     "P19.14": {
       "done": false,
+      "profile": "AH",
+      "deliverable": "Implement the versioned token policy selector and comparison record from docs/token-efficiency.md. Apply approved transforms before sealing known payloads. Keep identity, permission, data, quota and headroom checks authoritative.",
+      "proof": "No-op matches current payload and adds no inference. Unknown capability, insufficient evidence or unavailable originals disable affected transforms. Recheck final serialization including recovery handles and tool framing."
+    },
+    "P19.15": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement deterministic ordering of eligible static instructions and tool definitions, append-only variable tails and cache-aware boundary selection in harness-owned prompts. Record privacy-safe prefix fingerprints and identify the first changed component for P19.32.",
+      "proof": "Golden bytes stay stable through unrelated changes. Scope, policy or tool changes invalidate unsafe reuse. Simulate misses, expiry and provider switches. Never pad, reorder instruction precedence or depend on a discount for admission. Detect timestamp, tool-order and schema churn without logging raw prompts."
+    },
+    "P19.16": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Coalesce simultaneous authorized identical pure reads and memoize immutable results within scope. Bind tool version, arguments, snapshot, environment, grants and evidence policy to validity.",
+      "proof": "One underlying read satisfies eligible concurrent callers. Reauthorize each delivery. Changed bytes, revocation, cancellation, volatile input or uncertain identity defeat reuse. Writes and required fresh verification always execute independently."
+    },
+    "P19.17": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Add reversible typed projections for test, build, lint, search, diff and repeated log output over P09 evidence. Group duplicates, expose counts, omitted ranges and exact expansion.",
+      "proof": "Retain exit, failure identities, locations, distinct diagnostics and truncation flags. Recover a middle failure and original bytes by digest. Fuzz malformed and misleading success output. Compare against existing caps including rereads. A single enormous line, binary content and malformed Unicode cannot defeat byte and token budgets."
+    },
+    "P19.18": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Extend P11 selection with a small discoverable catalog and on-demand exact schema loading for authorized tools in the direct loop. Bind callable IDs to the advertised version and per-call validation.",
+      "proof": "Compare current selection, eager schemas and lazy discovery including extra turns. Test similar names, hidden required tool, missing support, revoked grants, schema changes and untrusted descriptions."
+    },
+    "P19.19": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Implement bounded typed read-only query plans for search, filter, count, join and batch over authorized sources. Turn repeated proven read sequences into versioned candidate recipes with explicit dependencies.",
+      "proof": "Compare per-call and local execution. Charge every operation, bound fan-out and return evidence-linked exceptions. Partial failure, injection, stale precondition or uncertain dependency falls back safely. No generated shell or permission widening."
+    },
+    "P19.20": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Add progressive repository navigation over P10 indexes. Rank compact symbol maps, structural matches, definitions, callers, tests and dependency spans with on-demand widening and exact locations.",
+      "proof": "Compare against lexical and current hybrid retrieval at equal budgets. Measure critical-span recall and downstream fixes for aliases, generated code, ambiguous symbols, missing parsers and stale indexes. Recheck snapshots before edits."
+    },
+    "P19.21": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Test concise anchored edit requests, scoped replacements and deterministic structural rewrites against the existing edit path. Resolve into authorized preimage-checked edits and return minimal verified diffs.",
+      "proof": "Identical intended changes pass hidden tests. Reject collisions, stale bases, duplicate anchors and overlapping edits. Measure all refreshes and retries. Preserve encoding, permissions and unaffected bytes."
+    },
+    "P19.22": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement cited section and table extraction for permitted research artifacts and compact page state or deltas where a UI tool exposes them. Keep exact source locations and capture identity.",
+      "proof": "Recover caveats, footnotes and changed controls. A stale page reference forces refresh. Require original visual evidence for visual claims. Missing structure falls back to the authorized source."
+    },
+    "P19.23": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement tokenizer-aware rendering of repetitive records with compact JSON, shared headers, scoped reference dictionaries and typed rows. Keep provider protocols and canonical records intact.",
+      "proof": "Round-trip nulls, absent fields, Unicode, delimiters, numeric strings and adversarial rows. Measure lookup accuracy and total framed tokens including headers and repairs. Keep baseline for irregular or ambiguous data."
+    },
+    "P19.24": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Compare untouched history, duplicate or superseded observation masking, completed-branch folding and indexed incremental checkpoints at safe boundaries. Retain the live tail, required tool pairs and exact expansion.",
+      "proof": "Race compaction with new instructions and crash recovery. Reject stale summaries. Prove multi-hop evidence recovery and measure cache churn, discarded work, rereads and turns against P10 rollover."
+    },
+    "P19.25": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Add scoped, dated memory views derived from evidence, selective recall of prior fixes and negative results, and dependency-based invalidation across related tasks.",
+      "proof": "Compare no extra memory, current retrieval and selective reuse on related and unrelated tasks. Reject outdated fixes, contradicted facts, poisoned memories and unauthorized cross-project access. Count extraction and maintenance."
+    },
+    "P19.26": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Evaluate normal output, a plain concision hint, typed templates and Caveman-style shorthand for internal updates. Use supported constrained output and targeted field repair only when validated.",
+      "proof": "Compare net input and output including instructions, retries and downstream clarification. Preserve negation, uncertainty, units, scope, citations, literals and multilingual intent. Reject incomplete or ambiguous results and keep natural user-facing prose."
+    },
+    "P19.27": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Optimize optional prompt fragments, examples and skill sections through offline ablation, task-specific retrieval and versioned candidate edits. Keep required rules and PStack bindings pinned.",
+      "proof": "Measure marginal benefit per section against P11 selection and a minimal eligible template. Validate dependencies, conflicting examples, novel tasks and rollback. Count the cost of generating and maintaining variants."
+    },
+    "P19.28": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Compare P13 routing and P14 stopping with bounded model or effort cascades, deterministic substeps, targeted repair and stopping optional work once independent acceptance is complete.",
+      "proof": "Charge failed cheaper attempts, escalations, cancelled workers and checks. Test false green, late dissent, repeated tool loops and high-risk work. No skipped reviewer, mandatory check, effort floor or premature success."
+    },
+    "P19.29": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Build an offline challenger for query-aware extractive span selection and reranking against simple deterministic retrieval. Support pinned local scorers and replayed score fixtures with recorded overhead.",
+      "proof": "Compare equal-token packs including multilingual, positional, negation and rare identifier tests. Reject unsupported languages, source drift and critical recall loss. No model downloads, training or external data transfer required for replay."
+    },
+    "P19.30": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Evaluate isolated transforms and ordered combinations under matched cold and warm conditions. Select the simplest validated configuration per eligible slice and record rejected alternatives, confidence and recovery costs. Reuse this runner for P19.31–P19.36 at the phase gate.",
+      "proof": "Catch an interaction that reverses two isolated improvements. Prove no-op selection on tiny tasks and sparse evidence, enforce paired quality and savings gates, and revert on drift without losing work."
+    },
+    "P19.31": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Implement verified semantic caching for eligible read-only subproblems per docs/optimization-practices.md. Retrieve in scope, independently prove the current typed request and cached result still agree, and fall through to normal execution on doubt.",
+      "proof": "An equivalent paraphrase skips an otherwise necessary call. Negation, changed numbers or versions, stale evidence, poisoned entries, unauthorized scope and unverifiable equivalence all miss. Compare net tokens, validation cost and false hits against P10 retrieval and exact-only reuse."
+    },
+    "P19.32": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement provider-aware prompt caching over P19.15. Distinguish automatic, explicit, unavailable and opaque support. Compare prefix-preserving side work, warm continuation, compaction and fresh handoff within privacy and admission limits.",
+      "proof": "Test explicit breakpoint placement, write costs, expiry, misses, unexpected prefix drift and fallback. No history leaks to independent review. Reconcile reported categories, never infer a hit solely from bytes, and require safe admission at full miss cost."
+    },
+    "P19.33": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Implement event-driven waiting across harness-controlled provider turns, tools, teams and evaluation jobs. Persist wake conditions, deadline and cursor. Coalesce duplicate notices and reconcile on restart.",
+      "proof": "Long silent work consumes zero model turns while waiting. Race completion against subscription, cancellation, lost events and restart. Deliver one effective transition, retain deadlines and account for unavoidable native calls separately."
+    },
+    "P19.34": {
+      "done": false,
+      "profile": "SM",
+      "deliverable": "Implement a versioned intake for practitioner tips, papers, tool releases and local inefficiencies. Record provenance, duplicate claims, counterexamples, applicability, risks, proposed control, proof, status and revisit trigger.",
+      "proof": "An X post and a Reddit repost yield one hypothesis. Contradictory results remain linked. Untrusted text cannot install code, change policy or grant access. A model upgrade reopens only relevant candidates."
+    },
+    "P19.35": {
+      "done": false,
+      "profile": "SH",
+      "deliverable": "Extend the P11 PStack bridge for perf-issue, hillclimb and eval with typed routing, role budgets, artifact requirements, stopping rules and verification. Map every pinned playbook to implemented support, a tested equivalent or an explicit gap with an owner.",
+      "proof": "Choose the right playbook for a one-off slowdown, iterative improvement and an evaluation request. Run each through the engine with scripted providers. Check all 22 pinned entries for coverage, detect pin drift and prevent a catalog entry from masquerading as execution."
+    },
+    "P19.36": {
+      "done": false,
+      "profile": "AH",
+      "deliverable": "Implement a fixed-budget self-improvement loop over P19 candidates using the pinned PStack hillclimb workflow where applicable. Freeze the evaluator and quality gates, log every trial and select simple winners for independent validation through P19.12.",
+      "proof": "Reproduce a bottleneck, reject a lucky outlier, evaluator tampering and a reward shortcut, retain negative results, stop on budget or plateau, and restore the prior policy after a canary regression. Include search costs and break-even usage."
+    },
+    "P19.37": {
+      "done": false,
       "profile": "AX",
       "deliverable": "GATE P19: self-learning and regression audit.",
-      "proof": "Replay historical outcomes plus adversarial lesson/skill, demonstrate at least one validated efficiency improvement without quality degradation on fixtures, rejected regressions, and reversible promotion."
+      "proof": "Replay historical outcomes plus adversarial lesson/skill, demonstrate at least one validated efficiency improvement without quality degradation on fixtures, rejected regressions, and reversible promotion. Audit P19.14–P19.36, manifest integrity, whole-root attribution, conditional enablement, isolation and restoration of the unchanged policy. Reserve sealed release cases for P21. Rerun P19.30 across all proposed combinations including cache layers and idle waits. Require separate attribution of actual calls avoided and provider discounts."
     }
   }
 }
