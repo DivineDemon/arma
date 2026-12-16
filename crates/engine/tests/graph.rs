@@ -17,17 +17,16 @@ use std::{
 };
 
 use arma_domain::{
-    AdapterKind, Confidence, HandoffWorkspace, ModelId, ModelRoute, ProjectId, ProviderAccountId,
-    ProviderId, RootTaskId, Sha256Digest, StrategyNodeId, StrategyParentCaps, UtcTimestamp,
+    AdapterKind, Confidence, ModelId, ModelRoute, ProjectId, ProviderAccountId, ProviderId,
+    RootTaskId, StrategyNodeId, StrategyParentCaps, UtcTimestamp,
 };
 #[cfg(target_os = "macos")]
 use arma_domain::{
-    EventPayload, EventStreamId, HandoffChanges, HandoffRevision, NodeScheduleState, TaskPhase,
-    TaskState, VerificationVerdict, WorkUnitId,
+    EventPayload, EventStreamId, HandoffChanges, HandoffRevision, HandoffWorkspace,
+    NodeScheduleState, Sha256Digest, TaskPhase, TaskState, VerificationVerdict, WorkUnitId,
 };
 use arma_engine::{
     graph::{GraphError, GraphExecution, GraphRequest, GraphTools, execute_graph},
-    recovery::FlightInterrupt,
     solo::{
         AttemptAdapter, AttemptAdapterError, AttemptStep, ExecutableCheck, ScriptedAttemptAdapter,
     },
@@ -36,8 +35,8 @@ use arma_engine::{
 use arma_engine::{
     graph::{ReplanReason, UnitStatus, negative_evidence_key},
     recovery::{
-        EffectDecision, RecoveryError, RecoveryObservation, admit_effect, binding_fingerprint,
-        reconcile,
+        EffectDecision, FlightInterrupt, RecoveryError, RecoveryObservation, admit_effect,
+        binding_fingerprint, reconcile,
     },
     solo::AttemptDisposition,
 };
