@@ -13,12 +13,12 @@ use arma_domain::{
     AcceptanceCriterionId, AdapterKind, AttemptId, AttemptState, EvidenceRequirement,
     ExecutionStyle, ModelId, ModelRoute, NodeRole, ProjectId, ProviderAccountId, ProviderId, Role,
     RoleBudget, RolePolicy, RootTaskId, SchemaVersion, StopCondition, StrategyBudget, StrategyNode,
-    StrategyNodeId, StrategyParentCaps, StrategyPlan, TaskState, UtcTimestamp, WorkUnitId,
+    StrategyNodeId, StrategyParentCaps, StrategyPlan, UtcTimestamp, WorkUnitId,
 };
 #[cfg(target_os = "macos")]
 use arma_domain::{
     AttemptOutcome, EventPayload, EventStreamId, NodeScheduleState, Sha256Digest, TaskPhase,
-    VerificationResult, VerificationVerdict,
+    TaskState, VerificationResult, VerificationVerdict,
 };
 #[cfg(target_os = "macos")]
 use arma_engine::solo::{AttemptDisposition, ExecutableCheck, SoloAttemptResult};
