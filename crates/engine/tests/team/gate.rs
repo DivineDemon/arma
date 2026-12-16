@@ -129,16 +129,20 @@ fn open_project(gold: &Gold) -> (tempfile::TempDir, StateDirs) {
     (temp, dirs)
 }
 
-fn issue(
-    store: &mut Store,
-    gold: &Gold,
-    allocation: &TeamAllocation,
+struct IssuedAssignment {
     engineer: AgentId,
     work: WorkUnitId,
     replaces: Option<AttemptId>,
     attempt: AttemptId,
     now: UtcTimestamp,
     expires_at: UtcTimestamp,
+}
+
+fn issue(
+    store: &mut Store,
+    gold: &Gold,
+    allocation: &TeamAllocation,
+    assignment: IssuedAssignment,
 ) -> Result<TeamMessageReceipt, TeamQueueError> {
     order_team_queue(
         store,
@@ -146,14 +150,14 @@ fn issue(
             allocation,
             mandate: &gold.mandate,
             manager: gold.mandate.lead,
-            engineer,
-            work,
+            engineer: assignment.engineer,
+            work: assignment.work,
             verified: &BTreeSet::new(),
-            attempt,
-            replaces,
+            attempt: assignment.attempt,
+            replaces: assignment.replaces,
             key: IdempotencyKey::generate(),
-            now,
-            expires_at,
+            now: assignment.now,
+            expires_at: assignment.expires_at,
         },
     )
 }
@@ -475,12 +479,14 @@ fn hierarchical_orchestration_audit() {
             &mut store,
             &gold,
             &seated,
-            store_owner,
-            store_unit.work.id,
-            None,
-            store_attempt,
-            NOW,
-            at(10_000),
+            IssuedAssignment {
+                engineer: store_owner,
+                work: store_unit.work.id,
+                replaces: None,
+                attempt: store_attempt,
+                now: NOW,
+                expires_at: at(10_000),
+            },
         )
         .unwrap(),
     );
@@ -495,12 +501,14 @@ fn hierarchical_orchestration_audit() {
             &mut store,
             &gold,
             &seated,
-            notes_owner,
-            notes.work.id,
-            None,
-            notes_attempt,
-            NOW,
-            at(30),
+            IssuedAssignment {
+                engineer: notes_owner,
+                work: notes.work.id,
+                replaces: None,
+                attempt: notes_attempt,
+                now: NOW,
+                expires_at: at(30),
+            },
         )
         .unwrap(),
     );
@@ -535,12 +543,14 @@ fn hierarchical_orchestration_audit() {
             &mut store,
             &gold,
             &seated,
-            store_owner,
-            store_unit.work.id,
-            Some(store_attempt),
-            AttemptId::generate(),
-            at(20),
-            at(10_000),
+            IssuedAssignment {
+                engineer: store_owner,
+                work: store_unit.work.id,
+                replaces: Some(store_attempt),
+                attempt: AttemptId::generate(),
+                now: at(20),
+                expires_at: at(10_000),
+            },
         ),
         Err(TeamQueueError::Store(StoreError::UnsafeTeamReassignment))
     ));
@@ -559,12 +569,14 @@ fn hierarchical_orchestration_audit() {
             &mut store,
             &gold,
             &backup,
-            api_owner,
-            notes.work.id,
-            Some(notes_attempt),
-            replacement_attempt,
-            at(30),
-            at(50),
+            IssuedAssignment {
+                engineer: api_owner,
+                work: notes.work.id,
+                replaces: Some(notes_attempt),
+                attempt: replacement_attempt,
+                now: at(30),
+                expires_at: at(50),
+            },
         )
         .unwrap(),
     );
