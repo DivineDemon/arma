@@ -1,35 +1,45 @@
 //! P14.08: graph execution runs direct units in ready-set order, keeps a
 //! failed branch from starting its dependent, lets an unrelated branch finish,
 //! retries only the failed unit, and merges then reverifies edges before a join.
+//!
+//! Cases that launch a local shell use the macOS seatbelt. Rejection before
+//! dispatch runs on every host.
 
+#[cfg(target_os = "macos")]
+use std::num::NonZeroU64;
 use std::{
     collections::HashMap,
     fs,
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroUsize},
     path::PathBuf,
     sync::Arc,
     time::Duration,
 };
 
 use arma_domain::{
-    AdapterKind, Confidence, EventPayload, EventStreamId, HandoffChanges, HandoffRevision,
-    HandoffWorkspace, ModelId, ModelRoute, NodeScheduleState, ProjectId, ProviderAccountId,
-    ProviderId, RootTaskId, Sha256Digest, StrategyNodeId, StrategyParentCaps, TaskPhase, TaskState,
-    UtcTimestamp, VerificationVerdict, WorkUnitId,
+    AdapterKind, Confidence, HandoffWorkspace, ModelId, ModelRoute, ProjectId, ProviderAccountId,
+    ProviderId, RootTaskId, Sha256Digest, StrategyNodeId, StrategyParentCaps, UtcTimestamp,
+};
+#[cfg(target_os = "macos")]
+use arma_domain::{
+    EventPayload, EventStreamId, HandoffChanges, HandoffRevision, NodeScheduleState, TaskPhase,
+    TaskState, VerificationVerdict, WorkUnitId,
 };
 use arma_engine::{
-    graph::{
-        GraphError, GraphExecution, GraphRequest, GraphTools, ReplanReason, UnitStatus,
-        execute_graph, negative_evidence_key,
-    },
-    recovery::{
-        EffectDecision, FlightInterrupt, RecoveryError, RecoveryObservation, admit_effect,
-        binding_fingerprint, reconcile,
-    },
+    graph::{GraphError, GraphExecution, GraphRequest, GraphTools, execute_graph},
+    recovery::FlightInterrupt,
     solo::{
-        AttemptAdapter, AttemptAdapterError, AttemptDisposition, AttemptStep, ExecutableCheck,
-        ScriptedAttemptAdapter,
+        AttemptAdapter, AttemptAdapterError, AttemptStep, ExecutableCheck, ScriptedAttemptAdapter,
     },
+};
+#[cfg(target_os = "macos")]
+use arma_engine::{
+    graph::{ReplanReason, UnitStatus, negative_evidence_key},
+    recovery::{
+        EffectDecision, RecoveryError, RecoveryObservation, admit_effect, binding_fingerprint,
+        reconcile,
+    },
+    solo::AttemptDisposition,
 };
 use arma_intelligence::{
     AcceptanceContract, AcceptanceCriterion, Ambiguity, ClassifyDisposition, Complexity,
@@ -45,6 +55,7 @@ use arma_runtime::{
     subprocess::{Cancellation, Limits},
     tools::ToolRegistry,
 };
+#[cfg(target_os = "macos")]
 use arma_store::{FlightKind, FlightOpen, FlightRecord};
 use arma_store::{StateDirs, Store, WorkerPoolBounds};
 use serde_json::json;
@@ -196,6 +207,7 @@ fn prepare(negative: Option<NegativeCase>) -> Ready {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn raise_attempts(graph: &mut GraphPlan, key: &str, attempts: u64) {
     let node = unit(graph, key).node_id;
     let ceiling = NonZeroU64::new(attempts).unwrap();
@@ -272,6 +284,7 @@ fn line_check(
     }
 }
 
+#[cfg(target_os = "macos")]
 fn printf_check(
     root: &ProjectRoot,
     criterion: arma_domain::AcceptanceCriterionId,
@@ -455,10 +468,12 @@ fn adapters_success(graph: &GraphPlan) -> HashMap<StrategyNodeId, Box<dyn Attemp
     adapters
 }
 
+#[cfg(target_os = "macos")]
 fn status<'a>(execution: &'a GraphExecution, key: &str) -> &'a arma_engine::graph::UnitExecution {
     execution.units.iter().find(|unit| unit.key == key).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn parent_id(store: &Store, work: WorkUnitId) -> Option<String> {
     store
         .connection()
@@ -470,6 +485,7 @@ fn parent_id(store: &Store, work: WorkUnitId) -> Option<String> {
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn attempt_rows(store: &Store, work: WorkUnitId) -> i64 {
     store
         .connection()
@@ -481,6 +497,7 @@ fn attempt_rows(store: &Store, work: WorkUnitId) -> i64 {
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn work_json(store: &Store, work: WorkUnitId) -> Option<String> {
     store
         .connection()
@@ -492,6 +509,7 @@ fn work_json(store: &Store, work: WorkUnitId) -> Option<String> {
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn schedule_state(
     store: &Store,
     root: RootTaskId,
@@ -505,6 +523,7 @@ fn schedule_state(
         .map(|record| record.state)
 }
 
+#[cfg(target_os = "macos")]
 fn top_level(ready: &Ready, execution: &GraphExecution) {
     for unit in &execution.units {
         assert!(
@@ -538,6 +557,7 @@ fn top_level(ready: &Ready, execution: &GraphExecution) {
     assert!(state.is_none());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn branch_failure_blocks_the_dependent_and_the_other_branch_runs() {
     let mut ready = prepare(None);
@@ -619,6 +639,7 @@ fn branch_failure_blocks_the_dependent_and_the_other_branch_runs() {
     top_level(&ready, &execution);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn selective_retry_reruns_only_the_failed_unit() {
     let mut ready = prepare(None);
@@ -681,6 +702,7 @@ fn selective_retry_reruns_only_the_failed_unit() {
     top_level(&ready, &execution);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn retry_stops_when_the_attempt_ceiling_is_exhausted() {
     let mut ready = prepare(None);
@@ -724,6 +746,7 @@ fn retry_stops_when_the_attempt_ceiling_is_exhausted() {
     assert!(!execution.started.contains(&node_of(&ready.graph, "M")));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn merge_reverifies_affected_edges_before_the_dependent_starts() {
     let mut ready = prepare(None);
@@ -770,6 +793,7 @@ fn merge_reverifies_affected_edges_before_the_dependent_starts() {
     top_level(&ready, &execution);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn failed_edge_reverify_replans_the_dependent() {
     let mut ready = prepare(None);
@@ -819,6 +843,7 @@ fn failed_edge_reverify_replans_the_dependent() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn negative_check_keeps_the_planned_criterion_and_blocks_the_dependent() {
     let negative = NegativeCase {
@@ -913,6 +938,7 @@ fn a_missing_negative_check_is_rejected() {
     assert!(matches!(error, GraphError::Contract));
 }
 
+#[cfg(target_os = "macos")]
 fn marked_workspace(label: &[u8]) -> HandoffWorkspace {
     HandoffWorkspace {
         revision: HandoffRevision::Unborn,
@@ -921,6 +947,7 @@ fn marked_workspace(label: &[u8]) -> HandoffWorkspace {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn method_count(store: &Store, method: &str) -> i64 {
     store
         .connection()
@@ -932,6 +959,7 @@ fn method_count(store: &Store, method: &str) -> i64 {
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn merge_flight(store: &Store, root: RootTaskId) -> FlightRecord {
     store
         .schedule_flights(root)
@@ -941,6 +969,7 @@ fn merge_flight(store: &Store, root: RootTaskId) -> FlightRecord {
         .unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn flight_open(root: RootTaskId, flight: &FlightRecord, before: &HandoffWorkspace) -> FlightOpen {
     FlightOpen {
         root_task_id: root,
@@ -955,6 +984,7 @@ fn flight_open(root: RootTaskId, flight: &FlightRecord, before: &HandoffWorkspac
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn killed_merge_is_not_reexecuted() {
     let mut ready = prepare(None);
@@ -1014,6 +1044,7 @@ fn killed_merge_is_not_reexecuted() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn visible_merge_resumes_only_when_revision_binds_the_artifact() {
     let mut ready = prepare(None);

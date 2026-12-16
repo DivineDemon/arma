@@ -423,6 +423,7 @@ fn killed_tool_is_not_reexecuted() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn visible_tool_resumes_only_when_revision_binds_the_artifact() {
     let mut ready = prepare();
