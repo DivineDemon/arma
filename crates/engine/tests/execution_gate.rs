@@ -29,11 +29,11 @@ use std::{
 use arma_domain::{
     AcceptanceCriterionId, AdapterKind, AttemptId, BillingAccountId, BillingIdentity, EventPayload,
     EventStreamId, EvidenceRequirement, EvidenceUnit, ExecutionStyle, ModelId, ModelRoute,
-    NodeDependency, NodeObservation, NodeRole, NodeScheduleState, PrerequisiteOutcome, ProjectId,
-    ProviderAccountId, ProviderId, Quantity, QuotaAdmissionClass, QuotaBucket, QuotaBudget,
-    QuotaBudgetId, QuotaCharge, QuotaReservation, QuotaScope, ReservationId, Role, RoleBudget,
-    RolePolicy, RootTaskId, ScheduleSnapshot, SchemaVersion, ScopedQuotaBucketKey, Sha256Digest,
-    StopCondition, StrategyBudget, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
+    NodeDependency, NodeRole, NodeScheduleState, PrerequisiteOutcome, ProjectId, ProviderAccountId,
+    ProviderId, Quantity, QuotaAdmissionClass, QuotaBucket, QuotaBudget, QuotaBudgetId,
+    QuotaCharge, QuotaReservation, QuotaScope, ReservationId, Role, RoleBudget, RolePolicy,
+    RootTaskId, ScheduleSnapshot, SchemaVersion, ScopedQuotaBucketKey, Sha256Digest, StopCondition,
+    StrategyBudget, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
     StrategyPlanError, StrategyScheduleError, TaskState, UsageAttribution, UtcTimestamp,
     VerificationVerdict, WorkUnitId,
 };
@@ -71,7 +71,7 @@ use std::num::NonZeroU64;
 #[cfg(target_os = "macos")]
 use arma_domain::{
     ArtifactRef, AttemptOutcome, AttemptState, EvidenceSource, HandoffChanges, HandoffRevision,
-    HandoffWorkspace, Provenance, StrategyKind, TaskPhase,
+    HandoffWorkspace, NodeObservation, Provenance, StrategyKind, TaskPhase,
 };
 #[cfg(target_os = "macos")]
 use arma_engine::{
