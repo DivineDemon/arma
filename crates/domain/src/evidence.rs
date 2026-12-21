@@ -5,6 +5,7 @@ use crate::{AttemptId, ModelRoute, ProviderAccountId, SessionId, UtcTimestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum Confidence {
     Low,
     Medium,
@@ -13,6 +14,7 @@ pub enum Confidence {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum EvidenceSource {
     ProviderReported,
     LocallyMeasured,
@@ -20,6 +22,7 @@ pub enum EvidenceSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Provenance {
     pub source: EvidenceSource,
     /// Supported interface or local measurement method that produced the observation.
@@ -51,6 +54,7 @@ impl<T> Measurement<T> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Observation<T> {
     pub measurement: Measurement<T>,
     pub provenance: Provenance,

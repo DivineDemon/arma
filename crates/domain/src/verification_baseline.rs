@@ -18,7 +18,9 @@
 //!
 //! Judgment covers the repair observations plus every bound check and every
 //! acceptance check. The record has no field for private reasoning. Command
-//! execution, resource limits, and artifact hashes are later work.
+//! execution, resource limits, and artifact hashes are
+//! [`crate::judge_verification_run`]. Machine assertions and verify-skill
+//! drives are [`crate::judge_acceptance`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -479,7 +481,7 @@ pub fn judge_baseline_repair(
         }
     }
 
-    let acceptance = judge_acceptance(baseline, &before, &after);
+    let acceptance = judge_baseline_acceptance(baseline, &before, &after);
     let regressions_rechecked = judge_bindings(baseline, &after);
     let environment_matches =
         constraint_map(&baseline.environment) == constraint_map(&repair_environment);
@@ -789,7 +791,7 @@ fn classify(before: Option<&ObservedOutcome>, after: &ObservedOutcome) -> CheckC
     }
 }
 
-fn judge_acceptance(
+fn judge_baseline_acceptance(
     baseline: &VerificationBaseline,
     before: &BTreeMap<&str, &ObservedOutcome>,
     after: &BTreeMap<&str, &ObservedOutcome>,

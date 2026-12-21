@@ -6,6 +6,7 @@ use crate::{ArtifactRef, Confidence, MemoryId, ProjectId, RootTaskId, UtcTimesta
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum MemoryScope {
     Project,
     Task { task: RootTaskId },
@@ -13,6 +14,7 @@ pub enum MemoryScope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
 pub enum MemoryKind {
     Fact,
     Constraint,
@@ -24,6 +26,7 @@ pub enum MemoryKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryEvidence {
     pub artifact: ArtifactRef,
     pub start: u64,
@@ -32,6 +35,7 @@ pub struct MemoryEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryRecord {
     pub id: MemoryId,
     pub project: ProjectId,

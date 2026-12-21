@@ -25,3 +25,34 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# Debug output grew back to 30 GB in eleven days: 15 GB of incremental
+# sessions and 9 GB of dSYM files for this workspace's own crates.
+# Line tables keep file:line in panics. Dependencies stay optimized
+# and carry no debuginfo. Incremental sessions are off so old copies
+# cannot pile up again.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "off"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.dev.build-override]
+debug = false
+opt-level = 1
+
+[profile.test]
+debug = "line-tables-only"
+split-debuginfo = "off"
+incremental = false
+
+[profile.test.package."*"]
+debug = false
+opt-level = 1
+
+[profile.test.build-override]
+debug = false
+opt-level = 1

@@ -20,10 +20,13 @@
 //! submitted failure blocks even when that check was outside the required set.
 //! Omitting a check the policy did not require does not.
 //!
-//! The record has no field for private reasoning. Command execution and review
-//! assignment are later work. Baseline capture before edits is
-//! [`crate::capture_verification_baseline`]. This module decides which proof
-//! is required and which submissions count.
+//! The record has no field for private reasoning. Command execution is
+//! [`crate::judge_verification_run`]. Acceptance criteria are
+//! [`crate::judge_acceptance`]. Coverage is [`crate::judge_coverage_trace`].
+//! Independent review is [`crate::judge_verification_review`]. Failure
+//! classification and repair routing are [`crate::judge_failure_repair`].
+//! Baseline capture before edits is [`crate::capture_verification_baseline`].
+//! This module decides which proof is required and which submissions count.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -189,7 +192,8 @@ impl fmt::Display for VerificationCheck {
 /// Proof classes a check may cite.
 ///
 /// [`Self::ManualObservation`] is recognized so a caller can submit it, and
-/// no required check admits it. Inaccessible manual proof is later work.
+/// no required check admits it. A genuinely inaccessible criterion is
+/// [`crate::judge_acceptance`], and that outcome is not a pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationEvidenceClass {

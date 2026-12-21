@@ -51,6 +51,15 @@ fn capacity(window: u64, compaction: Option<u64>, headroom: u64) -> PromptCapaci
 }
 
 #[test]
+fn default_thresholds_are_the_initial_policy() {
+    let thresholds = PromptBudgetThresholds::DEFAULT;
+    assert_eq!(thresholds.warn_basis_points, 7_000);
+    assert_eq!(thresholds.prepare_basis_points, 8_000);
+    assert_eq!(thresholds.hard_safe_basis_points, 9_000);
+    assert_eq!(PromptBudgetThresholds::default(), thresholds);
+}
+
+#[test]
 fn reserves_output_reasoning_and_tool_capacity_against_window() {
     let estimate = estimate(Measurement::Exact { value: 50 });
     let plan = plan_prompt_budget(PromptBudgetRequest {

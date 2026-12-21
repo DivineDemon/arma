@@ -1,0 +1,28 @@
+{
+  "parent": "edf53cf4d3ec4c420f98fb0a9f421838ae6bc66d",
+  "arms": {
+    "A": "eb965f9362c14056549e8b5d50dc767af1ee72b0",
+    "B": "a4d52b6b36d9aae841d875b1d772338614b3e24c",
+    "C": "4ae2b1f35aa97f2b77fb0f5765d0a0ee7a17034a"
+  },
+  "sessions": [
+    {"id": "std-a-1", "arm": "A", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-a-1"},
+    {"id": "std-a-2", "arm": "A", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-a-2"},
+    {"id": "std-a-3", "arm": "A", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-a-3"},
+    {"id": "sem-a-1", "arm": "A", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-a-1"},
+    {"id": "sem-a-2", "arm": "A", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-a-2"},
+    {"id": "sem-a-3", "arm": "A", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-a-3"},
+    {"id": "std-b-1", "arm": "B", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-b-1"},
+    {"id": "std-b-2", "arm": "B", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-b-2"},
+    {"id": "std-b-3", "arm": "B", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-b-3"},
+    {"id": "sem-b-1", "arm": "B", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-b-1"},
+    {"id": "sem-b-2", "arm": "B", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-b-2"},
+    {"id": "sem-b-3", "arm": "B", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-b-3"},
+    {"id": "std-c-1", "arm": "C", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-c-1"},
+    {"id": "std-c-2", "arm": "C", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-c-2"},
+    {"id": "std-c-3", "arm": "C", "task": "alpha", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Astd-c-3"},
+    {"id": "sem-c-1", "arm": "C", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-c-1"},
+    {"id": "sem-c-2", "arm": "C", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-c-2"},
+    {"id": "sem-c-3", "arm": "C", "task": "beta", "thread": "thread:delegated-task:command%3Amcp%3A43b08722-3d78-443c-b27a-2ce06cb4cc3e%3Adelegate-task%3Asem-c-3"}
+  ]
+}

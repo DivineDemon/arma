@@ -12,6 +12,10 @@ const MAX_DIMENSIONS: usize = 512;
 const MAX_INDEX_DOCUMENTS: i64 = 4_096;
 const MAX_TRAINING_EXAMPLES: usize = 512;
 const MAX_EXAMPLE_BYTES: usize = 512;
+const MAX_TOKENS_PER_EXAMPLE: usize = 32;
+const EXCERPT_PREFIX_CHARS: u32 = 320;
+const MIN_COSINE: f32 = 0.45;
+const MAX_SCORE_BOOST: f32 = 8.0;
 
 /// A trusted, in-process embedder. It receives query text and excerpts from
 /// granted collections. Return `None` when the input has no representation.
@@ -36,7 +40,7 @@ impl DistributionalEmbedder {
         }
         let mut vocabulary = HashMap::new();
         for example in examples {
-            let tokens: Vec<_> = terms(example).take(32).collect();
+            let tokens: Vec<_> = terms(example).take(MAX_TOKENS_PER_EXAMPLE).collect();
             let contexts: Vec<_> = tokens
                 .iter()
                 .map(|token| usize::from(Sha256::digest(token.as_bytes())[0]))
@@ -92,12 +96,12 @@ pub(crate) fn semantic_scores(
     // The flat index has the lifetime of this read transaction. Only granted
     // excerpts reach the embedder, and row IDs are resolved in the same snapshot.
     let mut statement = connection.prepare(
-        "SELECT rowid, substr(body, 1, 320)
+        "SELECT rowid, substr(body, 1, ?3)
          FROM search_documents
          WHERE collection IN (SELECT value FROM json_each(?1)) AND body <> ''
          LIMIT ?2",
     )?;
-    let mut rows = statement.query((grants, MAX_INDEX_DOCUMENTS + 1))?;
+    let mut rows = statement.query((grants, MAX_INDEX_DOCUMENTS + 1, EXCERPT_PREFIX_CHARS))?;
     let mut index = Vec::new();
     let mut scanned = 0;
     while let Some(row) = rows.next()? {
@@ -118,7 +122,8 @@ pub(crate) fn semantic_scores(
         .into_iter()
         .filter_map(|(rowid, vector)| {
             let cosine: f32 = vector.iter().zip(&query_vector).map(|(a, b)| a * b).sum();
-            (cosine >= 0.45).then(|| (rowid, (8.0 * cosine.min(1.0)).round() as u8))
+            (cosine >= MIN_COSINE)
+                .then(|| (rowid, (MAX_SCORE_BOOST * cosine.min(1.0)).round() as u8))
         })
         .collect();
     Ok(Some(serde_json::to_string(&scores)?))
@@ -156,4 +161,29 @@ fn terms(text: &str) -> impl Iterator<Item = String> + '_ {
                     | "with"
             )
         })
+}
+
+#[cfg(test)]
+mod contracts {
+    use super::{
+        DIMENSIONS, EXCERPT_PREFIX_CHARS, MAX_DIMENSIONS, MAX_EXAMPLE_BYTES, MAX_INDEX_DOCUMENTS,
+        MAX_SCORE_BOOST, MAX_TOKENS_PER_EXAMPLE, MAX_TRAINING_EXAMPLES, MIN_COSINE,
+    };
+
+    #[test]
+    fn retrieval_limits_are_the_implementation() {
+        assert_eq!(DIMENSIONS, 256);
+        assert_eq!(MAX_DIMENSIONS, 512);
+        assert_eq!(MAX_INDEX_DOCUMENTS, 4_096);
+        assert_eq!(MAX_TRAINING_EXAMPLES, 512);
+        assert_eq!(MAX_EXAMPLE_BYTES, 512);
+        assert_eq!(MAX_TOKENS_PER_EXAMPLE, 32);
+        assert_eq!(EXCERPT_PREFIX_CHARS, 320);
+        assert_eq!(MIN_COSINE, 0.45_f32);
+        assert_eq!(MAX_SCORE_BOOST, 8.0_f32);
+        assert_eq!(
+            MAX_INDEX_DOCUMENTS as usize * MAX_DIMENSIONS * std::mem::size_of::<f32>(),
+            8 * 1024 * 1024
+        );
+    }
 }

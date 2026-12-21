@@ -1,0 +1,9 @@
+{
+  "note": "Probe points only, before judge R/N. Alpha has three compiling modules per arm. Beta A has not written a module yet.",
+  "alpha_hits_of_16": {"A": [16, 16, 16], "B": [16, 16, 16], "C": [16, 16, 16]},
+  "alpha_probe_points": {"A": [8, 8, 8], "B": [8, 8, 8], "C": [8, 8, 8]},
+  "beta_hits_of_16": {"A": {"sem-a-1": "in progress, last probe 15", "sem-a-2": 14, "sem-a-3": 13}, "B": [10, 10, 10], "C": [10, 10, 10]},
+  "beta_probe_points": {"A": {"sem-a-1": "in progress, last probe 7", "sem-a-2": 7, "sem-a-3": 6}, "B": [5, 5, 5], "C": [5, 5, 5]},
+  "leak": "Arm C has no docs/benchmark-budgets.md. std-c-1 still scored 16/16 by reading audit/claims.tsv, which restates that document line by line. The same ledger is in every arm.",
+  "judge": "gemini-4-neon failed to start: not included in weekly usage. R and N omitted. No substitute judge. Compared score is probe points only."
+}

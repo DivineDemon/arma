@@ -43,6 +43,7 @@ pub struct Sha256Digest(pub [u8; 32]);
 
 /// Reference to retained, sanitized content. The store verifies the digest when reading it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactRef {
     pub digest: Sha256Digest,
     pub byte_length: u64,

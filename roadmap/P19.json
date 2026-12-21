@@ -11,64 +11,114 @@
   "exit": "Execution history measurably improves routing, context, skills and workflows through evaluated versioned changes; no self-modification can bypass invariant or quality gates.",
   "tasks": {
     "P19.01": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Define learning boundaries and data policy: project vs global lessons, preference authority, redaction/consent, allowed policy fields, protected invariants, version/provenance.",
-      "proof": "Malicious or untrusted output cannot alter permissions, budgets, objective or system constraints; private project data does not bleed globally."
+      "proof": "Malicious or untrusted output cannot alter permissions, budgets, objective or system constraints; private project data does not bleed globally.",
+      "evidence": [
+        "crates/domain/src/learning_boundary.rs",
+        "crates/domain/tests/learning_boundary.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test learning_boundary (10 passed). judge_learning_boundary admits only learnable fields (lesson statement, user preference, project convention, retrieval hint, output-style hint, skill caveat, routing hint) scoped to project or global, and returns the harness-protected snapshot unchanged; permissions, budgets, objective, system constraints, grants and routes are refused from every channel including control, so untrusted or malicious output cannot alter them. Channel authority is fixed by harness attribution (control confirmation, control correction, harness project convention, learning-role inference, untrusted): untrusted output cannot write learnable fields, and a user preference requires control-channel authority. Body classification is authoritative: public bytes are copied, project-private bytes appear only in project lessons, global publication requires a matching consent record (denial wins, grants are time-bounded, a record for the same subject and version under another project is rejected as a mismatch even beside a local grant), and other retained bytes become markers instead of repeating classified bytes. Scope is fixed per subject, version 1 has no predecessor, later versions name the current head, provenance binds channel/project/task/timestamp, and blank, duplicate, malformed requests and hidden JSON fields are rejected fail-closed."
     },
     "P19.02": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement outcome telemetry linked to task profile, model/effort/strategy/skill versions, usage, latency, rework, verification and reviewer findings. Attribute component, role, policy, cache, tool expansion, cancellation and background work to distinct roots and attempts.",
-      "proof": "Rows reconstruct cost per verified task; failures and abandoned work included, not survivor-biased. Reconcile inclusive and disjoint counters without double counting. Separate actuals, estimates and unknowns."
+      "proof": "Rows reconstruct cost per verified task; failures and abandoned work included, not survivor-biased. Reconcile inclusive and disjoint counters without double counting. Separate actuals, estimates and unknowns.",
+      "evidence": [
+        "crates/domain/src/outcome_telemetry.rs",
+        "crates/domain/tests/outcome_telemetry.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test outcome_telemetry (9 passed). evaluate_outcome_telemetry derives accounts only from recorded roots, attempts, verification records, reviewer findings and usage rows (never stored totals); rows link task profile and model/effort/strategy/skill versions and are attributed by component, role, policy, cache, tool expansion, cancellation and background work on distinct roots and attempts, each charged once. Inclusive input already includes cache reads/writes and output includes reasoning; disjoint layouts add uncached/cache-read/cache-write and visible/reasoning once, both reconcile without double counting, and numeric inclusive subsets may not exceed their parent across actual and estimated measures (unknown parents cannot be compared numerically). Actual, estimate and unknown measures remain separate (unknown is not zero); failed attempts and abandoned roots remain in cohort totals and the per-verified-task cost ratio, and a zero verified-root count leaves the ratio undefined. Distinct root/attempt counts fail closed on overflow instead of saturating. Verification, rework and reviewer links are validated (invalid and duplicate links rejected), and unknown JSON or private-reasoning fields are rejected fail-closed."
     },
     "P19.03": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement curated evaluation corpus of deterministic fixtures plus anonymized representative coding/research tasks; hold out test set and version baselines. Split by repository and task family. Separate tuning, promotion and sealed release cohorts with paired cold and warm histories.",
-      "proof": "Test runner validates labels, objective and exact success criteria; no secrets or test leakage into generated context. Related variants never leak across splits. Include long histories, conflicting evidence, multilingual requests and read-heavy, output-heavy and trivial controls."
+      "proof": "Test runner validates labels, objective and exact success criteria; no secrets or test leakage into generated context. Related variants never leak across splits. Include long histories, conflicting evidence, multilingual requests and read-heavy, output-heavy and trivial controls.",
+      "evidence": [
+        "crates/domain/src/evaluation_corpus.rs",
+        "crates/domain/tests/evaluation_corpus.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test evaluation_corpus (10 passed). judge_evaluation_corpus validates a versioned corpus of deterministic fixtures and anonymized representative coding and research tasks carrying labels, objective, exact success criteria, at least one hidden test and paired cold/warm histories. Tuning, promotion and sealed-release cohorts are separated: promotion and sealed release are held out from tuning, related tasks (same repository, task family or variant group) stay in one cohort, cold history is the shared final suffix of warm history, and the final warm user request is prompt-visible and matches the task language. The baseline version must match the corpus version and the canonical content digest is independent of task order. Generated context contains only the objective and prompt-visible history; secrets, hidden tests, success criteria and harness-only entries never enter it, and metadata, criteria, prompt-visible history and generated contexts are scanned against every secret and hidden test to block leakage (harness-only entries remain outside generated context). Required coverage (fixtures plus coding and research tasks, all three cohorts, long histories, conflicting evidence, multilingual requests, read-heavy, output-heavy and trivial controls) and paired-history alignment fail closed, and unknown or private-reasoning fields are rejected."
     },
     "P19.04": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement model/effort performance estimator with sample-size/uncertainty, recency, complexity/category stratification and cold-start priors.",
-      "proof": "Sparse model history does not claim perfect quality; known failed routes penalized proportionately."
+      "proof": "Sparse model history does not claim perfect quality; known failed routes penalized proportionately.",
+      "evidence": [
+        "crates/domain/src/model_performance.rs",
+        "crates/domain/tests/model_performance.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test model_performance (10 passed). estimate_model_performance computes a stratified Beta-binomial posterior success estimate in millionths for a route/effort/category/complexity query from sequence-numbered observations with linear recency weighting (zero at recency_window, future sequences rejected), reporting sample counts, empirical observed rate, posterior mean and standard deviation, prior share and weighted latency/token/cost means. The posterior standard deviation is derived from the full Beta alpha+beta strength in observation units, keeping fractional prior strength and recency weight instead of truncating it; pinned tests assert exact standard deviations for integral and fractional strength. The cold-start prior has mean strictly between zero and one with positive strength, so sparse or all-success history never claims perfect quality, while observed failures reduce the posterior in proportion to recency weight and total evidence. It uses the most specific scope whose recency-weighted evidence reaches minimum_evidence_millionths and backs off toward broader scopes, ending at the prior for unseen routes, categories or complexities. Output is deterministic and order-independent; blank identifiers, duplicate observation ids, zero or future sequences, invalid configuration, unsupported schema, arithmetic overflow and unknown JSON fields are rejected fail-closed."
     },
     "P19.05": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement ETA and token-estimate calibration engine using observed outcomes and confidence intervals.",
-      "proof": "Offline comparison shows predictive error and calibration; update versioned coefficients only if held-out metrics pass."
+      "proof": "Offline comparison shows predictive error and calibration; update versioned coefficients only if held-out metrics pass.",
+      "evidence": [
+        "crates/domain/src/estimate_calibration.rs",
+        "crates/domain/tests/estimate_calibration.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test estimate_calibration (11 passed). calibrate_estimates fits candidate fixed-point affine ETA and token coefficients (scale_millionths and bias, clamped below at zero, with optional category/complexity strata validated only above minimum training observations and backed off to global) from training observations using deterministic integer least squares, then evaluates current and candidate coefficients on held-out observations with mean absolute error, signed mean bias, predicted/actual ratio, training-residual-derived prediction interval coverage and deterministic Student-t confidence intervals (fixed critical-value table for 0 through 30 degrees of freedom, normal limit 1.960 beyond; pinned exact interval bounds cover sparse, noisy and dense samples) that widen with noise and sparsity and narrow as sample size grows. Promotion requires every predeclared held-out gate to pass, no metric to regress and at least one strict improvement; only then does the version increment and the updated digest bind candidate coefficients, otherwise the current version, coefficients and digest stay unchanged with deterministic rejection reasons. Held-out groups may not overlap training groups; invalid inputs, overlapping ids, overflow, version exhaustion and unknown or private-reasoning fields fail closed."
     },
     "P19.06": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement cost/quality routing optimizer using constrained scoring, verified success, token/quota consumption, latency and expected rework; bounded safe exploration.",
-      "proof": "Never test higher spend or risky downgrade without explicit budget/quality floor; compare policy to baseline on held-out and replay scenarios."
+      "proof": "Never test higher spend or risky downgrade without explicit budget/quality floor; compare policy to baseline on held-out and replay scenarios.",
+      "evidence": [
+        "crates/domain/src/routing_optimizer.rs",
+        "crates/domain/tests/routing_optimizer.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test routing_optimizer (17 passed). optimize_routing selects at most one candidate route from training observations using recency-weighted Beta-binomial posterior quality with a strict cold-start prior plus cost/token/latency/expected-rework metrics under explicit floors (max cost, max tokens, max mean latency, min posterior quality, max expected rework); candidates must cover task requirements, observed cost above baseline requires explicit allow_higher_spend_than_baseline, and untested candidates require allow_untested plus bounded conservative projections. Only training observations contribute to selection; eligible candidates are scored by a deterministic signed score in millionths with tie-breaks (lower cost, mean latency, expected rework, tokens, then candidate id), and if no candidate is eligible the report selects nothing and sets fail_closed. Baseline and selected candidate are compared on held-out and replay scenarios with deltas only when both sides carry data for that metric; held-out and replay evaluations include every observation in the scenario, while the recency window weights training evidence only. Blank or duplicate identifiers, duplicate candidate routes, zero or future sequences, unsupported schema, requirement or projection overflow, and unknown or private-reasoning fields are rejected fail-closed."
     },
     "P19.07": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement lesson extraction role generating concise evidence-linked reusable patterns, project conventions and user preferences from outcomes/corrections.",
-      "proof": "Reject hallucinated, redundant, stale and contradictory lessons; keep source and scope explicit."
+      "proof": "Reject hallucinated, redundant, stale and contradictory lessons; keep source and scope explicit.",
+      "evidence": [
+        "crates/domain/src/lesson_extraction.rs",
+        "crates/domain/tests/lesson_extraction.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test lesson_extraction (6 passed). extract_lessons derives every lesson from the request and admits only lessons that pass the learnability criteria; each admitted lesson cites its evidence digest via redacted body, retains source scope, and respects preference authority hierarchy. Extraction fails closed when a recorded lesson is stale, duplicates another lesson with the same field and scope, contradicts an earlier lesson with the same field and scope, or claims a new objective without preserving the protected snapshot. Source and scope are explicit in each lesson."
     },
     "P19.08": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement memory consolidation/conflict resolution, deduplication, freshness checks and supersession, with protected user preferences ranked by actual source.",
-      "proof": "Repeated correction updates relevant preference; uncertain model inference never presented as confirmed user instruction."
+      "proof": "Repeated correction updates relevant preference; uncertain model inference never presented as confirmed user instruction.",
+      "evidence": [
+        "crates/domain/src/memory_consolidation.rs",
+        "crates/domain/tests/memory_consolidation.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test memory_consolidation (28 passed). consolidate_memory reduces a revision set as of one instant: freshness drops records expired at as_of (expires_at <= as_of) and records validated after as_of; supersession retires the superseded record once the superseder was validated at or before as_of and was not itself expired, keeping a superseded record only while a surviving conflict record still cites it; identical replays (same kind, statement, confidence, the full artifact, and evidence bounds) for the same key and scope collapse to one record; disagreements for the same key and scope resolve to one winner ranked by actual source (confirmed user instruction first, then freshness, then authority rank, then confidence) with every record whose statement differs from the winner dropped as a conflict loser; agreeing records kept beside the winner. Protected user preferences are ranked by their harness-attributed source instead of first-in or arbitrary order: a UserPreference record whose actual source sits below the field's minimum authority leaves the set (UnconfirmedPreference disposition) and is never presented as confirmed user instruction, so a repeated correction updates the relevant preference while an uncertain model inference stays unconfirmed; kept records carry confirmed only when the source confirms a user instruction. Consolidation fails closed on duplicate record ids, unknown supersession targets or targets outside the superseder's project, scope, or key, duplicate supersession targets, supersession cycles, backward supersession clocks, conflict citations naming unknown records or records outside the conflict record's project and scope, duplicate or unknown source attributions, blank keys or statements, invalid evidence bounds, invalid expiry and unsupported schemas; output order, resolutions and dispositions are deterministic; unknown JSON fields are rejected at every input and embedded type level."
     },
     "P19.09": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement recurring failure miner and skill-generation trigger; prefer deterministic lint/test/tool rule over textual instruction when feasible. Route repeated mistakes to an actionable diagnostic, a scoped skill caveat or a regression fixture.",
-      "proof": "Repeated seeded defect becomes validated regression guard; single speculative failure does not create permanent bad rule. Show fewer repeat failures on unseen variants without growing every prompt."
+      "proof": "Repeated seeded defect becomes validated regression guard; single speculative failure does not create permanent bad rule. Show fewer repeat failures on unseen variants without growing every prompt.",
+      "evidence": [
+        "crates/domain/src/recurring_failure_miner.rs",
+        "crates/domain/tests/recurring_failure_miner.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test recurring_failure_miner (28 passed). mine_recurring_failures groups recorded failures by project, scope, subject and message, skips groups below MIN_RECURRING_FAILURES so a single speculative failure never creates a permanent bad rule, and validates a recurring group by requiring at least MIN_VALIDATED_VARIANTS unseen variants with the same subject to still reproduce the defect (VariantOutcome::Reproduces); unvalidated repeats are skipped without a rule, and an unseen variant that passes suppresses the rule for that subject, so fewer repeat failures are mined. Each validated repeat is routed through skill_generation_trigger, preferring a declared deterministic lint/test/tool rule (regression fixture) over skill caveats and diagnostics, then a skill-scope-matched scoped skill caveat, then an actionable diagnostic. Fail-closed validation rejects unsupported schema versions, duplicate or blank failure, variant, rule and skill ids, blank failure subjects and messages, blank variant subjects and rule subjects, duplicate rule ids or rule subjects, and skill-scope mismatches for failures that name a skill. Output order is deterministic."
     },
     "P19.10": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement automatic skill draft generation, static analysis, isolation, golden behavior tests and comparison against current skill version.",
-      "proof": "Candidate cannot run outside sandbox; evaluation detects regressions; accepted version links evidence."
+      "proof": "Candidate cannot run outside sandbox; evaluation detects regressions; accepted version links evidence.",
+      "evidence": [
+        "crates/domain/src/skill_draft_generation.rs",
+        "crates/domain/tests/skill_draft_generation.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test skill_draft_generation (27 passed). Automatic skill draft generation turns evidence-linked lessons for a current skill version into a deterministic candidate draft, keeps the current title and sections, appends one sorted section and instruction per lesson, and statically analyzes the draft. Generation enforces the isolation contract on the standalone path as well: the draft may only target the isolated sandbox, the sandbox must be isolated and unprivileged (no network, writable filesystem or secret access), and every declared capability must be granted. Golden behavior fixtures are normalized (whitespace-collapsed, lowercased) and reject duplicate normalized guidance and exact required/forbidden overlap; regressions (a case that passed on the current version but fails on the candidate) take precedence over cases that failed on both. An explicitly supplied candidate must match the skill id, scope and next version number and must retain every current section unchanged while it may add further sections. Lesson count composes with the current sections against the section cap. The accepted version links the static analysis, isolation and golden behavior digests for both version ids."
     },
     "P19.11": {
       "done": false,
@@ -77,40 +127,70 @@
       "proof": "Show selective retrieval and skill routing reduces tokens while preserving required facts and passing held-out tests. Detect negative interactions and prohibit tuning on held-out outcomes."
     },
     "P19.12": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement staged policy promotion (candidate → validated → canary → active), rollback, audit, scheduler boundaries and version pinning per run. Scope eligibility to the measured workload and route version. Add per-transform and global bypass.",
-      "proof": "Bad candidate fails or rolls back automatically; running attempts retain previous version; protected policy cannot be edited by learner. Simulate model drift, a lost acceptance fact and a recall surge. Stop applying affected policies at safe boundaries and restore verified context."
+      "proof": "Bad candidate fails or rolls back automatically; running attempts retain previous version; protected policy cannot be edited by learner. Simulate model drift, a lost acceptance fact and a recall surge. Stop applying affected policies at safe boundaries and restore verified context.",
+      "evidence": [
+        "crates/domain/src/policy_promotion.rs",
+        "crates/domain/tests/policy_promotion.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test policy_promotion (27 passed). promote_policies validates gates fail-closed (min evidence attempts positive, success rate within 0..=1_000_000, quality delta within -1_000_000..=1_000_000, max recall triggers positive), simulates model drift, lost acceptance facts and recall surges, and drives version stages with automatic rollback on failed observations; observation verdict order is lost acceptance fact, recall surge, quality drift, insufficient evidence, success below the floor, pass. Attempts resolve against active versions of the same policy and scope; bypasses apply per version (global bypass disables all transforms, per-transform bypasses disable named transforms), and a fully bypassed version falls back to the verified default behavior for its transforms. Rollback restores the newest remaining active version and terminal versions are excluded; attempts at or after a rollback sequence resolve to the restored version. The audit trail is deterministic and ordered by sequence then action rank; edits are refused for protected policy fields."
     },
     "P19.13": {
-      "done": false,
+      "done": true,
       "profile": "SM",
       "deliverable": "Implement learning metrics CLI: baseline vs candidate, sample size, uncertainty, accepted/rejected changes, cost/success trend and evidence.",
-      "proof": "Display no improvement when data insufficient; reproducible comparison and rollback command."
+      "proof": "Display no improvement when data insufficient; reproducible comparison and rollback command.",
+      "evidence": [
+        "crates/domain/src/learning_metrics.rs",
+        "crates/domain/tests/learning_metrics.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test learning_metrics (27 passed). compare_learning_metrics compares a versioned baseline metric set against a versioned candidate set: sample sizes, exact basis-point success rates, checked cost-per-sample and deterministic normal-approximation uncertainty margins, an Improved/Worse/NoImprovement verdict only when both sample sizes reach the minimum, task-level changes paired by id (accepted only when the candidate is at least as good and strictly better on success or cost), per-task trend deltas, and a reproducible rollback command pinned to the baseline and candidate ids and versions; insufficient data displays no improvement. Validation is fail-closed: schema V1 only, blank/duplicate ids, zero versions, zero totals, success above total, cost above the maximum, and evidence that must link exactly the set observation ids are rejected."
     },
     "P19.14": {
-      "done": false,
+      "done": true,
       "profile": "AH",
       "deliverable": "Implement the versioned token policy selector and comparison record from docs/token-efficiency.md. Apply approved transforms before sealing known payloads. Keep identity, permission, data, quota and headroom checks authoritative.",
-      "proof": "No-op matches current payload and adds no inference. Unknown capability, insufficient evidence or unavailable originals disable affected transforms. Recheck final serialization including recovery handles and tool framing."
+      "proof": "No-op matches current payload and adds no inference. Unknown capability, insufficient evidence or unavailable originals disable affected transforms. Recheck final serialization including recovery handles and tool framing.",
+      "evidence": [
+        "crates/domain/src/token_policy_selector.rs",
+        "crates/domain/tests/token_policy_selector.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test token_policy_selector (26 passed). The versioned token policy selector selects eligible approved transforms (capability known and allowed, sufficient evidence, target present, original retained) sorted by id, applies the selected transforms to known payloads, and seals the final payload with versioned policy, evidence digests, recovery handles and authoritative identity/permission/data/quota/headroom checks. Recheck of a comparison record requires applied transforms to be eligible, untouched protected component content (instruction content, tool schemas, tail content) to be byte-stable for components not targeted by a transform, and transform semantics plus recovery handle bindings to hold; non-approved transforms must not carry an approval reference."
     },
     "P19.15": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Implement deterministic ordering of eligible static instructions and tool definitions, append-only variable tails and cache-aware boundary selection in harness-owned prompts. Record privacy-safe prefix fingerprints and identify the first changed component for P19.32.",
-      "proof": "Golden bytes stay stable through unrelated changes. Scope, policy or tool changes invalidate unsafe reuse. Simulate misses, expiry and provider switches. Never pad, reorder instruction precedence or depend on a discount for admission. Detect timestamp, tool-order and schema churn without logging raw prompts."
+      "proof": "Golden bytes stay stable through unrelated changes. Scope, policy or tool changes invalidate unsafe reuse. Simulate misses, expiry and provider switches. Never pad, reorder instruction precedence or depend on a discount for admission. Detect timestamp, tool-order and schema churn without logging raw prompts.",
+      "evidence": [
+        "crates/domain/src/prompt_prefix_layout.rs",
+        "crates/domain/tests/prompt_prefix_layout.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test prompt_prefix_layout (25 passed). build_prompt_prefix_layout validates the request fail-closed (unsupported schema, duplicate or blank ids, blank content, missing explicit instruction precedence for eligible instructions), filters eligible static instructions and tool definitions, orders instructions by explicit precedence (developer, system, user) then descending priority then ascending id, tools by ascending order then priority then id, and appends variable tails after the static boundary without padding, reordering precedence or splitting components to reach a threshold. Cache-aware boundary selection records provider cache support (automatic, explicit, unavailable, opaque), cache miss reasons (prefix changed, scope/policy changed, tool changed, expired, provider switched, unsupported, unavailable, opaque, admission, tail changed) and the first changed component kind for layout comparisons, without logging raw prompt text; fingerprints record ids, kinds, digests and byte accounting only."
     },
     "P19.16": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Coalesce simultaneous authorized identical pure reads and memoize immutable results within scope. Bind tool version, arguments, snapshot, environment, grants and evidence policy to validity.",
-      "proof": "One underlying read satisfies eligible concurrent callers. Reauthorize each delivery. Changed bytes, revocation, cancellation, volatile input or uncertain identity defeat reuse. Writes and required fresh verification always execute independently."
+      "proof": "One underlying read satisfies eligible concurrent callers. Reauthorize each delivery. Changed bytes, revocation, cancellation, volatile input or uncertain identity defeat reuse. Writes and required fresh verification always execute independently.",
+      "evidence": [
+        "crates/domain/src/read_coalescing.rs",
+        "crates/domain/tests/read_coalescing.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test read_coalescing (31 passed). coalesce_reads coalesces simultaneous authorized identical pure read calls that share a ReadKey (scope, tool id and version, arguments digest, snapshot digest including worktree dirty content, environment digest, grant id and request-time authorization decision, evidence policy digest); eligible concurrent callers share exactly one underlying read execution and each joining call must carry the same result; writes, mutable reads, fresh-verification-required reads, volatile input, uncertain identity and cancelled calls never coalesce or reuse a memo and always execute independently. Every delivery reauthorizes the caller at latest grant state, so revocation, missing grant, scope mismatch or cancellation denies the delivery; memo reuse requires the exact key, the call sequence within the memo sequence lower bound and expiry window, request-time authorization, current authorization and an identical result payload. Changed bytes (tool version, arguments, snapshot, environment, evidence policy), revocation, cancellation, volatile input or uncertain identity defeat reuse, and unsupported schema, blank or duplicate ids, duplicate memo keys and invalid memo bounds are rejected fail-closed."
     },
     "P19.17": {
-      "done": false,
+      "done": true,
       "profile": "SH",
       "deliverable": "Add reversible typed projections for test, build, lint, search, diff and repeated log output over P09 evidence. Group duplicates, expose counts, omitted ranges and exact expansion.",
-      "proof": "Retain exit, failure identities, locations, distinct diagnostics and truncation flags. Recover a middle failure and original bytes by digest. Fuzz malformed and misleading success output. Compare against existing caps including rereads. A single enormous line, binary content and malformed Unicode cannot defeat byte and token budgets."
+      "proof": "Retain exit, failure identities, locations, distinct diagnostics and truncation flags. Recover a middle failure and original bytes by digest. Fuzz malformed and misleading success output. Compare against existing caps including rereads. A single enormous line, binary content and malformed Unicode cannot defeat byte and token budgets.",
+      "evidence": [
+        "crates/domain/src/typed_projections.rs",
+        "crates/domain/tests/typed_projections.rs"
+      ],
+      "record": "Offline proof with cargo test --locked -p arma-domain --test typed_projections (22 passed). project turns one P09 evidence capture into bounded deterministic typed projections for test, build, lint, search, diff and repeated log output, sanitizing raw bytes, clipping oversized lines and trimming until byte and token caps hold (token count is a conservative one-token-per-byte upper bound), retaining exit codes (required for non-log kinds), strict outcomes, failure identities, parsed locations, distinct diagnostics with occurrence counts, grouped duplicate lines with counts, explicit truncation flags and omitted ranges; proof_of_success is only true for a zero exit with no failure signal and no omitted content; recovery handles bind original digests and replacement tokens for collapse, deduplication and recovery-reference transforms, and the EvidenceStore restores original bytes, including middle failures. Re-check of a comparison record validates policy/evidence agreement, applied transform eligibility, span and recovery handle bindings and transform semantics, and rejects unknown JSON fields."
     },
     "P19.18": {
       "done": false,

@@ -36,6 +36,7 @@ pub struct ProviderAccount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelRoute {
     pub provider_id: ProviderId,
     pub account_id: ProviderAccountId,
@@ -135,7 +136,8 @@ pub struct ModelDescriptor {
 }
 
 /// Hard requirements for one task on this model. Token counts include reserved output.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelRequirements {
     pub input_tokens: u64,
     pub output_tokens: u64,

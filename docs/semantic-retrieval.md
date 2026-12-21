@@ -3,17 +3,16 @@
 Lexical retrieval remains the default. Callers can opt in through
 `Store::retrieve_context_with_semantics` and supply a trusted `LocalEmbedder`.
 The built-in `DistributionalEmbedder` learns word vectors from neighboring
-words in local examples. It uses 256 hashed context features per word and
-pools known words to represent a query or excerpt. A query without a
-representation uses the lexical ranking. Exact identifiers and structured
-signals still use the existing lexical and metadata scores.
+words in local examples and pools known words to represent a query or excerpt.
+Feature width, excerpt prefix, cosine floor, score boost, index capacity, and
+training bounds are the constants in [`semantic.rs`](../crates/store/src/semantic.rs).
+A query without a representation uses the lexical ranking. Exact identifiers and
+structured signals still use the existing lexical and metadata scores.
 
-The experiment embeds a prefix of up to 320 characters per authorized
-document and compares normalized vectors in a flat index. Cosine similarity
-of at least 0.45 adds a rounded boost of up to eight points to the existing
-score. The same retrieval query applies deduplication, source-kind diversity,
-excerpt byte budget, and result count. A semantic-only result carries the
-exact source prefix and its citation.
+The experiment compares normalized vectors in a flat index and adds the bounded
+boost to the existing score. The same retrieval query applies deduplication,
+source-kind diversity, excerpt byte budget, and result count. A semantic-only
+result carries the exact source prefix and its citation.
 
 ## Offline evaluation
 
@@ -59,8 +58,6 @@ and replacements. The implementation writes no vectors to project state
 and introduces no migration.
 
 The local cost is CPU for embedding the query and each granted nonempty
-excerpt, plus a linear cosine scan. The index allows up to 4,096 excerpts and
-512 float coordinates per vector, or at most 8 MiB of vector payload before
-allocation overhead. Larger grant sets return an explicit limit error.
-Training accepts up to 512 examples of 512 bytes and uses up to 32 filtered
-tokens per example.
+excerpt, plus a linear cosine scan. Index, vector, and training bounds are the
+constants in `crates/store/src/semantic.rs`. A grant set past the index bound
+returns an explicit limit error.
