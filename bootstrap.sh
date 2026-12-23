@@ -7,5 +7,17 @@ if ! command -v rustup >/dev/null 2>&1; then
 fi
 
 cd "$(dirname "$0")"
-rustup toolchain install 1.89.0 --no-update --no-self-update --profile minimal --component rustfmt --component clippy
-rustup run 1.89.0 cargo check --workspace --locked
+channel=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+if [ -z "$channel" ]; then
+    printf '%s\n' 'Could not read toolchain channel from rust-toolchain.toml.' >&2
+    exit 1
+fi
+
+if [ "$(uname -s)" = "Darwin" ]; then
+    export CARGO_INCREMENTAL=0
+    export CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off
+    export CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off
+fi
+
+rustup toolchain install "$channel" --no-update --no-self-update --profile minimal --component rustfmt --component clippy --component rust-analyzer
+rustup run "$channel" cargo check --workspace --all-targets --all-features --locked

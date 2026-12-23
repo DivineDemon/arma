@@ -17,15 +17,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
       - uses: dtolnay/rust-toolchain@d92bbbb03544f480ed5c7ba4b54020e4ed2c4f65 # 1.89.0
         with:
           components: rustfmt, clippy
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: just@1.59.0,cargo-deny@0.22.2
+      - name: Disable incremental and split debuginfo on macOS
+        if: runner.os == 'macOS'
+        run: |
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off" >> "$GITHUB_ENV"
       - run: cargo fetch --locked
-      - run: cargo deny check advisories
-        if: runner.os == 'Linux'
+      - run: cargo fetch --locked --manifest-path tests/spikes/dependencies/Cargo.toml
+      - run: just advisories
       - run: just check
         env:
           CARGO_NET_OFFLINE: "true"

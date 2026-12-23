@@ -1,37 +1,61 @@
 set shell := ["sh", "-cu"]
 
+msrv := "1.89.0"
+cargo := "cargo +" + msrv
+cargo_env := if os() == "macos" {
+    "CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=off"
+} else {
+    ""
+}
+spike_manifest := "tests/spikes/dependencies/Cargo.toml"
+
 # Install the pinned MSRV toolchain and check the locked workspace.
 bootstrap:
     ./bootstrap.sh
 
-# Run all deterministic checks used in CI.
-check: fmt lint test proofs deps licenses
+# Run all deterministic offline checks used in CI.
+check: fmt lint features test proofs deps licenses spike
 
 fmt:
-    cargo +1.89.0 fmt --all -- --check
+    {{cargo}} fmt --all -- --check
 
 lint:
-    cargo +1.89.0 clippy --workspace --all-targets --all-features --locked -- -D warnings
+    {{cargo_env}} {{cargo}} clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+# Verify default-off and per-provider feature combinations compile cleanly.
+features:
+    {{cargo_env}} {{cargo}} check --workspace --no-default-features --locked
+    for feat in codex opencode antigravity openrouter; do \
+        {{cargo_env}} {{cargo}} check -p arma-providers --no-default-features --features "$feat" --all-targets --locked; \
+        {{cargo_env}} {{cargo}} check -p arma-cli --no-default-features --features "$feat" --all-targets --locked; \
+    done
+    {{cargo_env}} {{cargo}} check -p arma-engine --no-default-features --features openrouter --all-targets --locked
 
 test:
-    cargo +1.89.0 test --workspace --all-features --locked
+    {{cargo_env}} {{cargo}} test --workspace --all-features --locked
 
 proofs:
     python3 -B -m unittest discover -s tests -v
     python3 -B tests/benchmarks/foundation.py --sample
 
 deps:
-    cargo +1.89.0 tree --workspace --all-features --locked --duplicates
+    {{cargo}} tree --workspace --all-features --locked --duplicates
 
 licenses:
-    cargo +1.89.0 deny check licenses bans sources
+    {{cargo}} deny check licenses bans sources
+    {{cargo}} deny --manifest-path {{spike_manifest}} --config deny.toml check licenses bans sources
+
+# Check RustSec advisories for the workspace and dependency spike (requires network/index).
+advisories:
+    {{cargo}} deny check advisories
+    {{cargo}} deny --manifest-path {{spike_manifest}} --config deny.toml check advisories
 
 # Reproduce the isolated dependency spike on the workspace MSRV.
 spike:
-    cargo +1.89.0 test --locked --manifest-path tests/spikes/dependencies/Cargo.toml
-    cargo +1.89.0 fmt --manifest-path tests/spikes/dependencies/Cargo.toml -- --check
-    cargo +1.89.0 clippy --locked --manifest-path tests/spikes/dependencies/Cargo.toml --all-targets -- -D warnings
+    {{cargo_env}} {{cargo}} test --locked --manifest-path {{spike_manifest}}
+    {{cargo}} fmt --manifest-path {{spike_manifest}} -- --check
+    {{cargo_env}} {{cargo}} clippy --locked --manifest-path {{spike_manifest}} --all-targets -- -D warnings
 
 # Print one task contract and its phase gates.
 task $id:
-    @python3 roadmap/task.py "$id"
+    @python3 -B roadmap/task.py "$id"

@@ -26,15 +26,12 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
-# Debug output grew back to 30 GB in eleven days: 15 GB of incremental
-# sessions and 9 GB of dSYM files for this workspace's own crates.
-# Line tables keep file:line in panics. Dependencies stay optimized
-# and carry no debuginfo. Incremental sessions are off so old copies
-# cannot pile up again.
+# Line tables keep file:line in panics while keeping dependencies optimized
+# without debuginfo. macOS disables incremental sessions and dSYM splitting via
+# CARGO_INCREMENTAL=0 and CARGO_PROFILE_*_SPLIT_DEBUGINFO=off in bootstrap.sh,
+# justfile, and CI to avoid multi-GB dSYM/incremental accumulation.
 [profile.dev]
 debug = "line-tables-only"
-split-debuginfo = "off"
-incremental = false
 
 [profile.dev.package."*"]
 debug = false
@@ -46,8 +43,6 @@ opt-level = 1
 
 [profile.test]
 debug = "line-tables-only"
-split-debuginfo = "off"
-incremental = false
 
 [profile.test.package."*"]
 debug = false
