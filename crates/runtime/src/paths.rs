@@ -321,9 +321,7 @@ impl ProjectRoot {
             .strip_prefix(&self.path)
             .map_err(|_| PathError::Unconfined)?;
         self.check_exclusions(relative)?;
-        let root = unix::fstat(&self.directory).map_err(os_error)?;
-        let target = unix::fstat(fd).map_err(os_error)?;
-        if relative != expected || target.st_dev != root.st_dev {
+        if relative != expected || !platform::same_mount(&self.directory, fd)? {
             return Err(PathError::Unconfined);
         }
         Ok(())
@@ -454,7 +452,51 @@ mod platform {
     use std::os::fd::AsRawFd;
 
     use super::*;
-    use rustix::fs::ResolveFlags;
+    use rustix::fs::{ResolveFlags, StatxFlags};
+
+    // Linux 6.8+ `STATX_MNT_ID_UNIQUE`: 64-bit non-recycled mount identifier.
+    const MNT_ID_UNIQUE: StatxFlags = StatxFlags::from_bits_retain(0x0000_4000);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum MountIdentity {
+        UniqueMountId(u64),
+        MountId(u64),
+        Device(u64),
+    }
+
+    pub(super) fn classify_statx_mount(mask: u32, mnt_id: u64) -> Option<MountIdentity> {
+        let mask = StatxFlags::from_bits_retain(mask);
+        if mask.contains(MNT_ID_UNIQUE) {
+            Some(MountIdentity::UniqueMountId(mnt_id))
+        } else if mask.contains(StatxFlags::MNT_ID) {
+            Some(MountIdentity::MountId(mnt_id))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn mount_identity(fd: &OwnedFd) -> Result<MountIdentity, PathError> {
+        let flags = AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT;
+        let result = match unix::statx(fd, "", flags, StatxFlags::MNT_ID | MNT_ID_UNIQUE) {
+            Err(Errno::INVAL | Errno::PERM) => unix::statx(fd, "", flags, StatxFlags::MNT_ID),
+            other => other,
+        };
+        match result {
+            Ok(statx) => {
+                if let Some(identity) = classify_statx_mount(statx.stx_mask, statx.stx_mnt_id) {
+                    return Ok(identity);
+                }
+            }
+            Err(Errno::NOSYS) => {}
+            Err(error) => return Err(os_error(error)),
+        }
+        let stat = unix::fstat(fd).map_err(os_error)?;
+        Ok(MountIdentity::Device(stat.st_dev))
+    }
+
+    pub(super) fn same_mount(root: &OwnedFd, target: &OwnedFd) -> Result<bool, PathError> {
+        Ok(mount_identity(root)? == mount_identity(target)?)
+    }
 
     pub(super) fn open_directory(path: &Path) -> Result<OwnedFd, PathError> {
         unix::openat2(
@@ -484,7 +526,10 @@ mod platform {
     }
 
     pub(super) fn verify_support(directory: &OwnedFd) -> Result<(), PathError> {
-        open_confined(directory, Path::new("."), DIRECTORY, Mode::empty())?;
+        let probe = open_confined(directory, Path::new("."), DIRECTORY, Mode::empty())?;
+        if !same_mount(directory, &probe)? {
+            return Err(PathError::Unsupported);
+        }
         Ok(())
     }
 
@@ -525,6 +570,56 @@ mod tests {
         assert!(!repo.join("other/new").exists());
         assert!(!fixture.path().join("old-src/new").exists());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn statx_mount_classifier_is_non_vacuous_and_cross_mount_fails_closed() {
+        use rustix::fs::StatxFlags;
+
+        // Unset mask bits (e.g., pre-5.8 kernel leaving stx_mnt_id == 0) must never
+        // classify as Some(0), preventing a vacuous `0 == 0` bypass.
+        assert_eq!(platform::classify_statx_mount(0, 0), None);
+        assert_eq!(
+            platform::classify_statx_mount(StatxFlags::BASIC_STATS.bits(), 42),
+            None
+        );
+        // Unique 64-bit mount ID takes strict precedence over 32-bit mount ID.
+        assert_eq!(
+            platform::classify_statx_mount(StatxFlags::MNT_ID.bits() | 0x0000_4000, 99),
+            Some(platform::MountIdentity::UniqueMountId(99))
+        );
+        assert_eq!(
+            platform::classify_statx_mount(StatxFlags::MNT_ID.bits(), 99),
+            Some(platform::MountIdentity::MountId(99))
+        );
+        assert_ne!(
+            platform::MountIdentity::UniqueMountId(99),
+            platform::MountIdentity::MountId(99)
+        );
+        assert_ne!(
+            platform::MountIdentity::MountId(99),
+            platform::MountIdentity::Device(99)
+        );
+
+        // Same-mount regular file vs directory (including OverlayFS where st_dev differs)
+        // must match mount identity, while a distinct VFS mount (/proc) must be rejected.
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join("file.txt"), b"overlayfs check").unwrap();
+        let root = ProjectRoot::discover(ProjectId::generate(), &repo, vec![]).unwrap();
+        let file_fd = platform::open_confined(
+            &root.directory,
+            Path::new("file.txt"),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        assert!(platform::same_mount(&root.directory, &file_fd).unwrap());
+
+        let proc_fd = platform::open_directory(Path::new("/proc")).unwrap();
+        assert!(!platform::same_mount(&root.directory, &proc_fd).unwrap());
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -538,6 +633,12 @@ mod platform {
     const NOFOLLOW_ANY: OFlags = OFlags::from_bits_retain(0x2000_0000);
     const RESOLVE_BENEATH: OFlags = OFlags::from_bits_retain(0x1000);
     const ENOTCAPABLE: Errno = Errno::from_raw_os_error(107);
+
+    pub(super) fn same_mount(root: &OwnedFd, target: &OwnedFd) -> Result<bool, PathError> {
+        let root = unix::fstat(root).map_err(os_error)?;
+        let target = unix::fstat(target).map_err(os_error)?;
+        Ok(target.st_dev == root.st_dev)
+    }
 
     pub(super) fn open_directory(path: &Path) -> Result<OwnedFd, PathError> {
         unix::open(path, DIRECTORY | NOFOLLOW_ANY, Mode::empty()).map_err(os_error)

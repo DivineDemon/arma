@@ -229,3 +229,60 @@ fn excludes_credentials_metadata_and_configured_subtrees() {
         Err(PathError::InvalidPath)
     ));
 }
+
+#[test]
+fn repeated_read_write_patch_cycle_stays_confined_across_nested_directories() {
+    use arma_runtime::paths::edits::ByteEdit;
+
+    let (_fixture, owner, root, policy) = workspace();
+    root.create_directories(Path::new("src/nested/deep"), &policy, owner)
+        .unwrap();
+    let target = Path::new("src/nested/deep/module.rs");
+
+    let created = root
+        .write_file(
+            target,
+            None,
+            b"pub fn value() -> u32 { 1 }\n",
+            &policy,
+            owner,
+        )
+        .unwrap();
+    let mut read_back = String::new();
+    root.open_read(target, &policy, owner)
+        .unwrap()
+        .read_to_string(&mut read_back)
+        .unwrap();
+    assert_eq!(read_back, "pub fn value() -> u32 { 1 }\n");
+
+    let updated = root
+        .write_file(
+            target,
+            Some(created.sha256),
+            b"pub fn value() -> u32 { 2 }\n",
+            &policy,
+            owner,
+        )
+        .unwrap();
+    let patched = root
+        .patch_file(
+            target,
+            updated.sha256,
+            &[ByteEdit {
+                start: 24,
+                end: 25,
+                replacement: "42".into(),
+            }],
+            &policy,
+            owner,
+        )
+        .unwrap();
+    assert_eq!(patched.bytes, 29);
+
+    read_back.clear();
+    root.open_read(target, &policy, owner)
+        .unwrap()
+        .read_to_string(&mut read_back)
+        .unwrap();
+    assert_eq!(read_back, "pub fn value() -> u32 { 42 }\n");
+}
