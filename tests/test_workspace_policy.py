@@ -23,14 +23,27 @@ class WorkspacePolicyTest(unittest.TestCase):
                     for dependency in package["dependencies"]:
                         if dependency["kind"] != "dev":
                             self.assertNotIn("path", dependency)
-                            self.assertNotIn(dependency["name"], {"reqwest", "rusqlite", "sqlx"})
+                            self.assertNotIn(
+                                dependency["name"],
+                                {
+                                    "reqwest",
+                                    "rusqlite",
+                                    "sqlx",
+                                    "tokio",
+                                    "rustix",
+                                    "ignore",
+                                    "keyring",
+                                    "jsonschema",
+                                },
+                            )
 
     def test_msrv_edition_and_lint_floor(self):
         cargo = tomllib.loads((ROOT / "Cargo.toml").read_text())
         package = cargo["workspace"]["package"]
+        msrv = package["rust-version"]
         channel = re.search(r'(?m)^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text())
         self.assertIsNotNone(channel)
-        self.assertEqual(package["rust-version"], channel.group(1))
+        self.assertEqual(msrv, channel.group(1))
         self.assertEqual(package["edition"], "2024")
         rust_lints = cargo["workspace"]["lints"]["rust"]
         self.assertEqual(rust_lints["unsafe_code"], "forbid")
@@ -39,6 +52,27 @@ class WorkspacePolicyTest(unittest.TestCase):
         self.assertEqual(clippy["dbg_macro"], "deny")
         self.assertEqual(clippy["todo"], "deny")
         self.assertEqual(clippy["unimplemented"], "deny")
+
+        justfile = (ROOT / "justfile").read_text()
+        just_msrv = re.search(r'(?m)^msrv := "([^"]+)"$', justfile)
+        self.assertIsNotNone(just_msrv)
+        self.assertEqual(just_msrv.group(1), msrv)
+
+        bootstrap = (ROOT / "bootstrap.sh").read_text()
+        self.assertIn("rust-toolchain.toml", bootstrap)
+
+        workflow = (ROOT / ".github/workflows/rust.yml").read_text()
+        wf_msrv = re.search(r"dtolnay/rust-toolchain@[0-9a-f]+ # ([0-9.]+)", workflow)
+        self.assertIsNotNone(wf_msrv)
+        self.assertEqual(wf_msrv.group(1), msrv)
+
+        env_cfg = json.loads((ROOT / ".agents/environment.json").read_text())
+        self.assertIn(f"cargo +{msrv}", env_cfg["install"])
+
+        spike = tomllib.loads((ROOT / "tests/spikes/dependencies/Cargo.toml").read_text())
+        self.assertEqual(spike["package"]["rust-version"], msrv)
+        self.assertEqual(spike["lints"]["rust"]["unsafe_code"], "forbid")
+        self.assertEqual(spike["lints"]["rust"]["unused_must_use"], "deny")
 
     def test_encoded_limits_are_not_restated(self):
         budgets = (ROOT / "docs/benchmark-budgets.md").read_text()

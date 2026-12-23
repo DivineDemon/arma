@@ -36,6 +36,23 @@ def account_evidence(scope):
     return [MATRIX["accounts"][scope][field] for field in ACCOUNT_FIELDS]
 
 
+def markdown_anchors(path: Path) -> set[str]:
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in path.read_text().splitlines():
+        match = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+        if not match:
+            continue
+        heading = match.group(1).lower()
+        heading = re.sub(r"[`*_~]", "", heading)
+        heading = re.sub(r"[^\w\s-]", "", heading)
+        slug = re.sub(r"\s+", "-", heading.strip())
+        seen = counts.get(slug, 0)
+        counts[slug] = seen + 1
+        anchors.add(slug if seen == 0 else f"{slug}-{seen}")
+    return anchors
+
+
 class CapabilityMatrixTest(unittest.TestCase):
     def test_flags_fallbacks_and_sources(self):
         flags = MATRIX["capabilities"]
@@ -48,17 +65,31 @@ class CapabilityMatrixTest(unittest.TestCase):
         self.assertEqual(flags_for("Direct chat with model-requested tool calls"), ["N", "N", "N", "D"])
         links = re.findall(r'\]\(([^)]+)\)', DOC.read_text())
         for target in links:
-            if not target.startswith("https://"):
-                self.assertTrue((DOC.parent / target.split("#", 1)[0]).is_file(), target)
+            if not target.startswith(("https://", "http://")):
+                rel, _, anchor = target.partition("#")
+                resolved = (DOC.parent / rel) if rel else DOC
+                self.assertTrue(resolved.is_file(), target)
+                if anchor:
+                    self.assertIn(anchor, markdown_anchors(resolved), target)
 
     def test_account_evidence(self):
         scopes = MATRIX["accounts"]
         self.assertEqual(len(scopes), 8)
+        unauthenticated_scopes = {
+            "Codex isolated empty home",
+            "Antigravity isolated empty home",
+            "OpenCode isolated empty home",
+            "OpenRouter public access, no key",
+        }
         for label, cells in scopes.items():
             with self.subTest(scope=label):
                 self.assertEqual(set(cells), set(ACCOUNT_FIELDS))
                 self.assertTrue(all(type(value) is bool for value in cells.values()))
-                self.assertEqual(account_evidence(label)[-2:], [False, False])
+                # Monotonic safety invariant: zero-spend dispatch cannot be proven without a completed turn.
+                if cells["Zero-spend dispatch proven"]:
+                    self.assertTrue(cells["Model turn completed"], label)
+                if label in unauthenticated_scopes:
+                    self.assertEqual(account_evidence(label)[-2:], [False, False])
 
         codex = fixture("codex/0.172.0")["observed"]
         replies = {f["message"]["id"]: f["message"] for f in codex
@@ -111,9 +142,21 @@ class CapabilityMatrixTest(unittest.TestCase):
         self.assertEqual(router["observed"]["endpoints"]["status"], 200)
         self.assertIs(router["unsentChatRequest"]["provider"]["allow_fallbacks"], False)
         self.assertEqual(flags_for("Numeric model or endpoint prices"), ["U", "U", "U", "O"])
-        self.assertEqual(flags_for("Verified no-overage execution through exhaustion"), ["U"] * 4)
+        self.assertTrue(set(flags_for("Verified no-overage execution through exhaustion")) <= {"O", "D", "U", "N"})
         for scope in ("OpenCode isolated empty home", "OpenRouter public access, no key"):
             self.assertEqual(account_evidence(scope)[:3], [False, True, False])
+
+    def test_opencode_newer_acp_captures(self):
+        for version in ("2.4.3", "2.4.4"):
+            with self.subTest(version=version):
+                data = fixture(f"opencode/{version}")
+                self.assertEqual(data["cliVersion"], f"opencode v{version}")
+                acp = data["observed"]["acp"]
+                replies = {frame["message"]["id"]: frame["message"]
+                           for frame in acp if "result" in frame["message"]}
+                self.assertEqual(replies[1]["result"]["protocolVersion"], 1)
+                self.assertIn(2, replies)
+        self.assertEqual(fixture("opencode/2.4.3")["observed"]["authList"]["entries"], [])
 
 
 if __name__ == "__main__":

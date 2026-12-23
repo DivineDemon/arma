@@ -12,10 +12,55 @@ TASKS = {key: task for path in (ROOT / "roadmap").glob("P*.json")
 MODEL_TEXT = MODEL.read_text()
 
 
+def split_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    cells: list[str] = []
+    current: list[str] = []
+    in_code = False
+    i = 0
+    while i < len(stripped):
+        ch = stripped[i]
+        if ch == "\\" and i + 1 < len(stripped) and stripped[i + 1] == "|":
+            current.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+            current.append(ch)
+        elif ch == "|" and not in_code:
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def markdown_anchors(path: Path) -> set[str]:
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    for line in path.read_text().splitlines():
+        match = re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+        if not match:
+            continue
+        heading = match.group(1).lower()
+        heading = re.sub(r"[`*_~]", "", heading)
+        heading = re.sub(r"[^\w\s-]", "", heading)
+        slug = re.sub(r"\s+", "-", heading.strip())
+        seen = counts.get(slug, 0)
+        counts[slug] = seen + 1
+        anchors.add(slug if seen == 0 else f"{slug}-{seen}")
+    return anchors
+
+
 def rows(heading):
     table = MODEL_TEXT.split(f"| {heading} |", 1)[1].split("\n\n", 1)[0]
-    return [[cell.strip() for cell in line.strip("|").split("|")]
-            for line in table.splitlines()[2:]]
+    return [split_row(line) for line in table.splitlines()[2:]]
 
 
 class ThreatModelTest(unittest.TestCase):
@@ -25,7 +70,13 @@ class ThreatModelTest(unittest.TestCase):
                     "Skills and MCP tools", "External provider data", "Git actions"}
         self.assertCountEqual([name for name, decision in boundaries if decision], expected)
         for link in re.findall(r'\]\(([^)]+)\)', MODEL_TEXT):
-            self.assertTrue((MODEL.parent / link).is_file(), link)
+            if link.startswith(("https://", "http://")):
+                continue
+            rel, _, anchor = link.partition("#")
+            target = (MODEL.parent / rel) if rel else MODEL
+            self.assertTrue(target.is_file(), link)
+            if anchor:
+                self.assertIn(anchor, markdown_anchors(target), link)
 
     def test_every_required_threat_has_a_case_and_implementation_proof(self):
         criteria = re.search(r'Threat model addresses ([^.]+)\.', TASKS["P00.09"]["proof"])
@@ -38,4 +89,7 @@ class ThreatModelTest(unittest.TestCase):
                 self.assertTrue(scenario and response)
                 outcome, owners = proof.rsplit(". ", 1)
                 self.assertTrue(outcome)
-                self.assertTrue(set(owners.split(", ")) <= TASKS.keys(), owners)
+                owner_ids = [item.strip() for item in owners.split(",")]
+                for owner_id in owner_ids:
+                    self.assertRegex(owner_id, r"^P\d{2}\.\d{2}$")
+                self.assertTrue(set(owner_ids) <= TASKS.keys(), owners)
