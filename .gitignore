@@ -19,6 +19,9 @@ __pycache__/
 *.p12
 *.pfx
 
-# Local OS metadata.
+# Local OS and editor/agent metadata.
 .DS_Store
-.opencode
+.opencode/
+.cursor/
+.claude/
+*.profraw
