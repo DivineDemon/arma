@@ -7,7 +7,11 @@
       "done": true,
       "profile": "SM",
       "deliverable": "Record product requirements as stable IDs F01–F20 using the traceability table at the end; define forbidden shortcuts and release criteria.",
-      "proof": "Review all conversation-derived requirements against the table; every feature maps to at least one implementation phase and end-to-end test."
+      "proof": "Review all conversation-derived requirements against the table; every feature maps to at least one implementation phase and end-to-end test.",
+      "evidence": [
+        "IMPLEMENTATION_PLAN.md"
+      ],
+      "record": "Requirements F01–F20, forbidden shortcuts, and release criteria are recorded in `IMPLEMENTATION_PLAN.md`."
     },
     "P00.02": {
       "done": true,

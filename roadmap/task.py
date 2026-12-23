@@ -17,5 +17,10 @@ if not path.is_file():
 record = json.loads(path.read_text())
 if task_id not in record["tasks"]:
     parser.error(f"unknown task {task_id}")
-print(json.dumps({"id": task_id, "requires": record["requires"], **record["tasks"][task_id]},
-                 indent=2, ensure_ascii=False))
+print(json.dumps({
+    "id": task_id,
+    "phase_title": record["title"],
+    "requires": record["requires"],
+    "exit": record["exit"],
+    **record["tasks"][task_id],
+}, indent=2, ensure_ascii=False))

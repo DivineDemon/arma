@@ -9,74 +9,127 @@
       "done": true,
       "profile": "SL",
       "deliverable": "Initialize Cargo workspace and crate ownership boundaries; preserve original license; add .gitignore and Cargo.lock.",
-      "proof": "cargo check --workspace passes from a clean checkout; key/local state files are ignored."
+      "proof": "cargo check --workspace passes from a clean checkout; key/local state files are ignored.",
+      "evidence": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "LICENSE",
+        ".gitignore"
+      ]
     },
     "P01.02": {
       "done": true,
       "profile": "LL",
       "deliverable": "Pin Rust toolchain/MSRV and document one-command bootstrap for macOS/Linux, with feature flags for optional adapters.",
-      "proof": "Toolchain and CI use the same minimum Rust version; missing dependencies yield actionable errors."
+      "proof": "Toolchain and CI use the same minimum Rust version; missing dependencies yield actionable errors.",
+      "evidence": [
+        "rust-toolchain.toml",
+        "bootstrap.sh",
+        "README.md"
+      ]
     },
     "P01.03": {
       "done": true,
       "profile": "LL",
       "deliverable": "Configure rustfmt, clippy, workspace lint policy and error-handling conventions without blanket warning suppressions.",
-      "proof": "cargo fmt --check and cargo clippy --workspace --all-targets -- -D warnings pass."
+      "proof": "cargo fmt --check and cargo clippy --workspace --all-targets -- -D warnings pass.",
+      "evidence": [
+        "Cargo.toml",
+        "rustfmt.toml",
+        "tests/test_workspace_policy.py"
+      ]
     },
     "P01.04": {
       "done": true,
       "profile": "SL",
       "deliverable": "Define strongly typed IDs, UTC timestamps, schema version metadata and correlation identifiers.",
-      "proof": "Round-trip serialization and ID uniqueness tests pass; no untyped string IDs across core boundaries."
+      "proof": "Round-trip serialization and ID uniqueness tests pass; no untyped string IDs across core boundaries.",
+      "evidence": [
+        "crates/domain/src/identity.rs",
+        "crates/domain/tests/identity.rs"
+      ]
     },
     "P01.05": {
       "done": true,
       "profile": "SM",
       "deliverable": "Define project/root task/work-unit/attempt/session and dependency data contracts.",
-      "proof": "Serialization fixtures cover nested tasks, cross-session lineage and invalid references."
+      "proof": "Serialization fixtures cover nested tasks, cross-session lineage and invalid references.",
+      "evidence": [
+        "crates/domain/src/task.rs",
+        "crates/domain/tests/task.rs"
+      ]
     },
     "P01.06": {
       "done": true,
       "profile": "SH",
       "deliverable": "Implement typed task/attempt lifecycle state machine and explicit invariants.",
-      "proof": "Property tests reject impossible transitions, double completion and retrying a successful attempt."
+      "proof": "Property tests reject impossible transitions, double completion and retrying a successful attempt.",
+      "evidence": [
+        "crates/domain/src/lifecycle.rs",
+        "crates/domain/tests/lifecycle.rs"
+      ]
     },
     "P01.07": {
       "done": true,
       "profile": "SL",
       "deliverable": "Define model/account/role/capability/reasoning/strategy data contracts.",
-      "proof": "Deserialize typed descriptors with missing optional fields; reject unknown required units."
+      "proof": "Deserialize typed descriptors with missing optional fields; reject unknown required units.",
+      "evidence": [
+        "crates/domain/src/routing.rs",
+        "crates/domain/tests/routing.rs"
+      ]
     },
     "P01.08": {
       "done": true,
       "profile": "SL",
       "deliverable": "Define usage/context/quota evidence and provenance types, including unknown and confidence flags.",
-      "proof": "Tests prevent coercion of missing values to zero, estimates to exact, and mixed unit arithmetic."
+      "proof": "Tests prevent coercion of missing values to zero, estimates to exact, and mixed unit arithmetic.",
+      "evidence": [
+        "crates/domain/src/evidence.rs",
+        "crates/domain/tests/evidence.rs"
+      ]
     },
     "P01.09": {
       "done": true,
       "profile": "SM",
       "deliverable": "Define event envelope, sequence and idempotency keys, decision/evaluation/evidence/verification structures.",
-      "proof": "Round-trip schema tests and duplicate-event rejection; event versions remain explicit."
+      "proof": "Round-trip schema tests and duplicate-event rejection; event versions remain explicit.",
+      "evidence": [
+        "crates/domain/src/journal.rs",
+        "crates/domain/tests/journal.rs"
+      ]
     },
     "P01.10": {
       "done": true,
       "profile": "SL",
       "deliverable": "Add typed config schema with defaults, validation, precedence and environment reference interpolation without secret logging.",
-      "proof": "Invalid model effort, spend limit and path config fail with clear diagnostics."
+      "proof": "Invalid model effort, spend limit and path config fail with clear diagnostics.",
+      "evidence": [
+        "crates/domain/src/config.rs",
+        "crates/domain/tests/config.rs"
+      ]
     },
     "P01.11": {
       "done": true,
       "profile": "SM",
       "deliverable": "Create in-memory deterministic fake provider, virtual clock, scripted model responses and failure injection; expose the run via test entry point.",
       "proof": "Run an offline fixture with successful turn, rate limit, malformed response, timeout and cancellation.",
+      "evidence": [
+        "crates/providers/src/fake.rs",
+        "crates/providers/tests/fake_provider.rs"
+      ],
       "record": "[Offline replay fixture](crates/providers/tests/fake_provider.rs) · `cargo test --locked --offline -p arma-providers --test fake_provider`"
     },
     "P01.12": {
       "done": true,
       "profile": "LL",
       "deliverable": "Install deterministic test runner commands in task scripts or justfile; configure CI for format, lint, unit and integration tests; add dependency/license checks.",
-      "proof": "Fresh CI workflow runs with no network/provider secret requirement beyond dependency install."
+      "proof": "Fresh CI workflow runs with no network/provider secret requirement beyond dependency install.",
+      "evidence": [
+        "justfile",
+        ".github/workflows/rust.yml",
+        "deny.toml"
+      ]
     },
     "P01.13": {
       "done": true,

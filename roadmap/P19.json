@@ -124,7 +124,12 @@
       "done": false,
       "profile": "SH",
       "deliverable": "Implement context retrieval/skill/strategy policy candidate generation and evaluation with ablation, quality floor and resource metrics. Register the unchanged harness, simplest eligible control and each transform separately.",
-      "proof": "Show selective retrieval and skill routing reduces tokens while preserving required facts and passing held-out tests. Detect negative interactions and prohibit tuning on held-out outcomes."
+      "proof": "Show selective retrieval and skill routing reduces tokens while preserving required facts and passing held-out tests. Detect negative interactions and prohibit tuning on held-out outcomes.",
+      "evidence": [
+        "crates/domain/src/policy_candidate_evaluation.rs",
+        "crates/domain/tests/policy_candidate_evaluation.rs"
+      ],
+      "record": "Domain module and tests exist on main, but done remains false: 3 of 21 tests fail (blank_id_is_rejected, combination_id_collision_is_rejected, negative_interaction_detected_for_combination) and the current set-union evaluation model cannot distinguish quality deltas or detect negative interactions (tracked in implementation plan Phase 5.8)."
     },
     "P19.12": {
       "done": true,
@@ -146,7 +151,8 @@
         "crates/domain/src/learning_metrics.rs",
         "crates/domain/tests/learning_metrics.rs"
       ],
-      "record": "Offline proof with cargo test --locked -p arma-domain --test learning_metrics (27 passed). compare_learning_metrics compares a versioned baseline metric set against a versioned candidate set: sample sizes, exact basis-point success rates, checked cost-per-sample and deterministic normal-approximation uncertainty margins, an Improved/Worse/NoImprovement verdict only when both sample sizes reach the minimum, task-level changes paired by id (accepted only when the candidate is at least as good and strictly better on success or cost), per-task trend deltas, and a reproducible rollback command pinned to the baseline and candidate ids and versions; insufficient data displays no improvement. Validation is fail-closed: schema V1 only, blank/duplicate ids, zero versions, zero totals, success above total, cost above the maximum, and evidence that must link exactly the set observation ids are rejected."
+      "record": "Offline proof with cargo test --locked -p arma-domain --test learning_metrics (27 passed). compare_learning_metrics compares a versioned baseline metric set against a versioned candidate set: sample sizes, exact basis-point success rates, checked cost-per-sample and deterministic normal-approximation uncertainty margins, an Improved/Worse/NoImprovement verdict only when both sample sizes reach the minimum, task-level changes paired by id (accepted only when the candidate is at least as good and strictly better on success or cost), per-task trend deltas, and a reproducible rollback command pinned to the baseline and candidate ids and versions; insufficient data displays no improvement. Validation is fail-closed: schema V1 only, blank/duplicate ids, zero versions, zero totals, success above total, cost above the maximum, and evidence that must link exactly the set observation ids are rejected.",
+      "integration_gap": "Pure crates/domain module only; no arma learning CLI subcommand exists in crates/cli/src/main.rs yet (tracked in implementation plan Phase 10.7), and statistical/arithmetic fixes remain (Phase 5.7)."
     },
     "P19.14": {
       "done": true,
