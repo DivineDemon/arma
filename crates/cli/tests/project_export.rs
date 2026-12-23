@@ -150,3 +150,63 @@ fn watched_export_replaces_obsolete_facts_and_preserves_user_files() {
     );
     assert_eq!(fs::read_to_string(&skill).unwrap(), edited_skill);
 }
+
+#[test]
+fn symlinked_export_targets_fail_closed_without_modifying_outside_files() {
+    use std::os::unix::fs::symlink;
+
+    for target_name in ["ARMA_PROJECT.md", "AGENTS.md"] {
+        let fixture = tempfile::tempdir().unwrap();
+        let state = fixture.path().join("state");
+        let workspace = fixture.path().join("workspace");
+        let outside = fixture.path().join("outside.md");
+        fs::create_dir_all(workspace.join(".git")).unwrap();
+        fs::write(&outside, "external sentinel\n").unwrap();
+        symlink(&outside, workspace.join(target_name)).unwrap();
+
+        let project = ProjectId::generate();
+        let mut store = StateDirs::with_root(state.clone())
+            .unwrap()
+            .open_project(project)
+            .unwrap();
+        let at = UtcTimestamp::from_unix_millis(1);
+        store
+            .append_event(&RunEvent {
+                schema_version: SchemaVersion::V1,
+                id: EventId::generate(),
+                stream_id: EventStreamId::Project(project),
+                sequence: EventSequence::new(NonZeroU64::new(1).unwrap()),
+                idempotency_key: IdempotencyKey::generate(),
+                correlation_id: CorrelationId::generate(),
+                occurred_at: at,
+                payload: EventPayload::ProjectRecorded(Project {
+                    id: project,
+                    name: "Example".into(),
+                    created_at: at,
+                }),
+            })
+            .unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_arma"))
+            .args(["project", "export"])
+            .arg(&state)
+            .arg(project.to_string())
+            .arg(&workspace)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "expected failure for symlinked {target_name}, got success"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("symlink") || stderr.contains("alias") || stderr.contains("mount"),
+            "unexpected stderr for {target_name}: {stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            "external sentinel\n",
+            "outside file was modified through {target_name}"
+        );
+    }
+}

@@ -191,10 +191,13 @@ fn quoted(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// User-owned path shapes that export preserves without overwriting.
+/// Confinement failures (`PathError::Unconfined`) are intentionally excluded
+/// so symlinks, mount crossings, and aliases fail closed instead of masking errors.
 fn protected_path(error: &PathError) -> bool {
     matches!(
         error,
-        PathError::Unconfined | PathError::InvalidFile | PathError::RepositoryBoundary
+        PathError::InvalidFile | PathError::RepositoryBoundary
     ) || matches!(error, PathError::Io(error) if error.kind() == io::ErrorKind::NotADirectory)
 }
 
