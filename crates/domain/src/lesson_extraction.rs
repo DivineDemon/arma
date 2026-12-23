@@ -83,10 +83,10 @@ impl LessonRejectionReason {
     }
 
     /// Whether this reason can apply to the field of a lesson.
-    pub fn applies(field: &LearnableField) -> bool {
+    pub fn applies(&self, field: &LearnableField) -> bool {
         // `NewObjective` only applies to lesson statements; every other
         // reason applies to any learnable field.
-        match Self::NewObjective {
+        match self {
             Self::NewObjective => matches!(field, LearnableField::LessonStatement),
             _ => true,
         }

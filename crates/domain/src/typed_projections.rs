@@ -995,27 +995,27 @@ fn parse_location_with_rest(text: &str) -> Option<(SourceLocation, &str)> {
         let before = &text[..paren];
         let path = before.split_whitespace().last()?;
         let path = path.trim_start_matches(['(', '[', '"', '\'', '<']);
-        if !path.is_empty()
-            && !path.starts_with(|ch: char| ch.is_ascii_digit())
-            && let inside = &text[paren + 1..close]
-            && let mut parts = inside.split(',')
-            && let Some(line) = parts
+        if !path.is_empty() && !path.starts_with(|ch: char| ch.is_ascii_digit()) {
+            let inside = &text[paren + 1..close];
+            let mut parts = inside.split(',');
+            if let Some(line) = parts
                 .next()
                 .and_then(|part| part.trim().parse::<u64>().ok())
-            && line > 0
-        {
-            let column = parts
-                .next()
-                .and_then(|part| part.trim().parse::<u64>().ok())
-                .filter(|value| *value > 0);
-            return Some((
-                SourceLocation {
-                    path: path.to_string(),
-                    line: Some(line),
-                    column,
-                },
-                &text[close + 1..],
-            ));
+                && line > 0
+            {
+                let column = parts
+                    .next()
+                    .and_then(|part| part.trim().parse::<u64>().ok())
+                    .filter(|value| *value > 0);
+                return Some((
+                    SourceLocation {
+                        path: path.to_string(),
+                        line: Some(line),
+                        column,
+                    },
+                    &text[close + 1..],
+                ));
+            }
         }
     }
     None

@@ -393,7 +393,7 @@ fn validate_request(request: &PromptPrefixLayoutRequest) -> Result<(), PromptPre
 // Ordering
 // ---------------------------------------------------------------------------
 
-fn sort_instructions(instructions: &mut Vec<&StaticInstruction>) {
+fn sort_instructions(instructions: &mut [&StaticInstruction]) {
     instructions.sort_by(|a, b| {
         let rank_a = precedence_rank(a.precedence.expect("validated precedence"));
         let rank_b = precedence_rank(b.precedence.expect("validated precedence"));
@@ -404,7 +404,7 @@ fn sort_instructions(instructions: &mut Vec<&StaticInstruction>) {
     });
 }
 
-fn sort_tools(tools: &mut Vec<&ToolDefinition>) {
+fn sort_tools(tools: &mut [&ToolDefinition]) {
     tools.sort_by(|a, b| {
         a.order
             .cmp(&b.order)

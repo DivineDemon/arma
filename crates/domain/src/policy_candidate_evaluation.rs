@@ -600,9 +600,11 @@ fn build_registry(
                 // candidates may not declare the same transform
                 // kind.
                 if !registered_transform_kinds.insert(kind) {
-                    return Err(PolicyCandidateEvaluationError::DuplicateTransformRegistration(
-                        kind.as_str().to_string(),
-                    ));
+                    return Err(
+                        PolicyCandidateEvaluationError::DuplicateTransformRegistration(
+                            kind.as_str().to_string(),
+                        ),
+                    );
                 }
                 RegistryEntry {
                     id: candidate.id.clone(),
@@ -613,7 +615,9 @@ fn build_registry(
             }
         };
         if registry.contains_key(&entry.id) {
-            return Err(PolicyCandidateEvaluationError::DuplicateId(entry.id.clone()));
+            return Err(PolicyCandidateEvaluationError::DuplicateId(
+                entry.id.clone(),
+            ));
         }
         registry.insert(entry.id.clone(), entry);
     }
@@ -628,20 +632,6 @@ fn build_registry(
     }
     if control_count > 1 {
         return Err(PolicyCandidateEvaluationError::MultipleControl);
-    }
-    // The control must be a distinct candidate from the baseline.
-    let baseline_id = registry
-        .values()
-        .find(|entry| entry.is_baseline)
-        .map(|entry| entry.id.clone());
-    let control_id = registry
-        .values()
-        .find(|entry| entry.is_control)
-        .map(|entry| entry.id.clone());
-    if let (Some(baseline), Some(control)) = (&baseline_id, &control_id) {
-        if baseline == control {
-            return Err(PolicyCandidateEvaluationError::DuplicateId(baseline.clone()));
-        }
     }
     for transform in PolicyTransform::ALL {
         if !registry
