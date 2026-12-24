@@ -144,7 +144,7 @@ fn workers_allocate_edit_and_cleanup_without_touching_the_dirty_source() {
         assert!(!path.join("untracked").exists());
         assert!(!path.join("hook-ran").exists());
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     for (tree, owner) in [(&first_tree, first), (&second_tree, second)] {
         use arma_runtime::{
             permissions::Command as GrantedCommand,
@@ -497,7 +497,12 @@ fn offline_shell_cannot_publish_a_local_commit() {
     );
     #[cfg(target_os = "macos")]
     assert_eq!(outcome.unwrap().exit.unwrap().code, Some(126));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    assert!(matches!(
+        outcome.unwrap().exit.unwrap().code,
+        Some(126 | 127)
+    ));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert!(matches!(
         outcome,
         Err(sandbox::SandboxError::BackendUnavailable)

@@ -2,7 +2,11 @@
 //! name existing single-link project files; the owner serializes namespace
 //! changes while a child runs. The host supplies only supervised stdio and
 //! keeps other descriptors close-on-exec.
-use std::{path::PathBuf, process::Command};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    process::{Command, ExitCode},
+};
 
 use crate::{
     paths::{PathError, ProjectRoot},
@@ -10,6 +14,34 @@ use crate::{
     subprocess::{Cancellation, Limits, ProcessEvidence, SupervisorError},
 };
 use thiserror::Error;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+/// Internal argv[1] marker allowing the standalone `arma` binary to act as its
+/// own single-threaded Linux kernel sandbox helper without external files.
+pub const INTERNAL_LINUX_HELPER_ARG: &str = "__arma-internal-linux-sandbox";
+
+/// Execute the single-threaded Linux kernel sandbox trampoline.
+///
+/// Called by the `arma-sandbox` helper binary and by `arma` when invoked with
+/// [`INTERNAL_LINUX_HELPER_ARG`]. Returns `ExitCode::FAILURE` on non-Linux
+/// platforms.
+pub fn run_linux_helper() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        linux::run_helper()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "arma-sandbox: Linux kernel sandbox helper is only supported on Linux"
+        );
+        ExitCode::FAILURE
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -58,7 +90,7 @@ pub fn run(
         .map_err(SupervisorError::from)?;
     let backend = select(command, scope, root)?;
     root.check_subject_root(subject)?;
-    let mut files = Vec::new();
+    let mut merged: BTreeMap<PathBuf, bool> = BTreeMap::new();
     for (paths, writable) in [(&scope.read, false), (&scope.write, true)] {
         for path in paths {
             let path = crate::paths::relative(path)?;
@@ -69,25 +101,40 @@ pub fn run(
                     .authorize(subject, &[Effect::Write(&absolute)])
                     .map_err(SupervisorError::from)?;
             }
-            files.push((absolute, writable));
+            let entry = merged.entry(absolute).or_insert(false);
+            *entry |= writable;
         }
     }
-    let launch = backend.launch(command, &files)?;
+    let files: Vec<(PathBuf, bool)> = merged.into_iter().collect();
+    let prepared = backend.launch(command, &files, scope.requires_network, limits)?;
     let worker_environment = root.worker_environment();
-    Ok(crate::subprocess::supervise_with_env(
-        launch,
+    let evidence = crate::subprocess::supervise_with_env(
+        prepared.command,
         root.path(),
         limits,
         cancellation,
         worker_environment
             .as_ref()
             .map_or(&[], |environment| environment.as_slice()),
-    )?)
+    )?;
+    drop(prepared._guard);
+    Ok(evidence)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     MacOsSeatbelt,
+    LinuxSandbox,
+}
+
+struct LaunchGuard {
+    #[cfg(target_os = "linux")]
+    _linux: Option<linux::LaunchGuard>,
+}
+
+struct PreparedCommand {
+    command: Command,
+    _guard: LaunchGuard,
 }
 
 impl Backend {
@@ -96,18 +143,48 @@ impl Backend {
         self,
         command: &permissions::Command,
         files: &[(PathBuf, bool)],
-    ) -> Result<Command, SandboxError> {
+        _requires_network: bool,
+        _limits: Limits,
+    ) -> Result<PreparedCommand, SandboxError> {
         match self {
-            Self::MacOsSeatbelt => Ok(seatbelt(&command.working_dir, files, &command.args)),
+            Self::MacOsSeatbelt => Ok(PreparedCommand {
+                command: seatbelt(&command.working_dir, files, &command.args),
+                _guard: LaunchGuard {},
+            }),
+            Self::LinuxSandbox => Err(SandboxError::BackendUnavailable),
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    fn launch(
+        self,
+        command: &permissions::Command,
+        files: &[(PathBuf, bool)],
+        requires_network: bool,
+        limits: Limits,
+    ) -> Result<PreparedCommand, SandboxError> {
+        match self {
+            Self::LinuxSandbox => {
+                let prepared = linux::prepare_launch(command, files, requires_network, limits)?;
+                Ok(PreparedCommand {
+                    command: prepared.command,
+                    _guard: LaunchGuard {
+                        _linux: Some(prepared._guard),
+                    },
+                })
+            }
+            Self::MacOsSeatbelt => Err(SandboxError::BackendUnavailable),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn launch(
         self,
         _: &permissions::Command,
         _: &[(PathBuf, bool)],
-    ) -> Result<Command, SandboxError> {
+        _: bool,
+        _: Limits,
+    ) -> Result<PreparedCommand, SandboxError> {
         Err(SandboxError::BackendUnavailable)
     }
 }
@@ -142,6 +219,12 @@ pub fn select(
         static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *AVAILABLE.get_or_init(|| probe().unwrap_or(false)) {
             return Ok(Backend::MacOsSeatbelt);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if linux::is_available() {
+            return Ok(Backend::LinuxSandbox);
         }
     }
     Err(SandboxError::BackendUnavailable)

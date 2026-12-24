@@ -35,6 +35,12 @@ Usage:
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|command| command == arma_runtime::sandbox::INTERNAL_LINUX_HELPER_ARG)
+    {
+        return arma_runtime::sandbox::run_linux_helper();
+    }
     if args.first().is_some_and(|command| command == "catalog") {
         return catalog::run(&args[1..]);
     }
