@@ -9,7 +9,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io,
-    os::fd::OwnedFd,
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -131,6 +131,135 @@ impl ProjectRoot {
             ("HOME", worker.home.as_os_str()),
             ("TMPDIR", worker.temporary.as_os_str()),
         ])
+    }
+
+    pub(crate) fn worker_slot_dirs(&self) -> Option<(&Path, &Path)> {
+        let worker = self.worker.as_ref()?;
+        Some((worker.home.as_path(), worker.temporary.as_path()))
+    }
+
+    pub(crate) fn excluded_absolute_paths(&self) -> Vec<PathBuf> {
+        self.excluded
+            .iter()
+            .map(|rel| self.path.join(rel))
+            .collect()
+    }
+
+    /// Confirm `dir` is either the project root itself or a confined,
+    /// non-excluded, same-mount subdirectory without nested Git repositories.
+    pub(crate) fn check_working_directory(&self, dir: &Path) -> Result<(), PathError> {
+        if dir == self.path {
+            return self.verify_root();
+        }
+        let sub = dir
+            .strip_prefix(&self.path)
+            .map_err(|_| PathError::InvalidPath)?;
+        let rel = relative(sub)?;
+        self.check_exclusions(&rel)?;
+        self.check_directory_path(&rel)?;
+        Ok(())
+    }
+
+    /// Resolve an authorized project-relative file or directory for sandbox
+    /// confinement. Returns `(canonical_absolute_path, is_directory)`.
+    pub(crate) fn resolve_sandbox_scope_entry(
+        &self,
+        path: &Path,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<(PathBuf, bool), PathError> {
+        let rel = relative(path)?;
+        self.authorize(&rel, policy, subject, |p| Effect::Read(p))?;
+        let parent = self.check_parents(&rel)?;
+        let name = file_name(&rel)?;
+        let expected =
+            entry(&parent, name)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        match file_type(&expected) {
+            FileType::RegularFile => {
+                self.open_read(&rel, policy, subject)?;
+                Ok((self.path.join(rel), false))
+            }
+            FileType::Directory => {
+                self.check_directory_path(&rel)?;
+                Ok((self.path.join(rel), true))
+            }
+            FileType::Symlink => Err(PathError::Unconfined),
+            _ => Err(PathError::InvalidFile),
+        }
+    }
+
+    /// Walk a confined project-relative directory without following symlinks
+    /// and collect every protected or excluded file/directory inside it so the
+    /// sandbox can deny/mask those entries. Fails closed if a nested `.git`
+    /// repository or bare repository boundary is encountered.
+    pub(crate) fn collect_masked_entries_in_dir(
+        &self,
+        dir_rel: &Path,
+    ) -> Result<Vec<(PathBuf, bool)>, PathError> {
+        const MAX_SCAN_DEPTH: usize = 64;
+        const MAX_SCAN_ENTRIES: usize = 65_536;
+
+        let rel = relative(dir_rel)?;
+        self.check_exclusions(&rel)?;
+        let root_fd = self.check_directory_path(&rel)?;
+        let mut masked = Vec::new();
+        let mut visited = 0usize;
+        let mut stack: Vec<(PathBuf, OwnedFd, usize)> = vec![(rel, root_fd, 0)];
+
+        while let Some((cur_rel, cur_fd, depth)) = stack.pop() {
+            if depth > MAX_SCAN_DEPTH {
+                return Err(PathError::Unconfined);
+            }
+            let dir_iter = unix::Dir::read_from(&cur_fd).map_err(os_error)?;
+            for item in dir_iter {
+                let item = item.map_err(os_error)?;
+                let name_bytes = item.file_name().to_bytes();
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                visited = visited.saturating_add(1);
+                if visited > MAX_SCAN_ENTRIES {
+                    return Err(PathError::Unconfined);
+                }
+                let name = OsStr::from_bytes(name_bytes);
+                if name == OsStr::new(".git") {
+                    return Err(PathError::RepositoryBoundary);
+                }
+                let Some(stat) = entry(&cur_fd, name)? else {
+                    continue;
+                };
+                let entry_rel = cur_rel.join(name);
+                let kind = file_type(&stat);
+                let is_protected = protected_name(name)
+                    || self
+                        .excluded
+                        .iter()
+                        .any(|prefix| entry_rel.starts_with(prefix));
+                if is_protected {
+                    if kind == FileType::Symlink {
+                        return Err(PathError::Unconfined);
+                    }
+                    masked.push((self.path.join(&entry_rel), kind == FileType::Directory));
+                    continue;
+                }
+                if kind == FileType::Directory {
+                    let child_fd = platform::open_confined(
+                        &self.directory,
+                        &entry_rel,
+                        DIRECTORY,
+                        Mode::empty(),
+                    )?;
+                    self.check_location(&child_fd, &entry_rel)?;
+                    if entry(&child_fd, OsStr::new(".git"))?.is_some() || is_bare(&child_fd)? {
+                        return Err(PathError::RepositoryBoundary);
+                    }
+                    stack.push((entry_rel, child_fd, depth + 1));
+                }
+            }
+        }
+        masked.sort();
+        masked.dedup();
+        Ok(masked)
     }
 
     fn check_subject(&self, subject: Subject) -> Result<(), PathError> {
@@ -624,8 +753,6 @@ mod tests {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use std::os::unix::ffi::OsStrExt;
-
     use super::*;
 
     // Darwin sys/fcntl.h and sys/errno.h. The behavior probe protects hosts

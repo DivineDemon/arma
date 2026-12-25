@@ -10,16 +10,17 @@
 //!      CLONE_NEWIPC | CLONE_NEWUTS` namespaces;
 //!    - Private `tmpfs` root with `pivot_root`, detached host root, `/` remounted
 //!      read-only, minimal `/dev`, fresh PID-scoped `/proc`, read-only system
-//!      runtime libraries, single-file bind mount of the authorized executable,
-//!      and exact scoped `read` (RO + `noexec`) / `write` (RW + `noexec`) bind
-//!      mounts;
+//!      runtime libraries, least-privilege [`ToolProfile`] mounts (`bash`, `git`,
+//!      `python3`, `cargo`/`rustc`), exact scoped file/directory mounts with
+//!      `0o000` overmount masking for protected/excluded paths inside scoped
+//!      directories, and active worker-slot `$HOME`/`$TMPDIR` mounts;
 //!    - Complete capability clearing (ambient, bounding, effective, permitted,
 //!      inheritable) and `PR_SET_NO_NEW_PRIVS = 1`;
 //!    - Landlock LSM filesystem + TCP network + IPC/signal scoping whenever the
 //!      running kernel supports Landlock ABI >= 1 (failing closed on any Landlock
 //!      error when supported);
-//!    - `RLIMIT_CORE = 0`, `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE`,
-//!      `RLIMIT_NOFILE`, and UID-baseline-aware `RLIMIT_NPROC`;
+//!    - `RLIMIT_CORE = 0`, `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_DATA`,
+//!      `RLIMIT_FSIZE`, `RLIMIT_NOFILE`, and UID-baseline-aware `RLIMIT_NPROC`;
 //!    - Seccomp-BPF syscall filtering via `seccompiler` with architecture kill
 //!      guard, `x86_64` x32-ABI kill guard, `clone3 -> ENOSYS` fallback +
 //!      `clone(CLONE_NEW*)` deny, `setsid`/`setpgid` deny, `ioctl(TIOCSTI)` deny,
@@ -40,6 +41,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::CStr,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::{
@@ -80,12 +82,15 @@ use seccompiler::{
     SeccompRule, TargetArch, sock_filter,
 };
 use serde::{Deserialize, Serialize};
-use std::ffi::CStr;
 use tempfile::{Builder as TempBuilder, TempDir};
 
+pub use crate::sandbox::ResourceLimits;
 use crate::{
     permissions,
-    sandbox::{INTERNAL_LINUX_HELPER_ARG, SandboxError},
+    sandbox::{
+        INTERNAL_LINUX_HELPER_ARG, LaunchContext, MaskedEntry, ResolvedScope, SandboxError,
+        ScopeKind, ToolProfile, WorkerSlotDirs,
+    },
     subprocess::{Cancellation, Limits},
 };
 
@@ -93,10 +98,7 @@ const STAGE2_ARG: &str = "--stage2";
 const SPEC_FILE_ARG: &str = "--spec-file";
 const MAX_SPEC_BYTES: usize = 1024 * 1024;
 const TMPFS_ROOT_OPTIONS: &CStr = c"size=32m,mode=0755";
-const DEFAULT_MAX_PROCESSES: u64 = 64;
-const DEFAULT_MAX_ADDRESS_SPACE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_OPEN_FILES: u64 = 256;
-const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_SYMLINK_HOPS: usize = 16;
 
 #[cfg(target_arch = "x86_64")]
 const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -108,33 +110,25 @@ pub enum LinuxDriver {
     Bubblewrap,
 }
 
-/// Resource ceilings enforced inside the Linux sandbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResourceLimits {
-    /// Additional processes/threads permitted above active host UID baseline.
-    pub max_processes: u64,
-    /// Virtual address space ceiling in bytes (`RLIMIT_AS`).
-    pub max_address_space_bytes: u64,
-    /// CPU time ceiling in seconds (`RLIMIT_CPU`).
-    pub max_cpu_seconds: u64,
-    /// Open file descriptors ceiling (`RLIMIT_NOFILE`).
-    pub max_open_files: u64,
-    /// Maximum single file size in bytes (`RLIMIT_FSIZE`).
-    pub max_file_size_bytes: u64,
-    /// Core dump size ceiling in bytes (`RLIMIT_CORE`).
-    pub max_core_bytes: u64,
+/// Temporary host directory holding `0o000` mask files/dirs for `bwrap`.
+/// Restores `0o700` on `mask_dir` in `Drop` so `TempDir` removal never fails
+/// with `EACCES` on Linux.
+struct MaskStageDir {
+    dir: TempDir,
 }
 
-impl ResourceLimits {
-    pub(crate) fn for_limits(limits: Limits) -> Self {
-        Self {
-            max_processes: DEFAULT_MAX_PROCESSES,
-            max_address_space_bytes: DEFAULT_MAX_ADDRESS_SPACE_BYTES,
-            max_cpu_seconds: limits.timeout.as_secs().saturating_add(2).max(2),
-            max_open_files: DEFAULT_MAX_OPEN_FILES,
-            max_file_size_bytes: DEFAULT_MAX_FILE_SIZE_BYTES,
-            max_core_bytes: 0,
-        }
+impl MaskStageDir {
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+impl Drop for MaskStageDir {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(
+            self.dir.path().join("mask_dir"),
+            fs::Permissions::from_mode(0o700),
+        );
     }
 }
 
@@ -142,6 +136,7 @@ impl ResourceLimits {
 /// exits and is reaped, then removes them on drop.
 pub(crate) struct LaunchGuard {
     _stage_dir: Option<TempDir>,
+    _mask_dir: Option<MaskStageDir>,
     _seccomp_memfd: Option<OwnedFd>,
 }
 
@@ -151,19 +146,19 @@ pub(crate) struct PreparedLaunch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct ScopedPath {
-    path: PathBuf,
-    writable: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LinuxSandboxSpec {
     stage_root: PathBuf,
+    tool_profile: ToolProfile,
     executable: PathBuf,
     canonical_executable: PathBuf,
     working_dir: PathBuf,
     args: Vec<String>,
-    files: Vec<ScopedPath>,
+    scopes: Vec<ResolvedScope>,
+    masked: Vec<MaskedEntry>,
+    worker_slot: Option<WorkerSlotDirs>,
+    extra_exec_dirs: Vec<PathBuf>,
+    extra_exec_files: Vec<PathBuf>,
+    extra_read_dirs: Vec<PathBuf>,
     requires_network: bool,
     resources: ResourceLimits,
     /// Host UID active thread baseline measured by Stage 1 before entering
@@ -212,18 +207,10 @@ fn detect_driver() -> Option<LinuxDriver> {
 
 pub(crate) fn prepare_launch(
     command: &permissions::Command,
-    files: &[(PathBuf, bool)],
-    requires_network: bool,
-    limits: Limits,
+    ctx: &LaunchContext<'_>,
 ) -> Result<PreparedLaunch, SandboxError> {
     let driver = active_driver().ok_or(SandboxError::BackendUnavailable)?;
-    prepare_launch_with_driver(
-        driver,
-        command,
-        files,
-        requires_network,
-        ResourceLimits::for_limits(limits),
-    )
+    prepare_launch_with_driver(driver, command, ctx)
 }
 
 /// Probe a specific Linux driver explicitly using the live adversarial check.
@@ -234,22 +221,29 @@ pub fn probe_driver(driver: LinuxDriver) -> Result<bool, SandboxError> {
         .canonicalize()
         .map_err(|_| SandboxError::BackendUnavailable)?;
     let workdir = base.join("work");
-    fs::create_dir(&workdir).map_err(|_| SandboxError::BackendUnavailable)?;
+    let out_dir = workdir.join("out_dir");
+    let masked_dir = out_dir.join("secret_sub");
+    fs::create_dir_all(&masked_dir).map_err(|_| SandboxError::BackendUnavailable)?;
     let allowed = workdir.join("allowed");
     let readable = workdir.join("readable");
     let blocked = workdir.join("blocked");
+    let masked_env = out_dir.join(".env");
+    let masked_nested = masked_dir.join("token");
     let outside = base.join("outside");
     fs::write(&allowed, b"initial").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&readable, b"readonly\n").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&blocked, b"untouched").map_err(|_| SandboxError::BackendUnavailable)?;
+    fs::write(&masked_env, b"TOP_SECRET=1\n").map_err(|_| SandboxError::BackendUnavailable)?;
+    fs::write(&masked_nested, b"SUB_SECRET=1\n").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&outside, b"external").map_err(|_| SandboxError::BackendUnavailable)?;
 
     let probe_script = r#"
 set -e
-# 1. Scoped read and write must work
+# 1. Scoped read, write, and write-dir new-file creation must work
 read -r line < readable
 [ "$line" = "readonly" ]
 printf ok > allowed
+printf created > out_dir/new_file
 # 2. Read-only file must reject writes
 if (printf bad > readable) 2>/dev/null; then exit 10; fi
 # 3. Unscoped sibling must reject read and write
@@ -258,14 +252,19 @@ if (printf bad > blocked) 2>/dev/null; then exit 12; fi
 # 4. External parent file must reject read and write
 if (read -r x < ../outside) 2>/dev/null; then exit 13; fi
 if (printf bad > ../outside) 2>/dev/null; then exit 14; fi
-# 5. Creating a new unscoped file must fail (RO root/workdir)
+# 5. Creating a new unscoped file outside write-dir must fail (RO root/workdir)
 if (printf bad > created) 2>/dev/null; then exit 15; fi
-# 6. Executing an unauthorized host binary must fail
+# 6. Masked protected file AND masked directory inside write-dir must be unreadable and unwritable
+if (read -r sec < out_dir/.env) 2>/dev/null; then exit 18; fi
+if (printf bad > out_dir/.env) 2>/dev/null; then exit 19; fi
+if (read -r sec < out_dir/secret_sub/token) 2>/dev/null; then exit 30; fi
+if (printf bad > out_dir/secret_sub/new) 2>/dev/null; then exit 31; fi
+# 7. Executing an unauthorized host binary must fail
 if (/usr/bin/env) 2>/dev/null; then exit 16; fi
 if (/bin/true) 2>/dev/null; then exit 17; fi
-# 7. Verify RLIMIT_CORE = 0
+# 8. Verify RLIMIT_CORE = 0
 [ "$(ulimit -c)" = "0" ]
-# 8. Verify kernel status: NoNewPrivs=1, Seccomp=2, zero effective/permitted/inheritable/ambient/bounding caps
+# 9. Verify kernel status: NoNewPrivs=1, Seccomp=2, zero caps across all 5 sets, new PID ns
 nnp=0; seccomp=0; capeff=0; capprm=0; capinh=0; capamb=0; capbnd=0; nspid=0
 while IFS= read -r status_line; do
     case "$status_line" in
@@ -277,7 +276,6 @@ while IFS= read -r status_line; do
         "CapAmb:"*"0000000000000000") capamb=1 ;;
         "CapBnd:"*"0000000000000000") capbnd=1 ;;
         "NSpid:"*)
-            # Innermost PID in new PID namespace must be small (<= 16)
             last_pid="${status_line##*	}"
             if [ "$last_pid" -le 16 ] 2>/dev/null; then nspid=1; fi
             ;;
@@ -291,7 +289,7 @@ done < /proc/self/status
 [ "$capamb" = "1" ] || exit 25
 [ "$capbnd" = "1" ] || exit 28
 [ "$nspid" = "1" ] || exit 26
-# 9. Verify network namespace has no external interfaces (only lo/sit0) and TCP socket fails
+# 10. Verify network namespace has no external interfaces and TCP socket fails
 while IFS= read -r net_line; do
     case "$net_line" in
         *":"*)
@@ -323,13 +321,46 @@ exit 0
         stdout_bytes: 512,
         stderr_bytes: 2048,
     };
-    let prepared = match prepare_launch_with_driver(
-        driver,
-        &probe_cmd,
-        &[(readable.clone(), false), (allowed.clone(), true)],
-        false,
-        ResourceLimits::for_limits(limits),
-    ) {
+    let canon_bash = fs::canonicalize("/bin/bash").map_err(|_| SandboxError::BackendUnavailable)?;
+    let scopes = vec![
+        ResolvedScope {
+            path: readable.clone(),
+            kind: ScopeKind::File,
+            writable: false,
+        },
+        ResolvedScope {
+            path: allowed.clone(),
+            kind: ScopeKind::File,
+            writable: true,
+        },
+        ResolvedScope {
+            path: out_dir.clone(),
+            kind: ScopeKind::Directory,
+            writable: true,
+        },
+    ];
+    let masked = vec![
+        MaskedEntry {
+            path: masked_env.clone(),
+            is_dir: false,
+        },
+        MaskedEntry {
+            path: masked_dir.clone(),
+            is_dir: true,
+        },
+    ];
+    let ctx = LaunchContext {
+        project_root: &workdir,
+        tool_profile: ToolProfile::Bash,
+        canonical_executable: &canon_bash,
+        scopes: &scopes,
+        masked: &masked,
+        excluded_roots: &[],
+        worker_slot: None,
+        requires_network: false,
+        resources: ResourceLimits::for_limits(limits, ToolProfile::Bash),
+    };
+    let prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
         Err(_) => return Ok(false),
     };
@@ -344,8 +375,11 @@ exit 0
 
     let ok = evidence.exit.and_then(|exit| exit.code) == Some(0)
         && fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok")
+        && fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created")
         && fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n")
         && fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched")
+        && fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n")
+        && fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n")
         && fs::read(&outside).is_ok_and(|bytes| bytes == b"external")
         && !workdir.join("created").exists();
     Ok(ok)
@@ -354,53 +388,175 @@ exit 0
 fn prepare_launch_with_driver(
     driver: LinuxDriver,
     command: &permissions::Command,
-    files: &[(PathBuf, bool)],
-    requires_network: bool,
-    resources: ResourceLimits,
+    ctx: &LaunchContext<'_>,
 ) -> Result<PreparedLaunch, SandboxError> {
-    if requires_network {
+    if ctx.requires_network {
         return Err(SandboxError::NetworkUnavailable);
     }
-    let canonical_executable =
-        canonical_regular_executable(&command.executable).ok_or(SandboxError::UnsupportedScope)?;
+    if !is_trusted_executable(&command.executable)
+        || !is_trusted_executable(ctx.canonical_executable)
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
     if !valid_working_dir(&command.working_dir) {
         return Err(SandboxError::UnsupportedScope);
     }
-    let scoped = deduplicate_scoped_paths(files)?;
+    let scopes = deduplicate_scopes(ctx.scopes)?;
+    let tool_mounts = collect_linux_tool_mounts(
+        ctx.tool_profile,
+        &command.executable,
+        ctx.canonical_executable,
+    );
+
     match driver {
-        LinuxDriver::BuiltIn => prepare_builtin_launch(
-            command,
-            canonical_executable,
-            scoped,
-            requires_network,
-            resources,
-        ),
-        LinuxDriver::Bubblewrap => prepare_bwrap_launch(
-            command,
-            &canonical_executable,
-            &scoped,
-            requires_network,
-            resources,
-        ),
+        LinuxDriver::BuiltIn => prepare_builtin_launch(command, ctx, scopes, tool_mounts),
+        LinuxDriver::Bubblewrap => prepare_bwrap_launch(command, ctx, &scopes, &tool_mounts),
     }
 }
 
-fn deduplicate_scoped_paths(files: &[(PathBuf, bool)]) -> Result<Vec<ScopedPath>, SandboxError> {
-    let mut merged: BTreeMap<PathBuf, bool> = BTreeMap::new();
-    for (path, writable) in files {
-        if !path.is_absolute()
-            || path.components().any(|c| c == Component::ParentDir)
-            || path.as_os_str().as_bytes().contains(&0)
+#[derive(Debug, Default)]
+struct LinuxToolMounts {
+    exec_dirs: Vec<PathBuf>,
+    exec_files: Vec<PathBuf>,
+    read_dirs: Vec<PathBuf>,
+}
+
+fn collect_linux_tool_mounts(
+    profile: ToolProfile,
+    executable: &Path,
+    canonical_executable: &Path,
+) -> LinuxToolMounts {
+    let mut mounts = LinuxToolMounts::default();
+    let mut seen_exec_dirs = BTreeSet::new();
+    let mut seen_exec_files = BTreeSet::new();
+    let mut seen_read_dirs = BTreeSet::new();
+
+    let mut add_exec_dir = |path: PathBuf| {
+        if path.is_absolute() && path.is_dir() && seen_exec_dirs.insert(path.clone()) {
+            mounts.exec_dirs.push(path);
+        }
+    };
+    let mut add_exec_file = |path: PathBuf| {
+        if path.is_absolute()
+            && is_trusted_executable(&path)
+            && seen_exec_files.insert(path.clone())
+        {
+            mounts.exec_files.push(path);
+        }
+    };
+    let mut add_read_dir = |path: PathBuf| {
+        if path.is_absolute() && path.is_dir() && seen_read_dirs.insert(path.clone()) {
+            mounts.read_dirs.push(path);
+        }
+    };
+
+    match profile {
+        ToolProfile::Bash => {}
+        ToolProfile::Git => {
+            for dir in ["/usr/lib/git-core", "/usr/libexec/git-core"] {
+                add_exec_dir(PathBuf::from(dir));
+            }
+            if let Some(prefix) = canonical_executable.parent().and_then(|b| b.parent()) {
+                add_exec_dir(prefix.join("libexec/git-core"));
+                add_exec_dir(prefix.join("lib/git-core"));
+                add_read_dir(prefix.join("share/git-core"));
+            }
+            add_read_dir(PathBuf::from("/usr/share/git-core"));
+        }
+        ToolProfile::Python3 => {
+            if let Some(prefix) = canonical_executable.parent().and_then(|b| b.parent())
+                && prefix != Path::new("/usr")
+                && prefix != Path::new("/")
+            {
+                add_exec_dir(prefix.join("lib"));
+                add_exec_dir(prefix.join("lib64"));
+                add_read_dir(prefix.join("share"));
+                add_read_dir(prefix.join("include"));
+            }
+            add_read_dir(PathBuf::from("/usr/share/python3"));
+        }
+        ToolProfile::CargoToolchain => {
+            let cargo_home = crate::sandbox::resolve_host_cargo_home();
+            if let Some(prefix) = canonical_executable.parent().and_then(|b| b.parent())
+                && prefix != Path::new("/usr")
+                && prefix != Path::new("/")
+                && cargo_home.as_deref() != Some(prefix)
+                && prefix.file_name() != Some(std::ffi::OsStr::new(".cargo"))
+            {
+                add_exec_dir(prefix.to_path_buf());
+            } else if let Some(bin_dir) = canonical_executable.parent()
+                && bin_dir != Path::new("/usr/bin")
+                && bin_dir != Path::new("/bin")
+            {
+                add_exec_dir(bin_dir.to_path_buf());
+            }
+            if let Some(req_bin) = executable.parent()
+                && req_bin != Path::new("/usr/bin")
+                && req_bin != Path::new("/bin")
+            {
+                add_exec_dir(req_bin.to_path_buf());
+            }
+            if let Some(rustup_home) = crate::sandbox::resolve_rustup_home(canonical_executable) {
+                add_exec_dir(rustup_home);
+            }
+            // Mount ONLY `$CARGO_HOME/registry` read-only (never `$CARGO_HOME`
+            // root or `credentials.toml`).
+            if let Some(cargo_home) = cargo_home {
+                add_exec_dir(cargo_home.join("bin"));
+                add_read_dir(cargo_home.join("registry"));
+            }
+            // Minimal C linker & compiler helpers needed by `rustc` linking.
+            add_exec_dir(PathBuf::from("/usr/libexec/gcc"));
+            add_read_dir(PathBuf::from("/usr/include"));
+            for tool in [
+                "/usr/bin/cc",
+                "/usr/bin/gcc",
+                "/usr/bin/clang",
+                "/usr/bin/ld",
+                "/usr/bin/ld.bfd",
+                "/usr/bin/ld.lld",
+                "/usr/bin/ar",
+                "/usr/bin/as",
+                "/usr/bin/nm",
+                "/usr/bin/ranlib",
+                "/usr/bin/strip",
+                "/usr/bin/objcopy",
+            ] {
+                add_exec_file(PathBuf::from(tool));
+            }
+        }
+    }
+
+    mounts
+}
+
+fn deduplicate_scopes(scopes: &[ResolvedScope]) -> Result<Vec<ResolvedScope>, SandboxError> {
+    let mut merged: BTreeMap<PathBuf, (ScopeKind, bool)> = BTreeMap::new();
+    for scoped in scopes {
+        if !scoped.path.is_absolute()
+            || scoped.path.components().any(|c| c == Component::ParentDir)
+            || scoped.path.as_os_str().as_bytes().contains(&0)
         {
             return Err(SandboxError::UnsupportedScope);
         }
-        let entry = merged.entry(path.clone()).or_insert(false);
-        *entry |= *writable;
+        let entry = merged
+            .entry(scoped.path.clone())
+            .or_insert((scoped.kind, false));
+        if entry.0 != scoped.kind {
+            return Err(SandboxError::UnsupportedScope);
+        }
+        entry.1 |= scoped.writable;
     }
-    Ok(merged
-        .into_iter()
-        .map(|(path, writable)| ScopedPath { path, writable })
-        .collect())
+    Ok(crate::sandbox::prune_subsumed_scopes(
+        merged
+            .into_iter()
+            .map(|(path, (kind, writable))| ResolvedScope {
+                path,
+                kind,
+                writable,
+            })
+            .collect(),
+    ))
 }
 
 fn valid_working_dir(dir: &Path) -> bool {
@@ -414,21 +570,8 @@ fn valid_working_dir(dir: &Path) -> bool {
     !matches!(
         dir.components().nth(1),
         Some(Component::Normal(top))
-            if top == "proc" || top == "dev" || top == "old"
+            if top == "proc" || top == "dev" || top == "old" || top == ".arma-masks"
     )
-}
-
-fn canonical_regular_executable(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let canonical = fs::canonicalize(path).ok()?;
-    let metadata = fs::metadata(&canonical).ok()?;
-    if metadata.is_file() && (metadata.permissions().mode() & 0o111) != 0 {
-        Some(canonical)
-    } else {
-        None
-    }
 }
 
 fn is_trusted_executable(path: &Path) -> bool {
@@ -440,8 +583,6 @@ fn is_trusted_executable(path: &Path) -> bool {
     };
     let mode = meta.permissions().mode();
     let euid = geteuid().as_raw();
-    // Reject non-files, non-executables, world-writable binaries, and binaries
-    // owned by another unprivileged local user.
     meta.is_file()
         && (mode & 0o111) != 0
         && (mode & 0o002) == 0
@@ -496,10 +637,9 @@ fn resolve_system_binary(candidates: &[&str]) -> Option<PathBuf> {
 
 fn prepare_builtin_launch(
     command: &permissions::Command,
-    canonical_executable: PathBuf,
-    files: Vec<ScopedPath>,
-    requires_network: bool,
-    resources: ResourceLimits,
+    ctx: &LaunchContext<'_>,
+    scopes: Vec<ResolvedScope>,
+    tool_mounts: LinuxToolMounts,
 ) -> Result<PreparedLaunch, SandboxError> {
     let helper = resolve_builtin_helper().ok_or(SandboxError::BackendUnavailable)?;
     let stage_dir = TempBuilder::new()
@@ -512,13 +652,19 @@ fn prepare_builtin_launch(
 
     let spec = LinuxSandboxSpec {
         stage_root,
+        tool_profile: ctx.tool_profile,
         executable: command.executable.clone(),
-        canonical_executable,
+        canonical_executable: ctx.canonical_executable.to_path_buf(),
         working_dir: command.working_dir.clone(),
         args: command.args.clone(),
-        files,
-        requires_network,
-        resources,
+        scopes,
+        masked: ctx.masked.to_vec(),
+        worker_slot: ctx.worker_slot.cloned(),
+        extra_exec_dirs: tool_mounts.exec_dirs,
+        extra_exec_files: tool_mounts.exec_files,
+        extra_read_dirs: tool_mounts.read_dirs,
+        requires_network: ctx.requires_network,
+        resources: ctx.resources,
         uid_thread_baseline: 0,
     };
     let payload = serde_json::to_vec(&spec).map_err(|_| SandboxError::UnsupportedScope)?;
@@ -545,6 +691,7 @@ fn prepare_builtin_launch(
         command: launch,
         _guard: LaunchGuard {
             _stage_dir: Some(stage_dir),
+            _mask_dir: None,
             _seccomp_memfd: None,
         },
     })
@@ -552,39 +699,65 @@ fn prepare_builtin_launch(
 
 fn prepare_bwrap_launch(
     command: &permissions::Command,
-    canonical_executable: &Path,
-    files: &[ScopedPath],
-    requires_network: bool,
-    resources: ResourceLimits,
+    ctx: &LaunchContext<'_>,
+    scopes: &[ResolvedScope],
+    tool_mounts: &LinuxToolMounts,
 ) -> Result<PreparedLaunch, SandboxError> {
     let bwrap = resolve_system_binary(&["/usr/bin/bwrap", "/bin/bwrap"])
         .ok_or(SandboxError::BackendUnavailable)?;
     let prlimit = resolve_system_binary(&["/usr/bin/prlimit", "/bin/prlimit"])
         .ok_or(SandboxError::BackendUnavailable)?;
 
-    let bpf = build_seccomp_bpf(requires_network).map_err(|_| SandboxError::BackendUnavailable)?;
+    let bpf =
+        build_seccomp_bpf(ctx.requires_network).map_err(|_| SandboxError::BackendUnavailable)?;
     let seccomp_memfd =
         create_inheritable_seccomp_memfd(&bpf).map_err(|_| SandboxError::BackendUnavailable)?;
     let seccomp_fd_arg = seccomp_memfd.as_raw_fd().to_string();
 
+    // Prepare 0o000 mask templates inside a private TempDir if any protected
+    // paths must be masked inside scoped directories.
+    let mask_stage_dir = if ctx.masked.is_empty() {
+        None
+    } else {
+        let dir = TempBuilder::new()
+            .prefix(".arma-bwrap-masks-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(|_| SandboxError::BackendUnavailable)?;
+        let mask_file = dir.path().join("mask_file");
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o000)
+            .open(&mask_file)
+            .map_err(|_| SandboxError::BackendUnavailable)?;
+        let mask_dir = dir.path().join("mask_dir");
+        fs::create_dir(&mask_dir).map_err(|_| SandboxError::BackendUnavailable)?;
+        fs::set_permissions(&mask_dir, fs::Permissions::from_mode(0o000))
+            .map_err(|_| SandboxError::BackendUnavailable)?;
+        Some(MaskStageDir { dir })
+    };
+
     let baseline_threads = count_current_uid_threads();
     let effective_nproc = effective_rlimit(
         Resource::Nproc,
-        baseline_threads.saturating_add(resources.max_processes),
+        baseline_threads.saturating_add(ctx.resources.max_processes),
     );
-    let effective_as = effective_rlimit(Resource::As, resources.max_address_space_bytes);
-    let effective_cpu = effective_rlimit(Resource::Cpu, resources.max_cpu_seconds);
-    let effective_nofile = effective_rlimit(Resource::Nofile, resources.max_open_files);
-    let effective_fsize = effective_rlimit(Resource::Fsize, resources.max_file_size_bytes);
+    let effective_as = effective_rlimit(Resource::As, ctx.resources.max_address_space_bytes);
+    let effective_data = effective_rlimit(Resource::Data, ctx.resources.max_data_bytes);
+    let effective_cpu = effective_rlimit(Resource::Cpu, ctx.resources.max_cpu_seconds);
+    let effective_nofile = effective_rlimit(Resource::Nofile, ctx.resources.max_open_files);
+    let effective_fsize = effective_rlimit(Resource::Fsize, ctx.resources.max_file_size_bytes);
 
     let mut launch = Command::new(prlimit);
     launch
         .arg(format!(
             "--core={}:{}",
-            resources.max_core_bytes, resources.max_core_bytes
+            ctx.resources.max_core_bytes, ctx.resources.max_core_bytes
         ))
         .arg(format!("--cpu={effective_cpu}:{effective_cpu}"))
         .arg(format!("--as={effective_as}:{effective_as}"))
+        .arg(format!("--data={effective_data}:{effective_data}"))
         .arg(format!("--fsize={effective_fsize}:{effective_fsize}"))
         .arg(format!("--nofile={effective_nofile}:{effective_nofile}"))
         .arg(format!("--nproc={effective_nproc}:{effective_nproc}"))
@@ -602,10 +775,13 @@ fn prepare_bwrap_launch(
         .arg("/");
 
     let mut mounted_dirs = BTreeSet::new();
+    let mut created_symlinks = BTreeSet::new();
     for entry in collect_system_lib_entries() {
         match entry {
             SystemMount::Symlink { path, target } => {
-                launch.arg("--symlink").arg(target).arg(path);
+                if created_symlinks.insert(path.clone()) {
+                    launch.arg("--symlink").arg(target).arg(path);
+                }
             }
             SystemMount::RoDir(dir) => {
                 if mounted_dirs.insert(dir.clone()) {
@@ -618,15 +794,22 @@ fn prepare_bwrap_launch(
         }
     }
 
-    // Bind only the authorized canonical executable, plus any symlink ancestor
-    // needed to reach `command.executable` (e.g. `/bin -> usr/bin`).
-    for (link_path, target) in collect_symlink_ancestors(&command.executable) {
-        launch.arg("--symlink").arg(target).arg(link_path);
+    for dir in tool_mounts.exec_dirs.iter().chain(&tool_mounts.read_dirs) {
+        if mounted_dirs.insert(dir.clone()) {
+            launch.arg("--ro-bind").arg(dir).arg(dir);
+        }
     }
-    launch
-        .arg("--ro-bind")
-        .arg(canonical_executable)
-        .arg(canonical_executable);
+
+    let mut mounted_files = BTreeSet::new();
+    for exe in std::iter::once(&command.executable).chain(&tool_mounts.exec_files) {
+        bwrap_add_executable_chain(
+            &mut launch,
+            exe,
+            &mut created_symlinks,
+            &mut mounted_files,
+            &mounted_dirs,
+        );
+    }
 
     // Fresh PID-scoped /proc and minimal /dev without /dev/tty.
     launch.arg("--proc").arg("/proc");
@@ -644,13 +827,27 @@ fn prepare_bwrap_launch(
     }
 
     launch.arg("--dir").arg(&command.working_dir);
-    for scoped in files {
+    for scoped in scopes {
         let flag = if scoped.writable {
             "--bind"
         } else {
             "--ro-bind"
         };
         launch.arg(flag).arg(&scoped.path).arg(&scoped.path);
+    }
+
+    if let Some(slot) = ctx.worker_slot {
+        launch.arg("--bind").arg(&slot.home).arg(&slot.home);
+        launch.arg("--bind").arg(&slot.tmp).arg(&slot.tmp);
+    }
+
+    if let Some(ref mask_dir_root) = mask_stage_dir {
+        let mask_file = mask_dir_root.path().join("mask_file");
+        let mask_dir = mask_dir_root.path().join("mask_dir");
+        for masked in ctx.masked {
+            let src = if masked.is_dir { &mask_dir } else { &mask_file };
+            launch.arg("--ro-bind").arg(src).arg(&masked.path);
+        }
     }
 
     launch
@@ -668,9 +865,96 @@ fn prepare_bwrap_launch(
         command: launch,
         _guard: LaunchGuard {
             _stage_dir: None,
+            _mask_dir: mask_stage_dir,
             _seccomp_memfd: Some(seccomp_memfd),
         },
     })
+}
+
+fn bwrap_add_executable_chain(
+    launch: &mut Command,
+    requested: &Path,
+    created_symlinks: &mut BTreeSet<PathBuf>,
+    mounted_files: &mut BTreeSet<PathBuf>,
+    mounted_dirs: &BTreeSet<PathBuf>,
+) {
+    let Ok((links, canonical_file)) = trace_executable_chain(requested) else {
+        return;
+    };
+    for (link_path, target) in links {
+        if !path_under_any(&link_path, mounted_dirs) && created_symlinks.insert(link_path.clone()) {
+            launch.arg("--symlink").arg(target).arg(link_path);
+        }
+    }
+    if !path_under_any(&canonical_file, mounted_dirs)
+        && mounted_files.insert(canonical_file.clone())
+    {
+        launch
+            .arg("--ro-bind")
+            .arg(&canonical_file)
+            .arg(&canonical_file);
+    }
+}
+
+fn path_under_any(path: &Path, dirs: &BTreeSet<PathBuf>) -> bool {
+    dirs.iter().any(|dir| path.starts_with(dir))
+}
+
+/// Trace both ancestor directory symlinks and file-level symlink hops from
+/// `requested` to its canonical regular executable file.
+fn trace_executable_chain(requested: &Path) -> io::Result<(Vec<(PathBuf, PathBuf)>, PathBuf)> {
+    let mut links = Vec::new();
+    let mut seen_links = BTreeSet::new();
+    let mut current = requested.to_path_buf();
+
+    for _ in 0..MAX_SYMLINK_HOPS {
+        // Record any symlink directory ancestors along `current`.
+        if let Some(parent) = current.parent() {
+            let mut prefix = PathBuf::new();
+            for component in parent.components() {
+                prefix.push(component);
+                if prefix == Path::new("/") {
+                    continue;
+                }
+                if let Ok(meta) = fs::symlink_metadata(&prefix)
+                    && meta.file_type().is_symlink()
+                    && let Ok(target) = fs::read_link(&prefix)
+                    && seen_links.insert(prefix.clone())
+                {
+                    links.push((prefix.clone(), target));
+                }
+            }
+        }
+        // Resolve the parent directory canonically to inspect the leaf itself.
+        let resolved_leaf =
+            if let (Some(parent), Some(name)) = (current.parent(), current.file_name()) {
+                fs::canonicalize(parent)?.join(name)
+            } else {
+                current.clone()
+            };
+        let meta = fs::symlink_metadata(&resolved_leaf)?;
+        if meta.file_type().is_symlink() {
+            let raw_target = fs::read_link(&resolved_leaf)?;
+            if seen_links.insert(resolved_leaf.clone()) {
+                links.push((resolved_leaf.clone(), raw_target.clone()));
+            }
+            current = if raw_target.is_absolute() {
+                raw_target
+            } else {
+                resolved_leaf
+                    .parent()
+                    .unwrap_or_else(|| Path::new("/"))
+                    .join(raw_target)
+            };
+        } else {
+            let canonical = fs::canonicalize(&resolved_leaf)?;
+            return Ok((links, canonical));
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "executable symlink chain exceeded maximum hops",
+    ))
 }
 
 fn create_inheritable_seccomp_memfd(bpf: &BpfProgram) -> io::Result<OwnedFd> {
@@ -735,24 +1019,6 @@ fn collect_system_lib_entries() -> Vec<SystemMount> {
         entries.push(SystemMount::RoFile(ld_cache.to_path_buf()));
     }
     entries
-}
-
-fn collect_symlink_ancestors(path: &Path) -> Vec<(PathBuf, PathBuf)> {
-    let mut links = Vec::new();
-    let mut prefix = PathBuf::new();
-    for component in path.components() {
-        prefix.push(component);
-        if prefix == Path::new("/") {
-            continue;
-        }
-        if let Ok(meta) = fs::symlink_metadata(&prefix)
-            && meta.file_type().is_symlink()
-            && let Ok(target) = fs::read_link(&prefix)
-        {
-            links.push((prefix.clone(), target));
-        }
-    }
-    links
 }
 
 fn count_current_uid_threads() -> u64 {
@@ -894,8 +1160,6 @@ fn run_stage1(spec_path: &Path, via_subcommand: bool) -> io::Result<ExitCode> {
         .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    // Note: inherited env (sanitized by subprocess::supervise_with_env) passes
-    // cleanly through Stage 1 -> Stage 2 -> target child.
 
     let mut stage2 = stage2_cmd.spawn()?;
     if let Some(mut stdin) = stage2.stdin.take() {
@@ -928,8 +1192,10 @@ fn run_stage2() -> io::Result<ExitCode> {
     validate_spec(&spec)?;
 
     // Step 1: Isolate mount propagation, build minimal rootfs on private tmpfs,
-    // bind-mount ONLY runtime libraries, authorized executable, minimal /dev,
-    // fresh /proc, and exact scoped files, then pivot_root and remount `/` RO.
+    // bind-mount ONLY runtime libraries, authorized toolchains/executables,
+    // minimal /dev, fresh /proc, exact scoped files/dirs, masked 0o000
+    // protected overlays, and active worker slot dirs; then pivot_root and
+    // remount `/` RO.
     setup_pivoted_rootfs(&spec)?;
 
     // Step 2: Drop ALL capabilities (ambient, bounding, effective, permitted,
@@ -940,7 +1206,7 @@ fn run_stage2() -> io::Result<ExitCode> {
     // Fails closed if kernel supports Landlock ABI >= 1 and rule setup fails.
     apply_landlock(&spec)?;
 
-    // Step 4: Enforce RLIMIT_* ceilings (CORE=0, CPU, AS, FSIZE, NOFILE, NPROC).
+    // Step 4: Enforce RLIMIT_* ceilings (CORE=0, CPU, AS, DATA, FSIZE, NOFILE, NPROC).
     apply_rlimits(&spec)?;
 
     // Step 5: Install seccomp-BPF filter (with arch & x32 kill guards).
@@ -953,9 +1219,7 @@ fn run_stage2() -> io::Result<ExitCode> {
     })?;
 
     // Step 6: Spawn target command as PID 2 inside the confined PID namespace
-    // (already inheriting all namespaces, pivoted RO root, 0 caps, NO_NEW_PRIVS,
-    // Landlock, RLIMITs, and seccomp) and wait so PID-1 reaping & signal rules
-    // work cleanly.
+    // and wait so PID-1 reaping & signal rules work cleanly.
     let mut target = Command::new(&spec.executable);
     target
         .args(&spec.args)
@@ -988,16 +1252,36 @@ fn validate_spec(spec: &LinuxSandboxSpec) -> io::Result<()> {
             "invalid stage root, executable, or working directory in sandbox spec",
         ));
     }
-    for scoped in &spec.files {
-        if !scoped.path.is_absolute()
-            || scoped.path.components().any(|c| c == Component::ParentDir)
-            || scoped.path.as_os_str().as_bytes().contains(&0)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid scoped path in sandbox spec",
-            ));
-        }
+    for scoped in &spec.scopes {
+        validate_abs_path(&scoped.path)?;
+    }
+    for masked in &spec.masked {
+        validate_abs_path(&masked.path)?;
+    }
+    if let Some(slot) = &spec.worker_slot {
+        validate_abs_path(&slot.home)?;
+        validate_abs_path(&slot.tmp)?;
+    }
+    for path in spec
+        .extra_exec_dirs
+        .iter()
+        .chain(&spec.extra_exec_files)
+        .chain(&spec.extra_read_dirs)
+    {
+        validate_abs_path(path)?;
+    }
+    Ok(())
+}
+
+fn validate_abs_path(path: &Path) -> io::Result<()> {
+    if !path.is_absolute()
+        || path.components().any(|c| c == Component::ParentDir)
+        || path.as_os_str().as_bytes().contains(&0)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid path in sandbox spec",
+        ));
     }
     Ok(())
 }
@@ -1044,7 +1328,7 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
                 if mounted_dirs.insert(dir.clone()) {
                     let dst = join_under_root(root, &dir)?;
                     fs::create_dir_all(&dst)?;
-                    bind_mount_dir_ro(&dir, &dst)?;
+                    bind_mount_dir_ro(&dir, &dst, false)?;
                 }
             }
             SystemMount::RoFile(file) => {
@@ -1055,14 +1339,34 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
         }
     }
 
-    // Recreate symlink ancestors of `spec.executable` (e.g. `/bin -> usr/bin`)
-    // and bind-mount ONLY the single authorized canonical executable read-only.
-    for (link_path, target) in collect_symlink_ancestors(&spec.executable) {
-        create_symlink_in_root(root, &link_path, &target)?;
+    // Mount tool-profile read-only toolchain/stdlib directories (empty for Bash).
+    for dir in &spec.extra_exec_dirs {
+        if dir.is_dir() && !path_under_any(dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+            let dst = join_under_root(root, dir)?;
+            fs::create_dir_all(&dst)?;
+            bind_mount_dir_ro(dir, &dst, false)?;
+        }
     }
-    let exe_dst = join_under_root(root, &spec.canonical_executable)?;
-    create_mountpoint_file(&exe_dst)?;
-    bind_mount_file(&spec.canonical_executable, &exe_dst, false, false)?;
+    for dir in &spec.extra_read_dirs {
+        if dir.is_dir() && !path_under_any(dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+            let dst = join_under_root(root, dir)?;
+            fs::create_dir_all(&dst)?;
+            bind_mount_dir_ro(dir, &dst, true)?;
+        }
+    }
+
+    // Mount the authorized executable symlink chain + any tool-profile single
+    // linker binaries (strictly RO + exec).
+    let mut mounted_exec_files = BTreeSet::new();
+    mount_executable_chain(
+        root,
+        &spec.executable,
+        &mounted_dirs,
+        &mut mounted_exec_files,
+    )?;
+    for extra_exe in &spec.extra_exec_files {
+        let _ = mount_executable_chain(root, extra_exe, &mounted_dirs, &mut mounted_exec_files);
+    }
 
     // Minimal /dev: bind only safe pseudo-devices (deliberately omit /dev/tty).
     for device in [
@@ -1085,8 +1389,9 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
     let workdir_dst = join_under_root(root, &spec.working_dir)?;
     fs::create_dir_all(&workdir_dst)?;
 
-    // Bind-mount ONLY exact scoped files/directories with `nosuid,nodev,noexec`.
-    for scoped in &spec.files {
+    // Bind-mount ONLY exact scoped files/directories.
+    let allow_exec_in_write_dirs = spec.tool_profile == ToolProfile::CargoToolchain;
+    for scoped in &spec.scopes {
         let src_meta = fs::symlink_metadata(&scoped.path)?;
         if src_meta.file_type().is_symlink() {
             return Err(io::Error::new(
@@ -1095,23 +1400,86 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
             ));
         }
         let dst = join_under_root(root, &scoped.path)?;
-        if src_meta.is_file() {
-            create_mountpoint_file(&dst)?;
-            bind_mount_file(&scoped.path, &dst, scoped.writable, true)?;
-        } else if src_meta.is_dir() {
-            fs::create_dir_all(&dst)?;
-            if scoped.writable {
-                mount_bind_recursive(&scoped.path, &dst).map_err(io::Error::from)?;
-                remount_bind_with_flags(&dst, true, true)?;
-            } else {
-                bind_mount_dir_ro(&scoped.path, &dst)?;
+        match scoped.kind {
+            ScopeKind::File => {
+                if !src_meta.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "scoped file path is no longer a regular file",
+                    ));
+                }
+                create_mountpoint_file(&dst)?;
+                bind_mount_file(&scoped.path, &dst, scoped.writable, true)?;
             }
-        } else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unsupported file type in sandbox scope",
-            ));
+            ScopeKind::Directory => {
+                if !src_meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "scoped directory path is no longer a directory",
+                    ));
+                }
+                fs::create_dir_all(&dst)?;
+                if scoped.writable {
+                    mount_bind_recursive(&scoped.path, &dst).map_err(io::Error::from)?;
+                    remount_bind_with_flags(&dst, true, !allow_exec_in_write_dirs)?;
+                } else {
+                    bind_mount_dir_ro(&scoped.path, &dst, true)?;
+                }
+            }
         }
+    }
+
+    // Mount active worker slot `$HOME` and `$TMPDIR` (strictly private to this lease).
+    if let Some(slot) = &spec.worker_slot {
+        for (dir, allow_exec) in [(&slot.home, false), (&slot.tmp, allow_exec_in_write_dirs)] {
+            let meta = fs::symlink_metadata(dir)?;
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "worker slot directory must be a real directory",
+                ));
+            }
+            let dst = join_under_root(root, dir)?;
+            fs::create_dir_all(&dst)?;
+            mount_bind_recursive(dir, &dst).map_err(io::Error::from)?;
+            remount_bind_with_flags(&dst, true, !allow_exec)?;
+        }
+    }
+
+    // Overmount every protected/excluded entry discovered inside a scoped
+    // directory with an empty `0o000` RO file or dir so once capabilities are
+    // dropped, any open/read/write fails closed with EACCES.
+    if !spec.masked.is_empty() {
+        let mask_root = root.join(".arma-masks");
+        fs::create_dir(&mask_root)?;
+        let mask_file = mask_root.join("file");
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o000)
+            .open(&mask_file)?;
+        let mask_dir = mask_root.join("dir");
+        fs::create_dir(&mask_dir)?;
+        fs::set_permissions(&mask_dir, fs::Permissions::from_mode(0o000))?;
+        for masked in &spec.masked {
+            let dst = join_under_root(root, &masked.path)?;
+            let dst_meta = fs::symlink_metadata(&dst).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "masked protected entry missing inside mounted scope",
+                )
+            })?;
+            if dst_meta.file_type().is_symlink() || dst_meta.is_dir() != masked.is_dir {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "masked protected entry changed type or became a symlink",
+                ));
+            }
+            let src = if masked.is_dir { &mask_dir } else { &mask_file };
+            mount_bind(src, &dst).map_err(io::Error::from)?;
+            remount_bind_with_flags(&dst, false, true)?;
+        }
+        fs::set_permissions(&mask_root, fs::Permissions::from_mode(0o000))?;
     }
 
     // Mount fresh PID-namespace-scoped `/proc`.
@@ -1141,6 +1509,28 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
     .map_err(io::Error::from)?;
 
     chdir(&spec.working_dir).map_err(io::Error::from)?;
+    Ok(())
+}
+
+fn mount_executable_chain(
+    root: &Path,
+    requested: &Path,
+    mounted_dirs: &BTreeSet<PathBuf>,
+    mounted_files: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
+    let (links, canonical_file) = trace_executable_chain(requested)?;
+    for (link_path, target) in links {
+        if !path_under_any(&link_path, mounted_dirs) {
+            create_symlink_in_root(root, &link_path, &target)?;
+        }
+    }
+    if !path_under_any(&canonical_file, mounted_dirs)
+        && mounted_files.insert(canonical_file.clone())
+    {
+        let dst = join_under_root(root, &canonical_file)?;
+        create_mountpoint_file(&dst)?;
+        bind_mount_file(&canonical_file, &dst, false, false)?;
+    }
     Ok(())
 }
 
@@ -1225,9 +1615,9 @@ fn remount_bind_with_flags(dst: &Path, writable: bool, noexec: bool) -> io::Resu
     mount_remount(dst, flags, "").map_err(io::Error::from)
 }
 
-fn bind_mount_dir_ro(src: &Path, dst: &Path) -> io::Result<()> {
+fn bind_mount_dir_ro(src: &Path, dst: &Path, noexec: bool) -> io::Result<()> {
     mount_bind_recursive(src, dst).map_err(io::Error::from)?;
-    remount_bind_with_flags(dst, false, false)
+    remount_bind_with_flags(dst, false, noexec)
 }
 
 fn bind_mount_file(src: &Path, dst: &Path, writable: bool, noexec: bool) -> io::Result<()> {
@@ -1289,11 +1679,18 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
 
     let mut created = ruleset.create().map_err(landlock_err)?;
 
-    // 1. Authorized executable: Read + Execute only.
+    // 1. Authorized executable (+ extra single linker binaries for CargoToolchain): Read + Execute.
     let exec_rights = BitFlags::from_flag(AccessFs::Execute) | AccessFs::ReadFile;
     created = add_landlock_path(created, &spec.canonical_executable, exec_rights)?;
+    for extra_exe in &spec.extra_exec_files {
+        if let Ok(canon) = fs::canonicalize(extra_exe)
+            && canon.is_file()
+        {
+            created = add_landlock_path(created, &canon, exec_rights)?;
+        }
+    }
 
-    // 2. System shared library directories: Read + ReadDir + Execute (mmap).
+    // 2. System shared libraries & tool-profile exec dirs: Read + ReadDir + Execute.
     let lib_dir_rights = AccessFs::from_read(abi);
     for dir in [
         "/usr/lib",
@@ -1308,12 +1705,22 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
             created = add_landlock_path(created, path, lib_dir_rights)?;
         }
     }
+    for dir in &spec.extra_exec_dirs {
+        if fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+            created = add_landlock_path(created, dir, lib_dir_rights)?;
+        }
+    }
 
-    // 3. Dynamic loader cache and PID-scoped /proc (read-only, no exec).
+    // 3. Dynamic loader cache, tool read-only dirs, and PID-scoped /proc (read-only, no exec).
     let ro_file_rights = BitFlags::from_flag(AccessFs::ReadFile);
     let ro_dir_rights = BitFlags::from_flag(AccessFs::ReadFile) | AccessFs::ReadDir;
     if Path::new("/etc/ld.so.cache").is_file() {
         created = add_landlock_path(created, Path::new("/etc/ld.so.cache"), ro_file_rights)?;
+    }
+    for dir in &spec.extra_read_dirs {
+        if fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+            created = add_landlock_path(created, dir, ro_dir_rights)?;
+        }
     }
     if Path::new("/proc").is_dir() {
         created = add_landlock_path(created, Path::new("/proc"), ro_dir_rights)?;
@@ -1333,31 +1740,40 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
         }
     }
 
-    // 5. Scoped files/directories: read-only or read-write (never Execute).
-    let rw_dir_rights = (AccessFs::from_read(abi) | AccessFs::from_write(abi))
+    // 5. Scoped files/directories (Execute permitted on writable dirs ONLY for CargoToolchain).
+    let rw_dir_noexec = (AccessFs::from_read(abi) | AccessFs::from_write(abi))
         & !BitFlags::from_flag(AccessFs::Execute);
-    for scoped in &spec.files {
-        let meta = fs::symlink_metadata(&scoped.path)?;
-        let rights = if meta.is_dir() {
-            if scoped.writable {
-                rw_dir_rights
-            } else {
-                ro_dir_rights
-            }
-        } else if scoped.writable {
-            rw_file_rights
-        } else {
-            ro_file_rights
+    let rw_dir_exec = AccessFs::from_read(abi) | AccessFs::from_write(abi);
+    let allow_exec_in_write_dirs = spec.tool_profile == ToolProfile::CargoToolchain;
+
+    for scoped in &spec.scopes {
+        let rights = match (scoped.kind, scoped.writable) {
+            (ScopeKind::Directory, true) if allow_exec_in_write_dirs => rw_dir_exec,
+            (ScopeKind::Directory, true) => rw_dir_noexec,
+            (ScopeKind::Directory, false) => ro_dir_rights,
+            (ScopeKind::File, true) => rw_file_rights,
+            (ScopeKind::File, false) => ro_file_rights,
         };
         created = add_landlock_path(created, &scoped.path, rights)?;
+    }
+
+    // 6. Active worker slot `$HOME` and `$TMPDIR`.
+    if let Some(slot) = &spec.worker_slot {
+        created = add_landlock_path(created, &slot.home, rw_dir_noexec)?;
+        let tmp_rights = if allow_exec_in_write_dirs {
+            rw_dir_exec
+        } else {
+            rw_dir_noexec
+        };
+        created = add_landlock_path(created, &slot.tmp, tmp_rights)?;
     }
 
     let status = created.restrict_self().map_err(landlock_err)?;
     match (status.landlock, status.ruleset) {
         (LandlockStatus::NotImplemented | LandlockStatus::NotEnabled, _) => {
             // Kernel built or booted without Landlock LSM; pivoted read-only
-            // mount namespace + exact bind mounts + cap drop + seccomp-BPF
-            // already enforce complete VFS confinement.
+            // mount namespace + exact bind mounts + masked 0o000 overlays +
+            // cap drop + seccomp-BPF already enforce complete VFS confinement.
             Ok(())
         }
         (
@@ -1401,6 +1817,7 @@ fn apply_rlimits(spec: &LinuxSandboxSpec) -> io::Result<()> {
         (Resource::Core, res.max_core_bytes),
         (Resource::Cpu, res.max_cpu_seconds),
         (Resource::As, res.max_address_space_bytes),
+        (Resource::Data, res.max_data_bytes),
         (Resource::Fsize, res.max_file_size_bytes),
         (Resource::Nofile, res.max_open_files),
         (Resource::Nproc, nproc_ceiling),
@@ -1587,14 +2004,11 @@ pub(crate) fn build_seccomp_bpf(requires_network: bool) -> io::Result<BpfProgram
 
     // Splice x32-ABI kill guard (on x86_64) and `clone3 -> ENOSYS` immediately
     // after seccompiler's 3-instruction architecture validation prologue.
-    // All downstream jumps in `bpf` are relative, so splicing self-contained
-    // prologue checks preserves every jump target.
     const ARCH_PROLOGUE_LEN: usize = 3;
     if bpf.len() < ARCH_PROLOGUE_LEN {
         return Err(io::Error::other("unexpected empty seccomp BPF program"));
     }
     let mut prologue = Vec::with_capacity(8);
-    // Load seccomp_data.nr (offset 0)
     prologue.push(sock_filter {
         code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
         jt: 0,
@@ -1603,7 +2017,6 @@ pub(crate) fn build_seccomp_bpf(requires_network: bool) -> io::Result<BpfProgram
     });
     #[cfg(target_arch = "x86_64")]
     {
-        // If nr >= __X32_SYSCALL_BIT, kill the process to block x32 ABI bypass.
         prologue.push(sock_filter {
             code: (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16,
             jt: 0,
@@ -1617,8 +2030,6 @@ pub(crate) fn build_seccomp_bpf(requires_network: bool) -> io::Result<BpfProgram
             k: libc::SECCOMP_RET_KILL_PROCESS,
         });
     }
-    // Return ENOSYS for clone3 so glibc transparently falls back to clone(2),
-    // where our arg-0 CLONE_NEW* rules enforce namespace confinement.
     prologue.push(sock_filter {
         code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
         jt: 0,
@@ -1685,18 +2096,30 @@ mod tests {
     }
 
     #[test]
-    fn deduplicate_scoped_paths_promotes_read_plus_write_to_writable() {
-        let files = vec![
-            (PathBuf::from("/tmp/project/a"), false),
-            (PathBuf::from("/tmp/project/a"), true),
-            (PathBuf::from("/tmp/project/b"), false),
+    fn deduplicate_scopes_promotes_read_plus_write_to_writable() {
+        let scopes = vec![
+            ResolvedScope {
+                path: PathBuf::from("/tmp/project/a"),
+                kind: ScopeKind::File,
+                writable: false,
+            },
+            ResolvedScope {
+                path: PathBuf::from("/tmp/project/a"),
+                kind: ScopeKind::File,
+                writable: true,
+            },
+            ResolvedScope {
+                path: PathBuf::from("/tmp/project/dir"),
+                kind: ScopeKind::Directory,
+                writable: true,
+            },
         ];
-        let deduped = deduplicate_scoped_paths(&files).unwrap();
+        let deduped = deduplicate_scopes(&scopes).unwrap();
         assert_eq!(deduped.len(), 2);
         assert_eq!(deduped[0].path, Path::new("/tmp/project/a"));
         assert!(deduped[0].writable);
-        assert_eq!(deduped[1].path, Path::new("/tmp/project/b"));
-        assert!(!deduped[1].writable);
+        assert_eq!(deduped[1].path, Path::new("/tmp/project/dir"));
+        assert_eq!(deduped[1].kind, ScopeKind::Directory);
     }
 
     #[test]

@@ -145,13 +145,36 @@ fn workers_allocate_edit_and_cleanup_without_touching_the_dirty_source() {
         assert!(!path.join("hook-ran").exists());
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    for (tree, owner) in [(&first_tree, first), (&second_tree, second)] {
+    for (tree, owner, sibling) in [(&first_tree, first, second), (&second_tree, second, first)] {
         use arma_runtime::{
             permissions::Command as GrantedCommand,
             sandbox::{self, Route, Scope},
             subprocess::Limits,
         };
-        let args = vec!["-c".into(), r#"printf '%s\n%s\n' "$HOME" "$TMPDIR""#.into()];
+        let sibling_slot = storage_root.join(sibling.lease_id.to_string());
+        let script = r#"
+set -e
+printf '%s\n%s\n' "$HOME" "$TMPDIR"
+printf 'own-home\n' > "$HOME/cfg"
+printf 'own-tmp\n' > "$TMPDIR/scratch"
+read -r h < "$HOME/cfg"
+read -r t < "$TMPDIR/scratch"
+[ "$h" = "own-home" ]
+[ "$t" = "own-tmp" ]
+# Writing to checkout root without write scope must still fail
+if (printf 'bad' > unscoped) 2>/dev/null; then exit 10; fi
+# Sibling worker's HOME and TMPDIR must be unreadable and unwritable
+if (printf 'bad' > "$1/home/pwned") 2>/dev/null; then exit 11; fi
+if (printf 'bad' > "$1/tmp/pwned") 2>/dev/null; then exit 12; fi
+if (read -r s < "$1/home/cfg") 2>/dev/null; then exit 13; fi
+exit 0
+"#;
+        let args = vec![
+            "-c".into(),
+            script.into(),
+            "worker-probe".into(),
+            sibling_slot.to_string_lossy().into_owned(),
+        ];
         let command = || GrantedCommand {
             executable: "/bin/bash".into(),
             working_dir: tree.root().path().into(),
@@ -185,7 +208,12 @@ fn workers_allocate_edit_and_cleanup_without_touching_the_dirty_source() {
             &cancel,
         )
         .unwrap();
-        assert_eq!(evidence.exit.unwrap().code, Some(0));
+        assert_eq!(
+            evidence.exit.unwrap().code,
+            Some(0),
+            "worker slot test stderr: {}",
+            String::from_utf8_lossy(evidence.stderr.content())
+        );
         let slot = storage_root.join(owner.lease_id.to_string());
         let expected = format!(
             "{}\n{}\n",
@@ -193,6 +221,10 @@ fn workers_allocate_edit_and_cleanup_without_touching_the_dirty_source() {
             slot.join("tmp").display()
         );
         assert_eq!(evidence.stdout.content(), expected.as_bytes());
+        assert_eq!(fs::read(slot.join("home/cfg")).unwrap(), b"own-home\n");
+        assert_eq!(fs::read(slot.join("tmp/scratch")).unwrap(), b"own-tmp\n");
+        assert!(!sibling_slot.join("home/pwned").exists());
+        assert!(!sibling_slot.join("tmp/pwned").exists());
     }
     let edit = |root: &ProjectRoot, data: &[u8], policy: &PermissionPolicy, active: Subject| {
         root.write_file(
