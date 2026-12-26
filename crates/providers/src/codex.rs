@@ -36,6 +36,8 @@ const MAX_BUFFERED_MESSAGES: usize = 16;
 pub enum CodexError {
     #[error(transparent)]
     Transport(#[from] TransportError),
+    #[error(transparent)]
+    Sandbox(#[from] arma_runtime::sandbox::SandboxError),
     #[error("Codex app-server connection is closed")]
     Closed,
     #[error("invalid Codex app-server message")]
@@ -116,6 +118,7 @@ struct InitializeResponse {
 pub struct CodexConnection {
     rate_limits: telemetry::RateLimits,
     transport: Option<ProcessTransport>,
+    containment: Option<arma_runtime::sandbox::NativeContainment>,
     protocol: ProtocolVersion,
     last_id: i64,
     pending: HashSet<i64>,
@@ -142,7 +145,17 @@ impl CodexConnection {
         expected_home: Option<&Path>,
     ) -> Result<Self, CodexError> {
         command.args(["app-server", "--listen", "stdio://"]);
-        let mut transport = ProcessTransport::spawn(command, ProcessFormat::JsonLines, limits)?;
+        let transport = ProcessTransport::spawn(command, ProcessFormat::JsonLines, limits)?;
+        Self::connect_transport(transport, limits, accepted, expected_home, None).await
+    }
+
+    pub(super) async fn connect_transport(
+        mut transport: ProcessTransport,
+        limits: TransportLimits,
+        accepted: &[ProtocolVersion],
+        expected_home: Option<&Path>,
+        containment: Option<arma_runtime::sandbox::NativeContainment>,
+    ) -> Result<Self, CodexError> {
         let (protocol, buffered_messages) = timeout(
             limits.timeout,
             initialize(&mut transport, accepted, expected_home, limits.timeout),
@@ -151,6 +164,7 @@ impl CodexConnection {
         .map_err(|_| TransportError::Timeout)??;
         Ok(Self {
             transport: Some(transport),
+            containment,
             rate_limits: telemetry::RateLimits::default(),
             protocol,
             last_id: 1,
@@ -162,6 +176,12 @@ impl CodexConnection {
 
     pub fn protocol(&self) -> &ProtocolVersion {
         &self.protocol
+    }
+
+    /// Runtime-minted OS containment proof when launched via
+    /// [`auth::CodexAccountConnection::connect_confined`].
+    pub fn containment(&self) -> Option<&arma_runtime::sandbox::NativeContainment> {
+        self.containment.as_ref()
     }
 
     /// Submit a request without waiting for its response. A caller can pipeline

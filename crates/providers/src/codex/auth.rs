@@ -1,14 +1,27 @@
 //! Stable app-server authentication for a caller-provisioned Codex home.
 
-use std::{path::Path, process::Command};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use arma_domain::{ProviderAccountId, Secret};
+use arma_runtime::{
+    paths::ProjectRoot,
+    permissions::{self, PermissionPolicy, Subject},
+    sandbox::{self, NativeAgentKind, NativeAgentLaunch, NativeContainment},
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use super::{CodexConnection, CodexError, CodexMessage};
-use crate::{adapter::AuthStatus, registry::ProtocolVersion, transport::TransportLimits};
+use super::{CodexConnection, CodexError, CodexMessage, profile::WorkspaceMode};
+use crate::{
+    adapter::AuthStatus,
+    registry::ProtocolVersion,
+    transport::{ProcessFormat, ProcessTransport, TransportLimits},
+};
 
 #[derive(Debug, Error)]
 pub enum CodexAuthError {
@@ -20,6 +33,19 @@ pub enum CodexAuthError {
     InvalidResponse,
     #[error("Codex reported an unsupported account type")]
     UnsupportedAccount,
+}
+
+/// Launch parameters for a host-sandboxed Codex app-server connection.
+pub struct CodexConfinedLaunch<'a> {
+    pub account_id: ProviderAccountId,
+    pub executable: &'a Path,
+    pub extra_args: &'a [String],
+    pub account_home: &'a Path,
+    pub workspace_mode: WorkspaceMode,
+    pub requires_network: bool,
+    pub extra_env: &'a [(&'a str, &'a OsStr)],
+    pub limits: TransportLimits,
+    pub accepted: &'a [ProtocolVersion],
 }
 
 pub struct AccountStatus {
@@ -143,10 +169,29 @@ impl AuthNotification {
 
 pub struct CodexAccountConnection {
     account_id: ProviderAccountId,
+    account_home: PathBuf,
     connection: CodexConnection,
 }
 
 impl CodexAccountConnection {
+    /// Build the exact command authorized in `Grants::execute` for
+    /// [`Self::connect_confined`].
+    pub fn launch_command(
+        executable: &Path,
+        workspace: &Path,
+        extra_args: &[String],
+    ) -> permissions::Command {
+        let mut args = extra_args.to_vec();
+        args.push("app-server".into());
+        args.push("--listen".into());
+        args.push("stdio://".into());
+        permissions::Command {
+            executable: executable.to_path_buf(),
+            working_dir: workspace.to_path_buf(),
+            args,
+        }
+    }
+
     /// The caller assigns a dedicated directory per account. The child
     /// receives CODEX_HOME explicitly and must report it at initialization.
     pub async fn connect(
@@ -169,12 +214,72 @@ impl CodexAccountConnection {
             CodexConnection::connect_with_home(command, limits, accepted, Some(&home)).await?;
         Ok(Self {
             account_id,
+            account_home: home,
+            connection,
+        })
+    }
+
+    /// Launch Codex app-server strictly inside Arma's verified host OS sandbox,
+    /// binding workspace confinement, disjoint `CODEX_HOME`, optional scoped
+    /// network egress, and unforgeable [`NativeContainment`] proof.
+    pub async fn connect_confined(
+        launch: &CodexConfinedLaunch<'_>,
+        root: &ProjectRoot,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<Self, CodexAuthError> {
+        if !launch.account_home.is_absolute() {
+            return Err(CodexAuthError::InvalidAccountHome);
+        }
+        let command = Self::launch_command(launch.executable, root.path(), launch.extra_args);
+        let launched = sandbox::spawn_native_agent(
+            &NativeAgentLaunch {
+                agent: NativeAgentKind::Codex,
+                command: &command,
+                account_home: launch.account_home,
+                workspace_access: launch.workspace_mode.native_workspace_access(),
+                requires_network: launch.requires_network,
+                extra_env: launch.extra_env,
+            },
+            root,
+            policy,
+            subject,
+        )
+        .map_err(CodexError::Sandbox)?;
+        let home = launched.containment.account_home().to_path_buf();
+        let transport = ProcessTransport::from_piped(
+            launched.process,
+            launched.stdin,
+            launched.stdout,
+            ProcessFormat::JsonLines,
+            launch.limits,
+        )
+        .map_err(CodexError::Transport)?;
+        let connection = CodexConnection::connect_transport(
+            transport,
+            launch.limits,
+            launch.accepted,
+            Some(&home),
+            Some(launched.containment),
+        )
+        .await?;
+        Ok(Self {
+            account_id: launch.account_id,
+            account_home: home,
             connection,
         })
     }
 
     pub(super) fn account_id(&self) -> ProviderAccountId {
         self.account_id
+    }
+
+    pub fn account_home(&self) -> &Path {
+        &self.account_home
+    }
+
+    pub fn containment(&self) -> Option<&NativeContainment> {
+        self.connection.containment()
     }
 
     pub fn connection(&mut self) -> &mut CodexConnection {

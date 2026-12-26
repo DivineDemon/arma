@@ -1,9 +1,17 @@
 //! Account-scoped Antigravity headless startup and NDJSON transport.
 
-use std::{path::Path, process::Command, time::Duration};
+use std::{ffi::OsStr, path::Path, process::Command, time::Duration};
 
 use arma_domain::{NativeSessionRef, ProviderAccountId, ProviderId};
-use arma_runtime::subprocess::PipedProcess;
+use arma_runtime::{
+    paths::ProjectRoot,
+    permissions::{self, PermissionPolicy, Subject},
+    sandbox::{
+        self, NativeAgentKind, NativeAgentLaunch, NativeContainment, NativeWorkspaceAccess,
+        SandboxError,
+    },
+    subprocess::PipedProcess,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
@@ -57,6 +65,19 @@ pub enum AntigravityError {
     HandoffRequired,
     #[error(transparent)]
     Transport(#[from] TransportError),
+    #[error(transparent)]
+    Sandbox(#[from] SandboxError),
+}
+
+/// Launch parameters for a host-sandboxed Antigravity CLI session.
+pub struct AntigravityConfinedLaunch<'a> {
+    pub account: ProviderAccountId,
+    pub executable: &'a Path,
+    pub account_home: &'a Path,
+    pub workspace_access: NativeWorkspaceAccess,
+    pub requires_network: bool,
+    pub extra_env: &'a [(&'a str, &'a OsStr)],
+    pub limits: TransportLimits,
 }
 
 #[derive(Deserialize)]
@@ -80,9 +101,51 @@ pub struct AntigravityConnection {
     native: NativeSessionRef,
     workspace: std::path::PathBuf,
     transport: ProcessTransport,
+    containment: Option<NativeContainment>,
 }
 
 impl AntigravityConnection {
+    /// Build the exact `--version` probe command authorized in `Grants::execute`
+    /// for [`Self::connect_confined`] and [`Self::resume_confined`].
+    pub fn version_command(executable: &Path, workspace: &Path) -> permissions::Command {
+        permissions::Command {
+            executable: executable.to_path_buf(),
+            working_dir: workspace.to_path_buf(),
+            args: vec!["--version".into()],
+        }
+    }
+
+    /// Build the exact headless `stream-json` command authorized in
+    /// `Grants::execute` for [`Self::connect_confined`] and
+    /// [`Self::resume_confined`].
+    pub fn session_command(
+        executable: &Path,
+        workspace: &Path,
+        limits: TransportLimits,
+        conversation: Option<&str>,
+    ) -> permissions::Command {
+        let mut args = vec![
+            "--input-format".into(),
+            "stream-json".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--print-timeout".into(),
+            format!("{}ms", limits.timeout.as_millis().max(1)),
+            "--sandbox".into(),
+            "--settings".into(),
+            EXECUTION_SETTINGS.into(),
+        ];
+        if let Some(id) = conversation {
+            args.push("--conversation".into());
+            args.push(id.into());
+        }
+        permissions::Command {
+            executable: executable.to_path_buf(),
+            working_dir: workspace.to_path_buf(),
+            args,
+        }
+    }
+
     /// Probe the authorized executable and open a stream without sending a prompt.
     /// Use a dedicated account home and an authorized workspace.
     pub async fn connect(
@@ -93,6 +156,18 @@ impl AntigravityConnection {
         limits: TransportLimits,
     ) -> Result<Self, AntigravityError> {
         Self::start(account, executable, account_home, workspace, limits, None).await
+    }
+
+    /// Launch both the `--version` probe and the headless `stream-json` session
+    /// strictly inside Arma's verified host OS sandbox, carrying an unforgeable
+    /// [`NativeContainment`] proof into [`AntigravityTurnSession`].
+    pub async fn connect_confined(
+        launch: &AntigravityConfinedLaunch<'_>,
+        root: &ProjectRoot,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<Self, AntigravityError> {
+        Self::start_confined(launch, root, policy, subject, None).await
     }
 
     /// Reattach to an explicit conversation using its original account and
@@ -120,6 +195,32 @@ impl AntigravityConnection {
             Some(&reference.native_id),
         )
         .await
+        {
+            Err(
+                AntigravityError::Initialization
+                | AntigravityError::WorkspaceMismatch
+                | AntigravityError::UnsupportedVersion,
+            ) => Err(AntigravityError::HandoffRequired),
+            result => result,
+        }
+    }
+
+    /// Reattach to an explicit conversation strictly inside Arma's verified host
+    /// OS sandbox.
+    pub async fn resume_confined(
+        launch: &AntigravityConfinedLaunch<'_>,
+        root: &ProjectRoot,
+        policy: &PermissionPolicy,
+        subject: Subject,
+        reference: &NativeSessionRef,
+    ) -> Result<Self, AntigravityError> {
+        if reference.provider_id.0 != PROVIDER
+            || reference.account_id != launch.account
+            || !valid_conversation_id(&reference.native_id)
+        {
+            return Err(AntigravityError::HandoffRequired);
+        }
+        match Self::start_confined(launch, root, policy, subject, Some(&reference.native_id)).await
         {
             Err(
                 AntigravityError::Initialization
@@ -160,7 +261,64 @@ impl AntigravityConnection {
         if let Some(id) = conversation {
             launch.args(["--conversation", id]);
         }
-        let mut transport = ProcessTransport::spawn(launch, ProcessFormat::JsonLines, limits)?;
+        let transport = ProcessTransport::spawn(launch, ProcessFormat::JsonLines, limits)?;
+        Self::finish_startup(account, workspace, transport, conversation, None).await
+    }
+
+    async fn start_confined(
+        launch: &AntigravityConfinedLaunch<'_>,
+        root: &ProjectRoot,
+        policy: &PermissionPolicy,
+        subject: Subject,
+        conversation: Option<&str>,
+    ) -> Result<Self, AntigravityError> {
+        if ![launch.executable, launch.account_home, root.path()]
+            .into_iter()
+            .all(Path::is_absolute)
+        {
+            return Err(AntigravityError::InvalidPaths);
+        }
+        let workspace = root.path().to_path_buf();
+        probe_version_confined(launch, root, policy, subject).await?;
+        let command =
+            Self::session_command(launch.executable, &workspace, launch.limits, conversation);
+        let launched = sandbox::spawn_native_agent(
+            &NativeAgentLaunch {
+                agent: NativeAgentKind::Antigravity,
+                command: &command,
+                account_home: launch.account_home,
+                workspace_access: launch.workspace_access,
+                requires_network: launch.requires_network,
+                extra_env: launch.extra_env,
+            },
+            root,
+            policy,
+            subject,
+        )?;
+        let transport = ProcessTransport::from_piped(
+            launched.process,
+            launched.stdin,
+            launched.stdout,
+            ProcessFormat::JsonLines,
+            launch.limits,
+        )?;
+        Self::finish_startup(
+            launch.account,
+            workspace,
+            transport,
+            conversation,
+            Some(launched.containment),
+        )
+        .await
+    }
+
+    async fn finish_startup(
+        account: ProviderAccountId,
+        workspace: std::path::PathBuf,
+        mut transport: ProcessTransport,
+        conversation: Option<&str>,
+        containment: Option<NativeContainment>,
+    ) -> Result<Self, AntigravityError> {
         let frame = transport
             .split()
             .1
@@ -196,6 +354,7 @@ impl AntigravityConnection {
             native,
             workspace,
             transport,
+            containment,
         })
     }
 
@@ -207,9 +366,18 @@ impl AntigravityConnection {
         &self.workspace
     }
 
+    pub fn containment(&self) -> Option<&NativeContainment> {
+        self.containment.as_ref()
+    }
+
     /// Use the managed turn driver with this verified startup attachment.
     pub fn into_turn_session(self) -> AntigravityTurnSession {
-        AntigravityTurnSession::new(self.native, self.workspace, self.transport)
+        AntigravityTurnSession::new(
+            self.native,
+            self.workspace,
+            self.transport,
+            self.containment,
+        )
     }
 
     /// Close a startup-only probe without opening a prompt-writing path.
@@ -260,10 +428,50 @@ async fn probe_version(
             TransportError::FrameLimit => AntigravityError::VersionProbe,
             _ => error.into(),
         })?;
+    check_version_output(success, &bytes)
+}
+
+async fn probe_version_confined(
+    launch: &AntigravityConfinedLaunch<'_>,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+) -> Result<(), AntigravityError> {
+    let command = AntigravityConnection::version_command(launch.executable, root.path());
+    // Version probing never needs workspace write access or network access.
+    let launched = sandbox::spawn_native_agent(
+        &NativeAgentLaunch {
+            agent: NativeAgentKind::Antigravity,
+            command: &command,
+            account_home: launch.account_home,
+            workspace_access: NativeWorkspaceAccess::ReadOnly,
+            requires_network: false,
+            extra_env: launch.extra_env,
+        },
+        root,
+        policy,
+        subject,
+    )?;
+    let (success, bytes) = read_piped_command(
+        launched.process,
+        launched.stdin,
+        launched.stdout,
+        launch.limits.timeout,
+        64,
+    )
+    .await
+    .map_err(|error| match error {
+        TransportError::FrameLimit => AntigravityError::VersionProbe,
+        _ => error.into(),
+    })?;
+    check_version_output(success, &bytes)
+}
+
+fn check_version_output(success: bool, bytes: &[u8]) -> Result<(), AntigravityError> {
     if !success {
         return Err(AntigravityError::VersionProbe);
     }
-    if !str::from_utf8(&bytes).is_ok_and(|version| SUPPORTED_VERSIONS.contains(&version.trim())) {
+    if !str::from_utf8(bytes).is_ok_and(|version| SUPPORTED_VERSIONS.contains(&version.trim())) {
         return Err(AntigravityError::UnsupportedVersion);
     }
     Ok(())
@@ -274,7 +482,17 @@ async fn read_command(
     deadline: Duration,
     max_bytes: usize,
 ) -> Result<(bool, Vec<u8>), TransportError> {
-    let (mut process, input, output) = PipedProcess::spawn(command)?;
+    let (process, input, output) = PipedProcess::spawn(command)?;
+    read_piped_command(process, input, output, deadline, max_bytes).await
+}
+
+async fn read_piped_command(
+    mut process: PipedProcess,
+    input: std::process::ChildStdin,
+    output: std::process::ChildStdout,
+    deadline: Duration,
+    max_bytes: usize,
+) -> Result<(bool, Vec<u8>), TransportError> {
     drop(input);
     let mut output = ChildStdout::from_std(output)?.take((max_bytes as u64).saturating_add(1));
     let mut bytes = Vec::new();

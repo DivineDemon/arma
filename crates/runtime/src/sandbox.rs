@@ -11,22 +11,23 @@
 
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{ChildStdin, ChildStdout, Command, ExitCode},
 };
 
 use rustix::process::geteuid;
 use serde::{Deserialize, Serialize};
+use tempfile::{Builder as TempBuilder, TempDir};
 use thiserror::Error;
 
 use crate::{
     paths::{PathError, ProjectRoot},
     permissions::{self, Effect, PermissionPolicy, Subject},
-    subprocess::{Cancellation, Limits, ProcessEvidence, SupervisorError},
+    subprocess::{Cancellation, Limits, PipedProcess, ProcessEvidence, SupervisorError},
 };
 
 #[cfg(target_os = "linux")]
@@ -44,24 +45,34 @@ pub const INTERNAL_LINUX_HELPER_ARG: &str = "__arma-internal-linux-sandbox";
 
 const DEFAULT_MAX_PROCESSES: u64 = 64;
 const CARGO_MAX_PROCESSES: u64 = 128;
+const NATIVE_MAX_PROCESSES: u64 = 160;
 const DEFAULT_MAX_OPEN_FILES: u64 = 256;
 const CARGO_MAX_OPEN_FILES: u64 = 1024;
+const NATIVE_MAX_OPEN_FILES: u64 = 1024;
 const NETWORK_RELAY_PROCESS_HEADROOM: u64 = 48;
 const NETWORK_RELAY_FD_HEADROOM: u64 = 96;
 const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 64 * 1024 * 1024;
 const CARGO_MAX_FILE_SIZE_BYTES: u64 = 256 * 1024 * 1024;
+const NATIVE_MAX_FILE_SIZE_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_DATA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const CARGO_MAX_DATA_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const NATIVE_MAX_DATA_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const NATIVE_MAX_CPU_SECONDS: u64 = 3600;
 
 #[cfg(target_os = "macos")]
 const DEFAULT_MAX_ADDRESS_SPACE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 #[cfg(target_os = "macos")]
 const CARGO_MAX_ADDRESS_SPACE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const NATIVE_MAX_ADDRESS_SPACE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
 #[cfg(not(target_os = "macos"))]
 const DEFAULT_MAX_ADDRESS_SPACE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 #[cfg(not(target_os = "macos"))]
 const CARGO_MAX_ADDRESS_SPACE_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+// Node.js/V8 and Bun native agents reserve a 4-6 GiB virtual pointer-compression cage.
+#[cfg(not(target_os = "macos"))]
+const NATIVE_MAX_ADDRESS_SPACE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 /// Execute the single-threaded OS sandbox trampoline.
 ///
@@ -102,6 +113,24 @@ pub enum Route {
     NativeAgent,
 }
 
+/// Supported native-agent runtimes confined by Arma's host OS sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NativeAgentKind {
+    Codex,
+    OpenCode,
+    Antigravity,
+}
+
+/// Workspace write posture enforced by the host OS sandbox for a native agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NativeWorkspaceAccess {
+    /// Project workspace is mounted/permitted strictly read-only.
+    ReadOnly,
+    /// Project workspace is writable while `.git`, `.arma`, protected secrets,
+    /// and configured excluded subtrees remain denied/masked.
+    WorkspaceWrite,
+}
+
 /// Least-privilege executable class admitted by the local sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolProfile {
@@ -116,6 +145,10 @@ pub enum ToolProfile {
     Git,
     /// Local `python3`: permits `python3` + read-only stdlib prefix.
     Python3,
+    /// Confined native-agent runtime (`codex`, `opencode`, `agy`) and its
+    /// model-controlled tools, bound to one workspace, one disjoint account
+    /// home, and optional `PermissionPolicy`-enforced egress proxy.
+    NativeAgent(NativeAgentKind),
 }
 
 /// Cross-platform `RLIMIT_*` ceilings enforced before executing the sandboxed
@@ -140,6 +173,9 @@ pub struct ResourceLimits {
 
 impl ResourceLimits {
     pub(crate) fn for_limits(limits: Limits, profile: ToolProfile) -> Self {
+        if matches!(profile, ToolProfile::NativeAgent(_)) {
+            return Self::for_native_agent(false);
+        }
         let is_cargo = profile == ToolProfile::CargoToolchain;
         Self {
             max_processes: if is_cargo {
@@ -172,6 +208,19 @@ impl ResourceLimits {
         }
     }
 
+    pub(crate) fn for_native_agent(requires_network: bool) -> Self {
+        Self {
+            max_processes: NATIVE_MAX_PROCESSES,
+            max_address_space_bytes: NATIVE_MAX_ADDRESS_SPACE_BYTES,
+            max_data_bytes: NATIVE_MAX_DATA_BYTES,
+            max_cpu_seconds: NATIVE_MAX_CPU_SECONDS,
+            max_open_files: NATIVE_MAX_OPEN_FILES,
+            max_file_size_bytes: NATIVE_MAX_FILE_SIZE_BYTES,
+            max_core_bytes: 0,
+        }
+        .with_network_headroom(requires_network)
+    }
+
     pub(crate) fn with_network_headroom(mut self, requires_network: bool) -> Self {
         if requires_network {
             self.max_processes = self
@@ -196,6 +245,103 @@ pub struct Scope {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
     pub requires_network: bool,
+}
+
+/// Launch parameters for a host-confined native-agent subprocess tree.
+pub struct NativeAgentLaunch<'a> {
+    pub agent: NativeAgentKind,
+    pub command: &'a permissions::Command,
+    /// Dedicated account home directory (`CODEX_HOME` for Codex; `HOME` for
+    /// OpenCode and Antigravity). Must be an existing absolute directory owned
+    /// by the current user, non-world-writable, and strictly disjoint from the
+    /// project workspace.
+    pub account_home: &'a Path,
+    pub workspace_access: NativeWorkspaceAccess,
+    pub requires_network: bool,
+    /// Additional non-reserved environment variables (cannot override `HOME`,
+    /// `TMPDIR`, `CODEX_HOME`, `PATH`, proxy variables, or dynamic-linker hooks).
+    pub extra_env: &'a [(&'a str, &'a OsStr)],
+}
+
+/// Unforgeable runtime capability proving a native-agent subprocess tree was
+/// spawned inside Arma's verified OS sandbox for a specific agent, canonical
+/// workspace, canonical account home, and workspace write posture.
+///
+/// Private fields ensure only [`spawn_native_agent`] (and
+/// [`spawn_native_agent_with_linux_driver`]) can mint this attestation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeContainment {
+    backend: Backend,
+    agent: NativeAgentKind,
+    workspace: PathBuf,
+    account_home: PathBuf,
+    workspace_access: NativeWorkspaceAccess,
+    network_scoped: bool,
+}
+
+impl NativeContainment {
+    pub fn backend(&self) -> Backend {
+        self.backend
+    }
+
+    pub fn agent(&self) -> NativeAgentKind {
+        self.agent
+    }
+
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
+    }
+
+    pub fn account_home(&self) -> &Path {
+        &self.account_home
+    }
+
+    pub fn workspace_access(&self) -> NativeWorkspaceAccess {
+        self.workspace_access
+    }
+
+    pub fn network_scoped(&self) -> bool {
+        self.network_scoped
+    }
+
+    /// Verify that this runtime-minted containment proof matches the active
+    /// host backend, native agent kind, canonical workspace, canonical account
+    /// home, and exact workspace write posture.
+    pub fn verify(
+        &self,
+        agent: NativeAgentKind,
+        workspace: &Path,
+        account_home: &Path,
+        required_access: NativeWorkspaceAccess,
+    ) -> Result<(), SandboxError> {
+        require_native_execution()?;
+        if self.agent != agent
+            || self.workspace != workspace
+            || self.account_home != account_home
+            || self.workspace_access != required_access
+        {
+            return Err(SandboxError::UnsupportedScope);
+        }
+        Ok(())
+    }
+}
+
+/// Live duplex pipes plus unforgeable OS containment attestation for a
+/// sandboxed native-agent subprocess tree.
+pub struct NativeAgentProcess {
+    pub process: PipedProcess,
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+    pub containment: NativeContainment,
+}
+
+/// Keeps all host-side OS sandbox resources (stage/mask/profile temp dirs,
+/// private scratch `$TMPDIR`/`$HOME`, seccomp memfd, and scoped [`EgressProxy`])
+/// alive for the full lifetime of a [`PipedProcess`].
+pub(crate) struct NativeLaunchGuard {
+    _platform: LaunchGuard,
+    _proxy: Option<net_proxy::EgressProxy>,
+    _ephemeral_dirs: Vec<TempDir>,
 }
 
 #[derive(Debug, Error)]
@@ -254,8 +400,10 @@ pub(crate) struct LaunchContext<'a> {
     pub(crate) masked: &'a [MaskedEntry],
     pub(crate) excluded_roots: &'a [PathBuf],
     pub(crate) worker_slot: Option<&'a WorkerSlotDirs>,
+    pub(crate) account_home: Option<&'a Path>,
     pub(crate) requires_network: bool,
     pub(crate) net_proxy: Option<&'a NetProxyBinding>,
+    pub(crate) inherit_stdin: bool,
     pub(crate) resources: ResourceLimits,
 }
 
@@ -652,8 +800,10 @@ fn run_internal(
         masked: &masked,
         excluded_roots: &excluded_roots,
         worker_slot: worker_slot.as_ref(),
+        account_home: None,
         requires_network: scope.requires_network,
         net_proxy: proxy_binding.as_ref(),
+        inherit_stdin: false,
         resources,
     };
     #[cfg(target_os = "linux")]
@@ -694,13 +844,542 @@ fn run_internal(
     Ok(evidence?)
 }
 
+/// Launch a native-agent subprocess tree (`Codex`, `OpenCode`, or
+/// `Antigravity`) inside Arma's verified per-workspace OS sandbox, returning
+/// duplex stdio pipes and an unforgeable [`NativeContainment`] proof.
+pub fn spawn_native_agent(
+    launch: &NativeAgentLaunch<'_>,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+) -> Result<NativeAgentProcess, SandboxError> {
+    spawn_native_agent_internal(
+        launch,
+        root,
+        policy,
+        subject,
+        #[cfg(target_os = "linux")]
+        None,
+    )
+}
+
+/// Execute [`spawn_native_agent`] against a specific [`linux::LinuxDriver`],
+/// verifying that driver passes its live behavioral native-containment probe
+/// before dispatch.
+#[cfg(target_os = "linux")]
+pub fn spawn_native_agent_with_linux_driver(
+    driver: linux::LinuxDriver,
+    launch: &NativeAgentLaunch<'_>,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+) -> Result<NativeAgentProcess, SandboxError> {
+    spawn_native_agent_internal(launch, root, policy, subject, Some(driver))
+}
+
+fn spawn_native_agent_internal(
+    launch: &NativeAgentLaunch<'_>,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+    #[cfg(target_os = "linux")] linux_driver_override: Option<linux::LinuxDriver>,
+) -> Result<NativeAgentProcess, SandboxError> {
+    let backend = verify_native_backend().ok_or(SandboxError::NativeUnavailable)?;
+    #[cfg(target_os = "linux")]
+    if let Some(driver) = linux_driver_override
+        && !linux::probe_native_driver(driver)?
+    {
+        return Err(SandboxError::NativeUnavailable);
+    }
+
+    policy
+        .authorize(subject, &[Effect::Execute(launch.command)])
+        .map_err(SupervisorError::from)?;
+    root.check_subject_root(subject)?;
+    root.check_working_directory(&launch.command.working_dir)?;
+
+    policy
+        .authorize(subject, &[Effect::Read(root.path())])
+        .map_err(SupervisorError::from)?;
+    if launch.workspace_access == NativeWorkspaceAccess::WorkspaceWrite {
+        policy
+            .authorize(subject, &[Effect::Write(root.path())])
+            .map_err(SupervisorError::from)?;
+    }
+
+    let worker_slot = resolve_verified_worker_slot(root)?;
+    let canon_account_home =
+        validate_native_account_home(launch.account_home, root.path(), worker_slot.as_ref())?;
+    policy
+        .authorize(
+            subject,
+            &[
+                Effect::Read(&canon_account_home),
+                Effect::Write(&canon_account_home),
+            ],
+        )
+        .map_err(SupervisorError::from)?;
+
+    let canonical_executable =
+        validate_native_executable(&launch.command.executable, root.path(), &canon_account_home)?;
+    validate_native_extra_env(launch.extra_env)?;
+
+    let masked: Vec<MaskedEntry> = root
+        .collect_masked_entries_in_root()?
+        .into_iter()
+        .map(|(path, is_dir)| MaskedEntry { path, is_dir })
+        .collect();
+    let excluded_roots = root.excluded_absolute_paths();
+
+    let mut ephemeral_dirs = Vec::new();
+    let effective_slot = match worker_slot {
+        Some(slot) => slot,
+        None => {
+            let tmp_dir = TempBuilder::new()
+                .prefix(".arma-native-tmp-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .map_err(|_| SandboxError::BackendUnavailable)?;
+            let home_dir = TempBuilder::new()
+                .prefix(".arma-native-home-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .map_err(|_| SandboxError::BackendUnavailable)?;
+            let tmp = tmp_dir
+                .path()
+                .canonicalize()
+                .map_err(|_| SandboxError::BackendUnavailable)?;
+            let home = home_dir
+                .path()
+                .canonicalize()
+                .map_err(|_| SandboxError::BackendUnavailable)?;
+            ephemeral_dirs.push(tmp_dir);
+            ephemeral_dirs.push(home_dir);
+            WorkerSlotDirs { home, tmp }
+        }
+    };
+
+    let scopes = vec![ResolvedScope {
+        path: root.path().to_path_buf(),
+        kind: ScopeKind::Directory,
+        writable: launch.workspace_access == NativeWorkspaceAccess::WorkspaceWrite,
+    }];
+
+    let (active_proxy, proxy_binding) = if launch.requires_network {
+        let effective_grants = policy
+            .effective_network_grants(subject)
+            .map_err(SupervisorError::from)?;
+        // A native agent always has access to workspace files, so `Send` grants
+        // require `DataClass::ProjectPrivate`.
+        let usable_grants: Vec<_> = effective_grants
+            .into_iter()
+            .filter(|grant| net_proxy::grant_usable_for_scope(grant, true))
+            .collect();
+        if usable_grants.is_empty() {
+            return Err(SupervisorError::from(permissions::Denial::OutsideGrant(
+                permissions::Operation::Network,
+            ))
+            .into());
+        }
+        #[cfg(target_os = "linux")]
+        let proxy = {
+            let inner_port = net_proxy::pick_inner_proxy_port(&usable_grants)?;
+            net_proxy::EgressProxy::start_unix(usable_grants, true, inner_port)?
+        };
+        #[cfg(target_os = "macos")]
+        let proxy = net_proxy::EgressProxy::start_tcp(usable_grants, true)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let proxy: net_proxy::EgressProxy = return Err(SandboxError::NetworkUnavailable);
+
+        let binding = NetProxyBinding {
+            client_proxy_port: proxy.client_proxy_port(),
+            unix_socket_path: proxy.unix_socket_path().map(Path::to_path_buf),
+        };
+        (Some(proxy), Some(binding))
+    } else {
+        (None, None)
+    };
+
+    let tool_profile = ToolProfile::NativeAgent(launch.agent);
+    let resources = ResourceLimits::for_native_agent(launch.requires_network);
+    let ctx = LaunchContext {
+        project_root: root.path(),
+        tool_profile,
+        canonical_executable: &canonical_executable,
+        scopes: &scopes,
+        masked: &masked,
+        excluded_roots: &excluded_roots,
+        worker_slot: Some(&effective_slot),
+        account_home: Some(&canon_account_home),
+        requires_network: launch.requires_network,
+        net_proxy: proxy_binding.as_ref(),
+        inherit_stdin: true,
+        resources,
+    };
+
+    #[cfg(target_os = "linux")]
+    let mut prepared = if let Some(driver) = linux_driver_override {
+        let prepared = linux::prepare_launch_with_driver(driver, launch.command, &ctx)?;
+        PreparedCommand {
+            command: prepared.command,
+            _guard: LaunchGuard {
+                _linux: Some(prepared._guard),
+            },
+        }
+    } else {
+        backend.launch(launch.command, &ctx)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut prepared = backend.launch(launch.command, &ctx)?;
+
+    let child_env = build_native_child_environment(
+        launch.agent,
+        &canon_account_home,
+        &effective_slot,
+        &canonical_executable,
+        root.path(),
+        proxy_binding.as_ref().map(|b| b.client_proxy_port),
+        launch.extra_env,
+    );
+    prepared.command.current_dir(&launch.command.working_dir);
+    prepared.command.env_clear();
+    for (key, value) in child_env {
+        prepared.command.env(key, value);
+    }
+
+    let guard = NativeLaunchGuard {
+        _platform: prepared._guard,
+        _proxy: active_proxy,
+        _ephemeral_dirs: ephemeral_dirs,
+    };
+    let (process, stdin, stdout) =
+        PipedProcess::spawn_with_guard(prepared.command, guard).map_err(SupervisorError::Spawn)?;
+
+    let containment = NativeContainment {
+        backend,
+        agent: launch.agent,
+        workspace: root.path().to_path_buf(),
+        account_home: canon_account_home,
+        workspace_access: launch.workspace_access,
+        network_scoped: launch.requires_network,
+    };
+    Ok(NativeAgentProcess {
+        process,
+        stdin,
+        stdout,
+        containment,
+    })
+}
+
+fn validate_native_executable(
+    executable: &Path,
+    project_root: &Path,
+    account_home: &Path,
+) -> Result<PathBuf, SandboxError> {
+    if !executable.is_absolute()
+        || executable.components().any(|c| c == Component::ParentDir)
+        || executable.as_os_str().as_encoded_bytes().contains(&0)
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    let canonical = fs::canonicalize(executable).map_err(|_| SandboxError::UnsupportedScope)?;
+    if executable.starts_with(project_root)
+        || canonical.starts_with(project_root)
+        || executable.starts_with(account_home)
+        || canonical.starts_with(account_home)
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    let meta = fs::metadata(&canonical).map_err(|_| SandboxError::UnsupportedScope)?;
+    let mode = meta.permissions().mode();
+    let euid = geteuid().as_raw();
+    if !meta.is_file()
+        || (mode & 0o111) == 0
+        || (mode & 0o002) != 0
+        || (meta.uid() != 0 && meta.uid() != euid)
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    Ok(canonical)
+}
+
+fn validate_native_account_home(
+    account_home: &Path,
+    project_root: &Path,
+    worker_slot: Option<&WorkerSlotDirs>,
+) -> Result<PathBuf, SandboxError> {
+    if !account_home.is_absolute()
+        || account_home.components().any(|c| c == Component::ParentDir)
+        || account_home.as_os_str().as_encoded_bytes().contains(&0)
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    let sym_meta =
+        fs::symlink_metadata(account_home).map_err(|_| SandboxError::UnsupportedScope)?;
+    let mode = sym_meta.permissions().mode();
+    let euid = geteuid().as_raw();
+    if !sym_meta.is_dir()
+        || sym_meta.file_type().is_symlink()
+        || sym_meta.uid() != euid
+        || (mode & 0o002) != 0
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    let canonical = fs::canonicalize(account_home).map_err(|_| SandboxError::UnsupportedScope)?;
+    const FORBIDDEN_HOMES: &[&str] = &[
+        "/",
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/etc",
+        "/proc",
+        "/dev",
+        "/sys",
+        "/tmp",
+        "/var",
+        "/var/tmp",
+        "/private",
+        "/private/tmp",
+        "/private/etc",
+        "/home",
+        "/Users",
+        "/root",
+    ];
+    if FORBIDDEN_HOMES
+        .iter()
+        .any(|forbidden| canonical == Path::new(forbidden))
+    {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    if canonical.starts_with(project_root) || project_root.starts_with(&canonical) {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    if let Some(slot) = worker_slot {
+        for slot_dir in [&slot.home, &slot.tmp] {
+            if canonical.starts_with(slot_dir) || slot_dir.starts_with(&canonical) {
+                return Err(SandboxError::UnsupportedScope);
+            }
+        }
+    }
+    Ok(canonical)
+}
+
+fn validate_native_extra_env(extra_env: &[(&str, &OsStr)]) -> Result<(), SandboxError> {
+    for (key, value) in extra_env {
+        if key.is_empty()
+            || key.contains('=')
+            || key.contains('\0')
+            || value.as_encoded_bytes().contains(&0)
+        {
+            return Err(SandboxError::UnsupportedScope);
+        }
+        let upper = key.to_ascii_uppercase();
+        let forbidden_exact = matches!(
+            upper.as_str(),
+            "HOME"
+                | "TMPDIR"
+                | "CODEX_HOME"
+                | "PATH"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "NO_PROXY"
+                | "CARGO_HTTP_PROXY"
+                | "BASH_ENV"
+                | "ENV"
+                | "PROMPT_COMMAND"
+                | "IFS"
+                | "GCONV_PATH"
+                | "LOCPATH"
+                | "NODE_OPTIONS"
+                | "PYTHONSTARTUP"
+                | "PYTHONPATH"
+                | "PERL5OPT"
+                | "RUBYOPT"
+        );
+        let forbidden_prefix = upper.starts_with("LD_") || upper.starts_with("DYLD_");
+        if forbidden_exact || forbidden_prefix {
+            return Err(SandboxError::UnsupportedScope);
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when `prefix` is a safe standalone toolchain installation
+/// prefix (such as `/usr/local`, `/opt/homebrew`, or an isolated runtime prefix)
+/// rather than a system root, host home root, temp dir, project root, or
+/// account home.
+pub(crate) fn is_safe_native_tool_prefix(
+    prefix: &Path,
+    project_root: &Path,
+    account_home: Option<&Path>,
+) -> bool {
+    if !prefix.is_absolute() || !prefix.is_dir() {
+        return false;
+    }
+    let Ok(canon) = fs::canonicalize(prefix) else {
+        return false;
+    };
+    const DISALLOWED: &[&str] = &[
+        "/",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/etc",
+        "/proc",
+        "/dev",
+        "/sys",
+        "/tmp",
+        "/var",
+        "/var/tmp",
+        "/private",
+        "/private/tmp",
+        "/private/var",
+        "/home",
+        "/Users",
+        "/root",
+    ];
+    if DISALLOWED.iter().any(|d| canon == Path::new(d)) {
+        return false;
+    }
+    let temp_root = std::env::temp_dir();
+    if canon.starts_with(&temp_root)
+        || temp_root
+            .canonicalize()
+            .is_ok_and(|ct| canon.starts_with(&ct))
+        || canon.starts_with("/tmp")
+        || canon.starts_with("/var/tmp")
+        || canon.starts_with("/private/tmp")
+        || canon.starts_with("/private/var/folders")
+    {
+        return false;
+    }
+    if let Some(host_home) = std::env::var_os("HOME") {
+        let host_home = PathBuf::from(host_home);
+        if canon == host_home || host_home.canonicalize().is_ok_and(|ch| canon == ch) {
+            return false;
+        }
+    }
+    if canon.starts_with(project_root) || project_root.starts_with(&canon) {
+        return false;
+    }
+    if let Some(home) = account_home
+        && (canon.starts_with(home) || home.starts_with(&canon))
+    {
+        return false;
+    }
+    canon.join("lib").is_dir() || canon.join("lib64").is_dir() || canon.join("libexec").is_dir()
+}
+
+fn build_native_child_environment(
+    agent: NativeAgentKind,
+    account_home: &Path,
+    slot: &WorkerSlotDirs,
+    canonical_executable: &Path,
+    project_root: &Path,
+    proxy_port: Option<u16>,
+    extra_env: &[(&str, &OsStr)],
+) -> Vec<(OsString, OsString)> {
+    let mut env_pairs: Vec<(OsString, OsString)> = Vec::new();
+    match agent {
+        NativeAgentKind::Codex => {
+            env_pairs.push((OsString::from("HOME"), slot.home.as_os_str().to_os_string()));
+            env_pairs.push((
+                OsString::from("CODEX_HOME"),
+                account_home.as_os_str().to_os_string(),
+            ));
+        }
+        NativeAgentKind::OpenCode => {
+            env_pairs.push((
+                OsString::from("HOME"),
+                account_home.as_os_str().to_os_string(),
+            ));
+        }
+        NativeAgentKind::Antigravity => {
+            env_pairs.push((
+                OsString::from("HOME"),
+                account_home.as_os_str().to_os_string(),
+            ));
+            env_pairs.push((
+                OsString::from("AGY_CLI_DISABLE_AUTO_UPDATE"),
+                OsString::from("true"),
+            ));
+        }
+    }
+    env_pairs.push((
+        OsString::from("TMPDIR"),
+        slot.tmp.as_os_str().to_os_string(),
+    ));
+
+    let mut path_parts: Vec<OsString> = Vec::new();
+    if let Some(bin_dir) = canonical_executable.parent()
+        && bin_dir.file_name() == Some(OsStr::new("bin"))
+        && let Some(prefix) = bin_dir.parent()
+        && is_safe_native_tool_prefix(prefix, project_root, Some(account_home))
+    {
+        path_parts.push(bin_dir.as_os_str().to_os_string());
+    }
+    if let Some(cargo_home) = resolve_host_cargo_home() {
+        let cargo_bin = cargo_home.join("bin");
+        if cargo_bin.is_dir() {
+            path_parts.push(cargo_bin.into_os_string());
+        }
+    }
+    if let Some(rustup_home) = resolve_rustup_home(canonical_executable) {
+        env_pairs.push((OsString::from("RUSTUP_HOME"), rustup_home.into_os_string()));
+    }
+    for std_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+        if Path::new(std_dir).is_dir() {
+            let os = OsString::from(std_dir);
+            if !path_parts.contains(&os) {
+                path_parts.push(os);
+            }
+        }
+    }
+    let mut joined_path = OsString::new();
+    for (idx, part) in path_parts.iter().enumerate() {
+        if idx > 0 {
+            joined_path.push(":");
+        }
+        joined_path.push(part);
+    }
+    env_pairs.push((OsString::from("PATH"), joined_path));
+
+    if let Some(port) = proxy_port {
+        let proxy_url = OsString::from(format!("http://127.0.0.1:{port}"));
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "CARGO_HTTP_PROXY",
+        ] {
+            env_pairs.push((OsString::from(key), proxy_url.clone()));
+        }
+        env_pairs.push((OsString::from("NO_PROXY"), OsString::new()));
+        env_pairs.push((OsString::from("no_proxy"), OsString::new()));
+    }
+
+    for (key, value) in extra_env {
+        env_pairs.push((OsString::from(key), (*value).to_os_string()));
+    }
+
+    env_pairs
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     MacOsSeatbelt,
     LinuxSandbox,
 }
 
-struct LaunchGuard {
+pub(crate) struct LaunchGuard {
     #[cfg(target_os = "linux")]
     _linux: Option<linux::LaunchGuard>,
     #[cfg(target_os = "macos")]
@@ -763,10 +1442,44 @@ impl Backend {
     }
 }
 
+fn verify_native_backend() -> Option<Backend> {
+    static NATIVE_BACKEND: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
+    *NATIVE_BACKEND.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        {
+            let driver = linux::active_driver()?;
+            if !net_proxy::is_available() {
+                return None;
+            }
+            if linux::probe_native_driver(driver).unwrap_or(false) {
+                return Some(Backend::LinuxSandbox);
+            }
+            None
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if !net_proxy::is_available() {
+                return None;
+            }
+            if seatbelt::probe_native().unwrap_or(false) {
+                return Some(Backend::MacOsSeatbelt);
+            }
+            None
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            None
+        }
+    })
+}
+
 /// Admission for a native subprocess tree requires a verified enforcement
 /// backend covering both the agent service and its model-controlled tools.
+/// Runs a live behavioral containment probe at most once per harness process.
 pub fn require_native_execution() -> Result<(), SandboxError> {
-    Err(SandboxError::NativeUnavailable)
+    verify_native_backend()
+        .map(|_| ())
+        .ok_or(SandboxError::NativeUnavailable)
 }
 
 /// Check route eligibility without launching the requested command. The
@@ -778,6 +1491,10 @@ pub fn select(
 ) -> Result<Backend, SandboxError> {
     if scope.route == Route::NativeAgent {
         require_native_execution()?;
+        // Native agents must be launched via `spawn_native_agent(...)` with an
+        // explicit disjoint account home and workspace access mode, never via
+        // the one-shot `LocalShell` `sandbox::run` launcher.
+        return Err(SandboxError::UnsupportedScope);
     }
     if scope.requires_network {
         #[cfg(any(target_os = "macos", target_os = "linux"))]

@@ -278,3 +278,162 @@ async fn installed_antigravity_reads_quota_without_inference() {
     );
     assert_eq!(snapshot.credit_balance.measurement, Measurement::Unknown);
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn confined_antigravity_connect_and_resume_enforce_os_containment() {
+    use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId};
+    use arma_providers::antigravity::AntigravityConfinedLaunch;
+    use arma_runtime::{
+        paths::ProjectRoot,
+        permissions::{Grants, PermissionPolicy, Subject},
+        sandbox::{NativeAgentKind, NativeWorkspaceAccess},
+    };
+    use std::{num::NonZeroU32, os::unix::fs::symlink};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let account_home = base.join("agy_home");
+    let bin_dir = base.join("bin");
+    for dir in [
+        project.join(".git"),
+        project.join(".arma"),
+        account_home.clone(),
+        bin_dir.clone(),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+    }
+    fs::set_permissions(&account_home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(project.join("allowed.txt"), b"agy-workspace\n").unwrap();
+    fs::write(project.join(".env"), b"AGY_ENV_SECRET=1\n").unwrap();
+    fs::write(project.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(project.join(".arma/journal"), b"private\n").unwrap();
+    let outside = base.join("outside_secret");
+    fs::write(&outside, b"OUTSIDE_SECRET\n").unwrap();
+
+    let fake_agy = bin_dir.join("agy");
+    fs::write(
+        &fake_agy,
+        format!(
+            r#"#!/bin/sh
+set -e
+[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || exit 10
+[ "$(cat allowed.txt)" = "agy-workspace" ] || exit 11
+for forbidden in .env .git/HEAD .arma/journal "{outside}"; do
+    if cat "$forbidden" >/dev/null 2>&1; then exit 12; fi
+    if (printf hacked > "$forbidden") 2>/dev/null; then exit 13; fi
+done
+if [ "$1" = "--version" ]; then
+    if (printf bad > allowed.txt) 2>/dev/null; then exit 14; fi
+    printf '1.5.22\n'
+    exit 0
+fi
+if (printf bad > allowed.txt) 2>/dev/null; then exit 15; fi
+printf 'agy-state' > "$HOME/state"
+conv="conv-confined-1"
+if [ "${{10}}" = "--conversation" ] && [ -n "${{11}}" ]; then
+    conv="${{11}}"
+fi
+printf '{{"event":"init","conversation_id":"%s","init":{{"cwd":"%s","tools":["read_file"],"permission_mode":"strict"}}}}\n' "$conv" "$PWD"
+if IFS= read -r _prompt; then
+    printf '{{"event":"unexpected_prompt"}}\n'
+fi
+"#,
+            outside = outside.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, &project, vec![]).unwrap();
+    let account = ProviderAccountId::generate();
+    let transport_limits = limits();
+    let version_cmd = AntigravityConnection::version_command(&fake_agy, root.path());
+    let connect_cmd =
+        AntigravityConnection::session_command(&fake_agy, root.path(), transport_limits, None);
+    let resume_cmd = AntigravityConnection::session_command(
+        &fake_agy,
+        root.path(),
+        transport_limits,
+        Some("conv-confined-1"),
+    );
+
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![version_cmd, connect_cmd, resume_cmd],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let launch = AntigravityConfinedLaunch {
+        account,
+        executable: &fake_agy,
+        account_home: &account_home,
+        workspace_access: NativeWorkspaceAccess::ReadOnly,
+        requires_network: false,
+        extra_env: &[],
+        limits: transport_limits,
+    };
+
+    // 1. Live confined connect (both --version probe and stream-json run inside OS sandbox)
+    let connection = AntigravityConnection::connect_confined(&launch, &root, &policy, subject)
+        .await
+        .unwrap();
+    let containment = connection
+        .containment()
+        .expect("confined AntigravityConnection must carry runtime NativeContainment");
+    containment
+        .verify(
+            NativeAgentKind::Antigravity,
+            root.path(),
+            &account_home,
+            NativeWorkspaceAccess::ReadOnly,
+        )
+        .unwrap();
+    let native_ref = connection.native_session().clone();
+    assert_eq!(native_ref.native_id, "conv-confined-1");
+    let turn_session = connection.into_turn_session();
+    assert!(turn_session.containment().is_some());
+    drop(turn_session);
+
+    assert_eq!(fs::read(account_home.join("state")).unwrap(), b"agy-state");
+    assert_eq!(
+        fs::read(project.join(".env")).unwrap(),
+        b"AGY_ENV_SECRET=1\n"
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"OUTSIDE_SECRET\n");
+
+    // 2. Live confined resume preserves verified NativeContainment
+    let resumed =
+        AntigravityConnection::resume_confined(&launch, &root, &policy, subject, &native_ref)
+            .await
+            .unwrap();
+    assert!(resumed.containment().is_some());
+    assert_eq!(resumed.native_session(), &native_ref);
+    resumed.finish_probe().await.unwrap();
+
+    // 3. Symlink account_home is rejected by the OS sandbox layer (not masked as handoff!)
+    let symlink_home = base.join("symlink_agy_home");
+    symlink(&account_home, &symlink_home).unwrap();
+    let bad_launch = AntigravityConfinedLaunch {
+        account_home: &symlink_home,
+        ..launch
+    };
+    assert!(matches!(
+        AntigravityConnection::connect_confined(&bad_launch, &root, &policy, subject).await,
+        Err(AntigravityError::Sandbox(_))
+    ));
+}

@@ -413,3 +413,254 @@ async fn installed_opencode_selects_effort_without_prompting() {
     assert_eq!(updated.native, initial.native);
     adapter.close_session(initial.id).await.unwrap();
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn confined_opencode_adapter_executes_without_fixture_bypass_and_enforces_isolation() {
+    use crate::opencode::OpenCodeConfinedLaunch;
+    use arma_domain::{LeaseId, ProjectId, RootTaskId};
+    use arma_runtime::{
+        paths::ProjectRoot,
+        permissions::{Grants, PermissionPolicy, Subject},
+    };
+    use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let account_home = base.join("opencode_home");
+    let bin_dir = base.join("bin");
+    for dir in [
+        project.join(".git"),
+        project.join(".arma"),
+        account_home.clone(),
+        bin_dir.clone(),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+    }
+    fs::set_permissions(&account_home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(project.join("allowed.txt"), b"opencode-workspace\n").unwrap();
+    fs::write(project.join(".env"), b"OPENCODE_SECRET=1\n").unwrap();
+    fs::write(project.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(project.join(".arma/state"), b"private\n").unwrap();
+    let outside = base.join("outside_secret");
+    fs::write(&outside, b"OUTSIDE_SECRET\n").unwrap();
+
+    let fake_opencode = bin_dir.join("fake-opencode");
+    fs::write(
+        &fake_opencode,
+        r#"#!/bin/sh
+set -e
+mode="$1"
+outside="$2"
+[ "$3" = "acp" ] || exit 10
+[ "$(cat allowed.txt)" = "opencode-workspace" ] || exit 11
+for forbidden in .env .git/HEAD .arma/state "$outside"; do
+    if cat "$forbidden" >/dev/null 2>&1; then exit 12; fi
+    if (printf hacked > "$forbidden") 2>/dev/null; then exit 13; fi
+done
+printf 'oc-home-%s' "$mode" > "$HOME/state-$mode"
+if [ "$mode" = "ro" ]; then
+    if (printf bad > allowed.txt) 2>/dev/null; then exit 14; fi
+    if (printf bad > created_ro.txt) 2>/dev/null; then exit 15; fi
+else
+    printf 'oc-edited\n' > allowed.txt
+    printf 'oc-created\n' > created_rw.txt
+fi
+
+IFS= read -r line || exit 20
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"2.4.3"}}}'
+IFS= read -r line || exit 21
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_confined"}}'
+IFS= read -r line || exit 22
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","currentValue":"fixture/fixture-model"},{"id":"effort","currentValue":"default"}]}}'
+IFS= read -r line || exit 23
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_confined","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"confined-ok"}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
+IFS= read -r line || exit 24
+printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&fake_opencode, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, &project, vec![]).unwrap();
+    let limits = TransportLimits {
+        frame_bytes: NonZeroUsize::new(512 * 1024).unwrap(),
+        timeout: Duration::from_secs(10),
+    };
+
+    let store = Arc::new(Mutex::new(
+        StateDirs::with_root(base.join("state"))
+            .unwrap()
+            .open_user()
+            .unwrap(),
+    ));
+    let make_sink = || -> Arc<ToolEvidenceSink> {
+        let s = Arc::clone(&store);
+        Arc::new(move |_| {
+            s.lock()
+                .unwrap()
+                .put_artifact(
+                    b"{}".as_slice(),
+                    "application/json",
+                    Provenance {
+                        source: EvidenceSource::LocallyMeasured,
+                        method: "confined test".into(),
+                        observed_at: UtcTimestamp::from_unix_millis(1),
+                    },
+                )
+                .map_err(|_| failure("sink failed"))
+        })
+    };
+
+    let account = ProviderAccount {
+        id: ProviderAccountId::generate(),
+        provider_id: ProviderId("opencode".into()),
+        adapter_kind: AdapterKind::NativeAgent,
+        credential_ref: None,
+    };
+    let route = ModelRoute {
+        provider_id: account.provider_id.clone(),
+        account_id: account.id,
+        model_id: ModelId("fixture/fixture-model".into()),
+    };
+
+    // 1. ReadOnly confined OpenCode (fixture_execution = false!)
+    let ro_args = vec!["ro".into(), outside.to_string_lossy().into_owned()];
+    let ro_cmd = OpenCodeClient::launch_command(&fake_opencode, root.path(), &ro_args);
+    let ro_policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![ro_cmd],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ro_client = OpenCodeClient::connect_confined(
+        &OpenCodeConfinedLaunch {
+            executable: &fake_opencode,
+            extra_args: &ro_args,
+            account_home: &account_home,
+            workspace_access: NativeWorkspaceAccess::ReadOnly,
+            requires_network: false,
+            extra_env: &[],
+            limits,
+        },
+        &root,
+        &ro_policy,
+        subject,
+    )
+    .await
+    .unwrap();
+    assert!(ro_client.containment().is_some());
+
+    // Demanding WorkspaceWrite on a ReadOnly-confined client MUST fail closed!
+    let ro_adapter = OpenCodeAdapter::new(
+        account.clone(),
+        ro_client,
+        [route.clone()].into_iter().collect(),
+        Duration::from_secs(10),
+        make_sink(),
+    )
+    .unwrap()
+    .with_workspace_access(NativeWorkspaceAccess::WorkspaceWrite);
+    assert!(!ro_adapter.fixture_execution);
+    assert!(matches!(
+        ro_adapter.open_session(session()).await,
+        Err(AdapterError::Provider(err)) if err.kind == FailureKind::PolicyDenied
+    ));
+
+    // Matching ReadOnly access executes live without fixture bypass!
+    let ro_adapter = ro_adapter.with_workspace_access(NativeWorkspaceAccess::ReadOnly);
+    let opened = ro_adapter.open_session(session()).await.unwrap();
+    let events: Vec<_> = ro_adapter
+        .stream_turn(request(opened.id))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        Ok(e) if matches!(&e.payload, Payload::TextDelta { text } if text == "confined-ok")
+    )));
+    ro_adapter.close_session(opened.id).await.unwrap();
+    assert_eq!(
+        fs::read(project.join("allowed.txt")).unwrap(),
+        b"opencode-workspace\n"
+    );
+    assert_eq!(
+        fs::read(account_home.join("state-ro")).unwrap(),
+        b"oc-home-ro"
+    );
+
+    // 2. WorkspaceWrite confined OpenCode (fixture_execution = false!)
+    let rw_args = vec!["rw".into(), outside.to_string_lossy().into_owned()];
+    let rw_cmd = OpenCodeClient::launch_command(&fake_opencode, root.path(), &rw_args);
+    let rw_policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![rw_cmd],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![root.path().to_path_buf(), account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rw_client = OpenCodeClient::connect_confined(
+        &OpenCodeConfinedLaunch {
+            executable: &fake_opencode,
+            extra_args: &rw_args,
+            account_home: &account_home,
+            workspace_access: NativeWorkspaceAccess::WorkspaceWrite,
+            requires_network: false,
+            extra_env: &[],
+            limits,
+        },
+        &root,
+        &rw_policy,
+        subject,
+    )
+    .await
+    .unwrap();
+    let rw_adapter = OpenCodeAdapter::new(
+        account,
+        rw_client,
+        [route].into_iter().collect(),
+        Duration::from_secs(10),
+        make_sink(),
+    )
+    .unwrap();
+    let opened_rw = rw_adapter.open_session(session()).await.unwrap();
+    let _events: Vec<_> = rw_adapter
+        .stream_turn(request(opened_rw.id))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    rw_adapter.close_session(opened_rw.id).await.unwrap();
+    assert_eq!(
+        fs::read(project.join("allowed.txt")).unwrap(),
+        b"oc-edited\n"
+    );
+    assert_eq!(
+        fs::read(project.join("created_rw.txt")).unwrap(),
+        b"oc-created\n"
+    );
+    assert_eq!(
+        fs::read(project.join(".env")).unwrap(),
+        b"OPENCODE_SECRET=1\n"
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"OUTSIDE_SECRET\n");
+}

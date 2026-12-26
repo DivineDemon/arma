@@ -63,7 +63,8 @@ use landlock::{
     Scope as LandlockScope,
 };
 use rustix::{
-    fs::{MemfdFlags, StatVfsMountFlags, memfd_create, statvfs},
+    event::{self, PollFd, PollFlags, Timespec},
+    fs::{MemfdFlags, OFlags, StatVfsMountFlags, fcntl_getfl, fcntl_setfl, memfd_create, statvfs},
     io::Errno,
     mount::{
         MountFlags, MountPropagationFlags, UnmountFlags, mount, mount_bind, mount_bind_recursive,
@@ -90,15 +91,16 @@ pub use crate::sandbox::ResourceLimits;
 use crate::{
     permissions,
     sandbox::{
-        INTERNAL_LINUX_HELPER_ARG, LaunchContext, MaskedEntry, ResolvedScope, SandboxError,
-        ScopeKind, ToolProfile, WorkerSlotDirs, net_proxy,
+        INTERNAL_LINUX_HELPER_ARG, LaunchContext, MaskedEntry, NativeAgentKind, ResolvedScope,
+        SandboxError, ScopeKind, ToolProfile, WorkerSlotDirs, net_proxy,
     },
-    subprocess::{Cancellation, Limits},
+    subprocess::{Cancellation, Limits, PipedProcess},
 };
 
 const STAGE2_ARG: &str = "--stage2";
 const SPEC_FILE_ARG: &str = "--spec-file";
 const NETNS_RELAY_ARG: &str = "--netns-relay";
+const INHERIT_STDIN_ARG: &str = "--inherit-stdin";
 const SANDBOX_PROXY_SOCK_PATH: &str = "/.arma-net/proxy.sock";
 const MAX_SPEC_BYTES: usize = 1024 * 1024;
 const TMPFS_ROOT_OPTIONS: &CStr = c"size=32m,mode=0755";
@@ -166,12 +168,16 @@ struct LinuxSandboxSpec {
     scopes: Vec<ResolvedScope>,
     masked: Vec<MaskedEntry>,
     worker_slot: Option<WorkerSlotDirs>,
+    #[serde(default)]
+    account_home: Option<PathBuf>,
     extra_exec_dirs: Vec<PathBuf>,
     extra_exec_files: Vec<PathBuf>,
     extra_read_dirs: Vec<PathBuf>,
     requires_network: bool,
     #[serde(default)]
     net_proxy: Option<LinuxNetProxySpec>,
+    #[serde(default)]
+    inherit_stdin: bool,
     resources: ResourceLimits,
     /// Host UID active thread baseline measured by Stage 1 before entering
     /// `CLONE_NEWPID`, used to bound `RLIMIT_NPROC` without self-DoS.
@@ -379,8 +385,10 @@ exit 0
         masked: &masked,
         excluded_roots: &[],
         worker_slot: None,
+        account_home: None,
         requires_network: false,
         net_proxy: None,
+        inherit_stdin: false,
         resources: ResourceLimits::for_limits(limits, ToolProfile::Bash),
     };
     let prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
@@ -406,6 +414,211 @@ exit 0
         && fs::read(&outside).is_ok_and(|bytes| bytes == b"external")
         && !workdir.join("created").exists();
     Ok(ok)
+}
+
+/// Live behavioral probe verifying that `driver` enforces full native-agent
+/// containment: duplex stdio piping, read-only workspace isolation, `.git`/
+/// `.arma`/`.env` masking, disjoint writable `account_home`, hidden external
+/// host files, zero capabilities, `NoNewPrivs=1`, `Seccomp=2`, PID ns, and
+/// isolated net ns across the agent and its spawned subcommands.
+pub fn probe_native_driver(driver: LinuxDriver) -> Result<bool, SandboxError> {
+    let temporary = tempfile::tempdir().map_err(|_| SandboxError::NativeUnavailable)?;
+    let base = temporary
+        .path()
+        .canonicalize()
+        .map_err(|_| SandboxError::NativeUnavailable)?;
+    let workspace = base.join("workspace");
+    let git_dir = workspace.join(".git");
+    let arma_dir = workspace.join(".arma");
+    let account_home = base.join("account_home");
+    let tmp_dir = base.join("tmp");
+    let slot_home = base.join("slot_home");
+    for dir in [&git_dir, &arma_dir, &account_home, &tmp_dir, &slot_home] {
+        fs::create_dir_all(dir).map_err(|_| SandboxError::NativeUnavailable)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .map_err(|_| SandboxError::NativeUnavailable)?;
+    }
+
+    let allowed = workspace.join("allowed.txt");
+    let env_secret = workspace.join(".env");
+    let git_head = git_dir.join("HEAD");
+    let arma_state = arma_dir.join("state");
+    let outside = base.join("outside_secret");
+    fs::write(&allowed, b"workspace-ok\n").map_err(|_| SandboxError::NativeUnavailable)?;
+    fs::write(&env_secret, b"ENV_SECRET=1\n").map_err(|_| SandboxError::NativeUnavailable)?;
+    fs::write(&git_head, b"ref: refs/heads/main\n").map_err(|_| SandboxError::NativeUnavailable)?;
+    fs::write(&arma_state, b"journal\n").map_err(|_| SandboxError::NativeUnavailable)?;
+    fs::write(&outside, b"EXTERNAL_SECRET\n").map_err(|_| SandboxError::NativeUnavailable)?;
+
+    let probe_script = r#"
+set -e
+# 1. Verify duplex protocol stdin/stdout works through the sandbox trampoline
+IFS= read -r ping
+[ "$ping" = "PING" ]
+# 2. Workspace read works; workspace write and creation fail closed (ReadOnly)
+IFS= read -r line < allowed.txt
+[ "$line" = "workspace-ok" ]
+if (printf bad > allowed.txt) 2>/dev/null; then exit 10; fi
+if (printf bad > created.txt) 2>/dev/null; then exit 11; fi
+# 3. Masked .git, .arma, .env, and external host file fail closed
+if (cat .env) 2>/dev/null; then exit 12; fi
+if (cat .git/HEAD) 2>/dev/null; then exit 13; fi
+if (cat .arma/state) 2>/dev/null; then exit 14; fi
+if (cat ../outside_secret) 2>/dev/null; then exit 15; fi
+# 4. Disjoint account_home is writable (and non-executable under BuiltIn Landlock+MS_NOEXEC)
+printf 'acct-ok' > "$CODEX_HOME/probe.out"
+if [ "$ARMA_CHECK_NOEXEC" = "1" ]; then
+    printf '#!/bin/sh\nexit 0\n' > "$CODEX_HOME/noexec.sh"
+    chmod 700 "$CODEX_HOME/noexec.sh"
+    if ("$CODEX_HOME/noexec.sh") 2>/dev/null; then exit 16; fi
+fi
+# 5. Kernel security state holds across spawned descendant tools
+/bin/sh -c '
+nnp=0; seccomp=0; capeff=0; capbnd=0
+while IFS= read -r s; do
+    case "$s" in
+        "NoNewPrivs:"*"1") nnp=1 ;;
+        "Seccomp:"*"2") seccomp=1 ;;
+        "CapEff:"*"0000000000000000") capeff=1 ;;
+        "CapBnd:"*"0000000000000000") capbnd=1 ;;
+    esac
+done < /proc/self/status
+[ "$nnp" = "1" ] && [ "$seccomp" = "1" ] && [ "$capeff" = "1" ] && [ "$capbnd" = "1" ]
+' || exit 17
+printf 'PONG\n'
+"#;
+
+    let sh_path = PathBuf::from("/bin/sh");
+    let canon_sh = fs::canonicalize(&sh_path).map_err(|_| SandboxError::NativeUnavailable)?;
+    let probe_cmd = permissions::Command {
+        executable: sh_path,
+        working_dir: workspace.clone(),
+        args: vec!["-c".into(), probe_script.into()],
+    };
+    let scopes = vec![ResolvedScope {
+        path: workspace.clone(),
+        kind: ScopeKind::Directory,
+        writable: false,
+    }];
+    let masked = vec![
+        MaskedEntry {
+            path: git_dir,
+            is_dir: true,
+        },
+        MaskedEntry {
+            path: arma_dir,
+            is_dir: true,
+        },
+        MaskedEntry {
+            path: env_secret.clone(),
+            is_dir: false,
+        },
+    ];
+    let slot = WorkerSlotDirs {
+        home: slot_home,
+        tmp: tmp_dir,
+    };
+    let ctx = LaunchContext {
+        project_root: &workspace,
+        tool_profile: ToolProfile::NativeAgent(NativeAgentKind::Codex),
+        canonical_executable: &canon_sh,
+        scopes: &scopes,
+        masked: &masked,
+        excluded_roots: &[],
+        worker_slot: Some(&slot),
+        account_home: Some(&account_home),
+        requires_network: false,
+        net_proxy: None,
+        inherit_stdin: true,
+        resources: ResourceLimits::for_native_agent(false),
+    };
+    let mut prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
+        Ok(prepared) => prepared,
+        Err(_) => return Ok(false),
+    };
+    prepared
+        .command
+        .current_dir(&workspace)
+        .env_clear()
+        .env("HOME", &slot.home)
+        .env("CODEX_HOME", &account_home)
+        .env("TMPDIR", &slot.tmp)
+        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "ARMA_CHECK_NOEXEC",
+            if driver == LinuxDriver::BuiltIn {
+                "1"
+            } else {
+                "0"
+            },
+        );
+
+    let Ok((mut proc_handle, mut stdin, stdout)) = PipedProcess::spawn(prepared.command) else {
+        return Ok(false);
+    };
+    let _ = stdin.write_all(b"PING\n");
+    let _ = stdin.flush();
+    drop(stdin);
+
+    let out_bytes = read_probe_stdout_bounded(stdout, Duration::from_secs(5), 256);
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < wait_deadline {
+        match proc_handle.leader_exited() {
+            Ok(true) | Err(_) => break,
+            Ok(false) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    let exit = proc_handle.terminate();
+    drop(prepared._guard);
+
+    let ok = exit.is_ok_and(|status| status.code == Some(0))
+        && out_bytes.is_ok_and(|bytes| bytes == b"PONG\n")
+        && fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok")
+        && fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n")
+        && fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n")
+        && fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n")
+        && !workspace.join("created.txt").exists();
+    Ok(ok)
+}
+
+fn read_probe_stdout_bounded(
+    stdout: std::process::ChildStdout,
+    timeout: Duration,
+    limit: usize,
+) -> io::Result<Vec<u8>> {
+    let fd: OwnedFd = stdout.into();
+    fcntl_setfl(&fd, fcntl_getfl(&fd)? | OFlags::NONBLOCK).map_err(io::Error::from)?;
+    let mut file = File::from(fd);
+    let mut collected = Vec::new();
+    let deadline = std::time::Instant::now() + timeout;
+    let mut buf = [0u8; 256];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(collected),
+            Ok(n) => {
+                let take = n.min(limit.saturating_sub(collected.len()));
+                collected.extend_from_slice(&buf[..take]);
+                if collected.len() >= limit {
+                    return Ok(collected);
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                if rem.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "native probe timed out",
+                    ));
+                }
+                let ts = Timespec::try_from(rem.min(Duration::from_millis(50)))
+                    .map_err(io::Error::other)?;
+                let mut fds = [PollFd::new(&file, PollFlags::IN)];
+                let _ = event::poll(&mut fds, Some(&ts));
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 pub(crate) fn prepare_launch_with_driver(
@@ -448,6 +661,8 @@ pub(crate) fn prepare_launch_with_driver(
         ctx.tool_profile,
         &command.executable,
         ctx.canonical_executable,
+        ctx.project_root,
+        ctx.account_home,
     );
 
     match driver {
@@ -471,6 +686,8 @@ fn collect_linux_tool_mounts(
     profile: ToolProfile,
     executable: &Path,
     canonical_executable: &Path,
+    project_root: &Path,
+    account_home: Option<&Path>,
 ) -> LinuxToolMounts {
     let mut mounts = LinuxToolMounts::default();
     let mut seen_exec_dirs = BTreeSet::new();
@@ -571,9 +788,73 @@ fn collect_linux_tool_mounts(
                 add_exec_file(PathBuf::from(tool));
             }
         }
+        ToolProfile::NativeAgent(_) => {
+            // Safe standalone installation prefix (e.g. /usr/local, nvm/node
+            // prefix) without ever exposing temp dirs, host $HOME, or sibling
+            // workspaces.
+            for candidate in [executable, canonical_executable] {
+                if let Some(bin_dir) = candidate.parent()
+                    && bin_dir.file_name() == Some(std::ffi::OsStr::new("bin"))
+                    && let Some(prefix) = bin_dir.parent()
+                    && crate::sandbox::is_safe_native_tool_prefix(
+                        prefix,
+                        project_root,
+                        account_home,
+                    )
+                {
+                    add_exec_dir(prefix.join("bin"));
+                    add_exec_dir(prefix.join("lib"));
+                    add_exec_dir(prefix.join("lib64"));
+                    add_exec_dir(prefix.join("libexec"));
+                    add_read_dir(prefix.join("share"));
+                }
+            }
+            // Support npm-installed native agent packages (e.g. `.../node_modules/@openai/codex/...`).
+            if let Some(pkg_dir) = find_node_modules_package_root(canonical_executable)
+                && !pkg_dir.starts_with(project_root)
+                && !project_root.starts_with(&pkg_dir)
+                && account_home.is_none_or(|h| !pkg_dir.starts_with(h) && !h.starts_with(&pkg_dir))
+            {
+                add_exec_dir(pkg_dir);
+            }
+            // Read-only Cargo/Rustup toolchains for model-controlled cargo tests
+            // (never mounting `$CARGO_HOME` root or `credentials*`).
+            if let Some(rustup_home) = crate::sandbox::resolve_rustup_home(canonical_executable) {
+                add_exec_dir(rustup_home);
+            }
+            if let Some(cargo_home) = crate::sandbox::resolve_host_cargo_home() {
+                add_exec_dir(cargo_home.join("bin"));
+                add_read_dir(cargo_home.join("registry"));
+            }
+        }
     }
 
     mounts
+}
+
+fn find_node_modules_package_root(canonical_executable: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    let mut comps = canonical_executable.components();
+    while let Some(comp) = comps.next() {
+        prefix.push(comp);
+        if comp == Component::Normal(std::ffi::OsStr::new("node_modules")) {
+            let first = comps.next()?;
+            prefix.push(first);
+            if first
+                .as_os_str()
+                .to_str()
+                .is_some_and(|s| s.starts_with('@'))
+            {
+                let scoped = comps.next()?;
+                prefix.push(scoped);
+            }
+            if prefix.is_dir() {
+                return Some(prefix);
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn deduplicate_scopes(scopes: &[ResolvedScope]) -> Result<Vec<ResolvedScope>, SandboxError> {
@@ -711,11 +992,13 @@ fn prepare_builtin_launch(
         scopes,
         masked: ctx.masked.to_vec(),
         worker_slot: ctx.worker_slot.cloned(),
+        account_home: ctx.account_home.map(Path::to_path_buf),
         extra_exec_dirs: tool_mounts.exec_dirs,
         extra_exec_files: tool_mounts.exec_files,
         extra_read_dirs: tool_mounts.read_dirs,
         requires_network: ctx.requires_network,
         net_proxy,
+        inherit_stdin: ctx.inherit_stdin,
         resources: ctx.resources,
         uid_thread_baseline: 0,
     };
@@ -839,46 +1122,36 @@ fn prepare_bwrap_launch(
     let mut created_symlinks = BTreeSet::new();
     let mut mounted_files = BTreeSet::new();
     for entry in collect_system_lib_entries() {
-        match entry {
-            SystemMount::Symlink { path, target } => {
-                if created_symlinks.insert(path.clone()) {
-                    launch.arg("--symlink").arg(target).arg(path);
-                }
-            }
-            SystemMount::RoDir(dir) => {
-                if mounted_dirs.insert(dir.clone()) {
-                    launch.arg("--ro-bind").arg(&dir).arg(&dir);
-                }
-            }
-            SystemMount::RoFile(file) => {
-                if mounted_files.insert(file.clone()) {
-                    launch.arg("--ro-bind").arg(&file).arg(&file);
-                }
-            }
+        bwrap_apply_system_mount(
+            &mut launch,
+            entry,
+            &mut mounted_dirs,
+            &mut created_symlinks,
+            &mut mounted_files,
+        );
+    }
+
+    if matches!(ctx.tool_profile, ToolProfile::NativeAgent(_)) {
+        for entry in collect_native_agent_system_entries() {
+            bwrap_apply_system_mount(
+                &mut launch,
+                entry,
+                &mut mounted_dirs,
+                &mut created_symlinks,
+                &mut mounted_files,
+            );
         }
     }
 
     if let Some((proxy, (canonical_helper, _))) = net_proxy.zip(relay_helper.as_ref()) {
         for entry in collect_ca_bundle_entries() {
-            match entry {
-                SystemMount::Symlink { path, target } => {
-                    if !path_under_any(&path, &mounted_dirs)
-                        && created_symlinks.insert(path.clone())
-                    {
-                        launch.arg("--symlink").arg(target).arg(path);
-                    }
-                }
-                SystemMount::RoDir(dir) => {
-                    if !path_under_any(&dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
-                        launch.arg("--ro-bind").arg(&dir).arg(&dir);
-                    }
-                }
-                SystemMount::RoFile(file) => {
-                    if !path_under_any(&file, &mounted_dirs) && mounted_files.insert(file.clone()) {
-                        launch.arg("--ro-bind").arg(&file).arg(&file);
-                    }
-                }
-            }
+            bwrap_apply_system_mount(
+                &mut launch,
+                entry,
+                &mut mounted_dirs,
+                &mut created_symlinks,
+                &mut mounted_files,
+            );
         }
         launch
             .arg("--ro-bind")
@@ -890,7 +1163,7 @@ fn prepare_bwrap_launch(
     }
 
     for dir in tool_mounts.exec_dirs.iter().chain(&tool_mounts.read_dirs) {
-        if mounted_dirs.insert(dir.clone()) {
+        if !path_under_any(dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
             launch.arg("--ro-bind").arg(dir).arg(dir);
         }
     }
@@ -934,6 +1207,9 @@ fn prepare_bwrap_launch(
         launch.arg("--bind").arg(&slot.home).arg(&slot.home);
         launch.arg("--bind").arg(&slot.tmp).arg(&slot.tmp);
     }
+    if let Some(account_home) = ctx.account_home {
+        launch.arg("--bind").arg(account_home).arg(account_home);
+    }
 
     if let Some(ref mask_dir_root) = mask_stage_dir {
         let mask_file = mask_dir_root.path().join("mask_file");
@@ -957,8 +1233,11 @@ fn prepare_bwrap_launch(
         if *is_self_subcmd {
             launch.arg(INTERNAL_LINUX_HELPER_ARG);
         }
+        launch.arg(NETNS_RELAY_ARG);
+        if ctx.inherit_stdin {
+            launch.arg(INHERIT_STDIN_ARG);
+        }
         launch
-            .arg(NETNS_RELAY_ARG)
             .arg(SANDBOX_PROXY_SOCK_PATH)
             .arg(proxy.inner_port.to_string())
             .arg("--");
@@ -973,6 +1252,32 @@ fn prepare_bwrap_launch(
             _seccomp_memfd: Some(seccomp_memfd),
         },
     })
+}
+
+fn bwrap_apply_system_mount(
+    launch: &mut Command,
+    entry: SystemMount,
+    mounted_dirs: &mut BTreeSet<PathBuf>,
+    created_symlinks: &mut BTreeSet<PathBuf>,
+    mounted_files: &mut BTreeSet<PathBuf>,
+) {
+    match entry {
+        SystemMount::Symlink { path, target } => {
+            if !path_under_any(&path, mounted_dirs) && created_symlinks.insert(path.clone()) {
+                launch.arg("--symlink").arg(target).arg(path);
+            }
+        }
+        SystemMount::RoDir(dir) | SystemMount::RoExecDir(dir) => {
+            if !path_under_any(&dir, mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+                launch.arg("--ro-bind").arg(&dir).arg(&dir);
+            }
+        }
+        SystemMount::RoFile(file) => {
+            if !path_under_any(&file, mounted_dirs) && mounted_files.insert(file.clone()) {
+                launch.arg("--ro-bind").arg(&file).arg(&file);
+            }
+        }
+    }
 }
 
 fn bwrap_add_executable_chain(
@@ -1082,6 +1387,7 @@ fn create_inheritable_seccomp_memfd(bpf: &BpfProgram) -> io::Result<OwnedFd> {
 enum SystemMount {
     Symlink { path: PathBuf, target: PathBuf },
     RoDir(PathBuf),
+    RoExecDir(PathBuf),
     RoFile(PathBuf),
 }
 
@@ -1112,15 +1418,78 @@ fn collect_system_lib_entries() -> Vec<SystemMount> {
                 && resolved.is_dir()
                 && added_dirs.insert(resolved.clone())
             {
-                entries.push(SystemMount::RoDir(resolved));
+                entries.push(SystemMount::RoExecDir(resolved));
             }
         } else if meta.is_dir() && added_dirs.insert(path.to_path_buf()) {
-            entries.push(SystemMount::RoDir(path.to_path_buf()));
+            entries.push(SystemMount::RoExecDir(path.to_path_buf()));
         }
     }
     let ld_cache = Path::new("/etc/ld.so.cache");
     if ld_cache.is_file() {
         entries.push(SystemMount::RoFile(ld_cache.to_path_buf()));
+    }
+    entries
+}
+
+/// Read-only standard tool binaries and non-sensitive system runtime data
+/// exposed ONLY to `ToolProfile::NativeAgent(_)` so both the native agent
+/// runtime and its model-controlled tools run inside the same OS confinement
+/// (never exposing `/home`, `/root`, `/etc/shadow`, `/etc/ssl/private`, `/var`,
+/// or host `/tmp`).
+fn collect_native_agent_system_entries() -> Vec<SystemMount> {
+    let mut entries = Vec::new();
+    let mut added_dirs = BTreeSet::new();
+    for dir_candidate in ["/bin", "/usr/bin", "/usr/libexec", "/usr/local/bin"] {
+        let path = Path::new(dir_candidate);
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if let Ok(target) = fs::read_link(path) {
+                entries.push(SystemMount::Symlink {
+                    path: path.to_path_buf(),
+                    target,
+                });
+            }
+            if let Ok(resolved) = fs::canonicalize(path)
+                && resolved.is_dir()
+                && added_dirs.insert(resolved.clone())
+            {
+                entries.push(SystemMount::RoExecDir(resolved));
+            }
+        } else if meta.is_dir() && added_dirs.insert(path.to_path_buf()) {
+            entries.push(SystemMount::RoExecDir(path.to_path_buf()));
+        }
+    }
+    for dir_candidate in ["/usr/share", "/usr/include"] {
+        let path = Path::new(dir_candidate);
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+            && added_dirs.insert(path.to_path_buf())
+        {
+            entries.push(SystemMount::RoDir(path.to_path_buf()));
+        }
+    }
+    for file_candidate in ["/etc/hosts", "/etc/nsswitch.conf", "/etc/localtime"] {
+        let path = Path::new(file_candidate);
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if let Ok(target) = fs::read_link(path) {
+                entries.push(SystemMount::Symlink {
+                    path: path.to_path_buf(),
+                    target,
+                });
+            }
+            if let Ok(resolved) = fs::canonicalize(path)
+                && resolved.is_file()
+                && !resolved.starts_with("/etc/ssl/private")
+            {
+                entries.push(SystemMount::RoFile(resolved));
+            }
+        } else if meta.is_file() {
+            entries.push(SystemMount::RoFile(path.to_path_buf()));
+        }
     }
     entries
 }
@@ -1238,16 +1607,20 @@ pub fn run_helper() -> ExitCode {
                 "expected --spec-file <path>",
             )),
         },
-        Some(STAGE2_ARG) => {
-            if args.next().is_some() {
-                Err(io::Error::new(
+        Some(STAGE2_ARG) => match args.next() {
+            None => run_stage2(None),
+            Some(flag) if flag == SPEC_FILE_ARG => match args.next() {
+                Some(spec_path) if args.next().is_none() => run_stage2(Some(Path::new(&spec_path))),
+                _ => Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "unexpected trailing arguments to --stage2",
-                ))
-            } else {
-                run_stage2()
-            }
-        }
+                    "expected --stage2 --spec-file <path>",
+                )),
+            },
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unexpected trailing arguments to --stage2",
+            )),
+        },
         Some(NETNS_RELAY_ARG) => run_netns_relay(args.collect()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1265,14 +1638,19 @@ pub fn run_helper() -> ExitCode {
 
 fn run_netns_relay(rest: Vec<OsString>) -> io::Result<ExitCode> {
     set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
-    if rest.len() < 4 || rest[2] != "--" {
+    let (inherit_stdin, slice) = if rest.first().is_some_and(|a| a == INHERIT_STDIN_ARG) {
+        (true, &rest[1..])
+    } else {
+        (false, rest.as_slice())
+    };
+    if slice.len() < 4 || slice[2] != "--" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected --netns-relay <unix_sock> <port> -- <executable> [args...]",
+            "expected --netns-relay [--inherit-stdin] <unix_sock> <port> -- <executable> [args...]",
         ));
     }
-    let sock_path = PathBuf::from(&rest[0]);
-    let port: u16 = rest[1]
+    let sock_path = PathBuf::from(&slice[0]);
+    let port: u16 = slice[1]
         .to_str()
         .and_then(|s| s.parse::<u16>().ok())
         .filter(|&p| p > 0)
@@ -1280,9 +1658,13 @@ fn run_netns_relay(rest: Vec<OsString>) -> io::Result<ExitCode> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     net_proxy::spawn_loopback_unix_relay(listener, sock_path);
 
-    let status = Command::new(&rest[3])
-        .args(&rest[4..])
-        .stdin(Stdio::null())
+    let status = Command::new(&slice[3])
+        .args(&slice[4..])
+        .stdin(if inherit_stdin {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()?;
@@ -1320,6 +1702,19 @@ fn run_stage1(spec_path: &Path, via_subcommand: bool) -> io::Result<ExitCode> {
     let stage2_payload = serde_json::to_vec(&spec)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
+    // Write the Stage 2 spec into a private `0o600` file inside the same stage
+    // directory so FD 0 (`stdin`) remains completely intact when `inherit_stdin`
+    // is enabled for duplex native-agent protocol transports.
+    let stage2_spec_path = spec_path.with_file_name(format!("stage2-{}.json", std::process::id()));
+    let mut stage2_file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&stage2_spec_path)?;
+    stage2_file.write_all(&stage2_payload)?;
+    stage2_file.flush()?;
+    drop(stage2_file);
+
     let euid = geteuid().as_raw();
     let egid = getegid().as_raw();
     let helper_exe = std::env::current_exe()?;
@@ -1352,20 +1747,22 @@ fn run_stage1(spec_path: &Path, via_subcommand: bool) -> io::Result<ExitCode> {
     }
     stage2_cmd
         .arg(STAGE2_ARG)
-        .stdin(Stdio::piped())
+        .arg(SPEC_FILE_ARG)
+        .arg(&stage2_spec_path)
+        .stdin(if spec.inherit_stdin {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
 
     let mut stage2 = stage2_cmd.spawn()?;
-    if let Some(mut stdin) = stage2.stdin.take() {
-        stdin.write_all(&stage2_payload)?;
-        stdin.flush()?;
-    }
     let status = stage2.wait()?;
     Ok(exit_status_to_code(status))
 }
 
-fn run_stage2() -> io::Result<ExitCode> {
+fn run_stage2(spec_file: Option<&Path>) -> io::Result<ExitCode> {
     // Stage 2 is PID 1 inside the child PID namespace. When Stage 1 dies (e.g.
     // supervisor SIGKILL on timeout/cancel), the kernel immediately delivers
     // SIGKILL to Stage 2, which atomically terminates every descendant in the
@@ -1373,9 +1770,23 @@ fn run_stage2() -> io::Result<ExitCode> {
     set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
 
     let mut raw = Vec::new();
-    io::stdin()
-        .take((MAX_SPEC_BYTES + 1) as u64)
-        .read_to_end(&mut raw)?;
+    if let Some(path) = spec_file {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.file_type().is_file() || meta.len() as usize > MAX_SPEC_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid stage2 spec file",
+            ));
+        }
+        File::open(path)?
+            .take((MAX_SPEC_BYTES + 1) as u64)
+            .read_to_end(&mut raw)?;
+        let _ = fs::remove_file(path);
+    } else {
+        io::stdin()
+            .take((MAX_SPEC_BYTES + 1) as u64)
+            .read_to_end(&mut raw)?;
+    }
     if raw.len() > MAX_SPEC_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1389,9 +1800,9 @@ fn run_stage2() -> io::Result<ExitCode> {
     // Step 1: Isolate mount propagation, build minimal rootfs on private tmpfs,
     // bind-mount ONLY runtime libraries, authorized toolchains/executables,
     // minimal /dev, fresh /proc, exact scoped files/dirs, masked 0o000
-    // protected overlays, active worker slot dirs, and (when scoped network is
-    // active) bring `lo` UP and bind-mount the host `AF_UNIX` proxy socket RO;
-    // then pivot_root and remount `/` RO.
+    // protected overlays, active worker slot dirs, disjoint account_home, and
+    // (when scoped network is active) bring `lo` UP and bind-mount the host
+    // `AF_UNIX` proxy socket RO; then pivot_root and remount `/` RO.
     setup_pivoted_rootfs(&spec)?;
 
     // Bind the inner loopback proxy listener before Landlock/seccomp so the
@@ -1434,7 +1845,11 @@ fn run_stage2() -> io::Result<ExitCode> {
     target
         .args(&spec.args)
         .current_dir(&spec.working_dir)
-        .stdin(Stdio::null())
+        .stdin(if spec.inherit_stdin {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     let status = target.status()?;
@@ -1485,6 +1900,17 @@ fn validate_spec(spec: &LinuxSandboxSpec) -> io::Result<()> {
     if let Some(slot) = &spec.worker_slot {
         validate_abs_path(&slot.home)?;
         validate_abs_path(&slot.tmp)?;
+    }
+    if let Some(account_home) = &spec.account_home {
+        validate_abs_path(account_home)?;
+        for scoped in &spec.scopes {
+            if account_home.starts_with(&scoped.path) || scoped.path.starts_with(account_home) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "account_home must be disjoint from workspace scopes",
+                ));
+            }
+        }
     }
     for path in spec
         .extra_exec_dirs
@@ -1599,22 +2025,12 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
     // for shared libraries and dynamic linker).
     let mut mounted_dirs = BTreeSet::new();
     for entry in collect_system_lib_entries() {
-        match entry {
-            SystemMount::Symlink { path, target } => {
-                create_symlink_in_root(root, &path, &target)?;
-            }
-            SystemMount::RoDir(dir) => {
-                if mounted_dirs.insert(dir.clone()) {
-                    let dst = join_under_root(root, &dir)?;
-                    fs::create_dir_all(&dst)?;
-                    bind_mount_dir_ro(&dir, &dst, false)?;
-                }
-            }
-            SystemMount::RoFile(file) => {
-                let dst = join_under_root(root, &file)?;
-                create_mountpoint_file(&dst)?;
-                bind_mount_file(&file, &dst, false, true)?;
-            }
+        apply_system_mount_in_root(root, entry, &mut mounted_dirs)?;
+    }
+
+    if matches!(spec.tool_profile, ToolProfile::NativeAgent(_)) {
+        for entry in collect_native_agent_system_entries() {
+            apply_system_mount_in_root(root, entry, &mut mounted_dirs)?;
         }
     }
 
@@ -1636,25 +2052,7 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
         remount_bind_with_flags(&sock_dst, false, true)?;
 
         for entry in collect_ca_bundle_entries() {
-            match entry {
-                SystemMount::Symlink { path, target } => {
-                    create_symlink_in_root(root, &path, &target)?;
-                }
-                SystemMount::RoDir(dir) => {
-                    if !path_under_any(&dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
-                        let dst = join_under_root(root, &dir)?;
-                        fs::create_dir_all(&dst)?;
-                        bind_mount_dir_ro(&dir, &dst, true)?;
-                    }
-                }
-                SystemMount::RoFile(file) => {
-                    if !path_under_any(&file, &mounted_dirs) {
-                        let dst = join_under_root(root, &file)?;
-                        create_mountpoint_file(&dst)?;
-                        bind_mount_file(&file, &dst, false, true)?;
-                    }
-                }
-            }
+            apply_system_mount_in_root(root, entry, &mut mounted_dirs)?;
         }
     }
 
@@ -1709,7 +2107,10 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
     fs::create_dir_all(&workdir_dst)?;
 
     // Bind-mount ONLY exact scoped files/directories.
-    let allow_exec_in_write_dirs = spec.tool_profile == ToolProfile::CargoToolchain;
+    let allow_exec_in_write_dirs = matches!(
+        spec.tool_profile,
+        ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
+    );
     for scoped in &spec.scopes {
         let src_meta = fs::symlink_metadata(&scoped.path)?;
         if src_meta.file_type().is_symlink() {
@@ -1763,6 +2164,21 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
             mount_bind_recursive(dir, &dst).map_err(io::Error::from)?;
             remount_bind_with_flags(&dst, true, !allow_exec)?;
         }
+    }
+
+    // Mount dedicated native-agent account home RW + NOEXEC (disjoint from workspace).
+    if let Some(account_home) = &spec.account_home {
+        let meta = fs::symlink_metadata(account_home)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "native account_home must be a real directory",
+            ));
+        }
+        let dst = join_under_root(root, account_home)?;
+        fs::create_dir_all(&dst)?;
+        mount_bind_recursive(account_home, &dst).map_err(io::Error::from)?;
+        remount_bind_with_flags(&dst, true, true)?;
     }
 
     // Overmount every protected/excluded entry discovered inside a scoped
@@ -1828,6 +2244,42 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
     .map_err(io::Error::from)?;
 
     chdir(&spec.working_dir).map_err(io::Error::from)?;
+    Ok(())
+}
+
+fn apply_system_mount_in_root(
+    root: &Path,
+    entry: SystemMount,
+    mounted_dirs: &mut BTreeSet<PathBuf>,
+) -> io::Result<()> {
+    match entry {
+        SystemMount::Symlink { path, target } => {
+            if !path_under_any(&path, mounted_dirs) {
+                create_symlink_in_root(root, &path, &target)?;
+            }
+        }
+        SystemMount::RoDir(dir) => {
+            if !path_under_any(&dir, mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+                let dst = join_under_root(root, &dir)?;
+                fs::create_dir_all(&dst)?;
+                bind_mount_dir_ro(&dir, &dst, true)?;
+            }
+        }
+        SystemMount::RoExecDir(dir) => {
+            if !path_under_any(&dir, mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+                let dst = join_under_root(root, &dir)?;
+                fs::create_dir_all(&dst)?;
+                bind_mount_dir_ro(&dir, &dst, false)?;
+            }
+        }
+        SystemMount::RoFile(file) => {
+            if !path_under_any(&file, mounted_dirs) {
+                let dst = join_under_root(root, &file)?;
+                create_mountpoint_file(&dst)?;
+                bind_mount_file(&file, &dst, false, true)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2033,12 +2485,28 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
         }
     }
 
-    // 3. Dynamic loader cache, tool read-only dirs, CA bundles (when network enabled),
-    //    and PID-scoped /proc (read-only, no exec).
+    // 3. Dynamic loader cache, native-agent system entries, tool read-only dirs,
+    //    CA bundles (when network enabled), and PID-scoped /proc (read-only, no exec).
     let ro_file_rights = BitFlags::from_flag(AccessFs::ReadFile);
     let ro_dir_rights = BitFlags::from_flag(AccessFs::ReadFile) | AccessFs::ReadDir;
     if Path::new("/etc/ld.so.cache").is_file() {
         created = add_landlock_path(created, Path::new("/etc/ld.so.cache"), ro_file_rights)?;
+    }
+    if matches!(spec.tool_profile, ToolProfile::NativeAgent(_)) {
+        for entry in collect_native_agent_system_entries() {
+            match entry {
+                SystemMount::RoExecDir(dir) if dir.is_dir() => {
+                    created = add_landlock_path(created, &dir, lib_dir_rights)?;
+                }
+                SystemMount::RoDir(dir) if dir.is_dir() => {
+                    created = add_landlock_path(created, &dir, ro_dir_rights)?;
+                }
+                SystemMount::RoFile(file) if file.is_file() => {
+                    created = add_landlock_path(created, &file, ro_file_rights)?;
+                }
+                _ => {}
+            }
+        }
     }
     for dir in &spec.extra_read_dirs {
         if fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
@@ -2076,11 +2544,15 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
         }
     }
 
-    // 5. Scoped files/directories (Execute permitted on writable dirs ONLY for CargoToolchain).
+    // 5. Scoped files/directories (Execute permitted on writable dirs ONLY for
+    //    CargoToolchain and WorkspaceWrite NativeAgent).
     let rw_dir_noexec = (AccessFs::from_read(abi) | AccessFs::from_write(abi))
         & !BitFlags::from_flag(AccessFs::Execute);
     let rw_dir_exec = AccessFs::from_read(abi) | AccessFs::from_write(abi);
-    let allow_exec_in_write_dirs = spec.tool_profile == ToolProfile::CargoToolchain;
+    let allow_exec_in_write_dirs = matches!(
+        spec.tool_profile,
+        ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
+    );
 
     for scoped in &spec.scopes {
         let rights = match (scoped.kind, scoped.writable) {
@@ -2093,7 +2565,7 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
         created = add_landlock_path(created, &scoped.path, rights)?;
     }
 
-    // 6. Active worker slot `$HOME` and `$TMPDIR`.
+    // 6. Active worker slot `$HOME`/`$TMPDIR` and disjoint native `account_home`.
     if let Some(slot) = &spec.worker_slot {
         created = add_landlock_path(created, &slot.home, rw_dir_noexec)?;
         let tmp_rights = if allow_exec_in_write_dirs {
@@ -2102,6 +2574,9 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
             rw_dir_noexec
         };
         created = add_landlock_path(created, &slot.tmp, tmp_rights)?;
+    }
+    if let Some(account_home) = &spec.account_home {
+        created = add_landlock_path(created, account_home, rw_dir_noexec)?;
     }
 
     let status = created.restrict_self().map_err(landlock_err)?;

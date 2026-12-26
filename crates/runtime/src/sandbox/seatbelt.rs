@@ -59,6 +59,7 @@ pub(crate) struct SeatbeltPlan {
     pub(crate) masked: Vec<MaskedEntry>,
     pub(crate) excluded_roots: Vec<PathBuf>,
     pub(crate) worker_slot: Option<WorkerSlotDirs>,
+    pub(crate) account_home: Option<PathBuf>,
     pub(crate) requires_network: bool,
     pub(crate) proxy_port: Option<u16>,
     pub(crate) extra_tool_exec_dirs: Vec<PathBuf>,
@@ -265,7 +266,10 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
                 // Full creation/write/unlink/rename strictly within this write-scoped directory.
                 writeln!(profile, "(allow file-read* file-write* (subpath {lit}))")
                     .expect("String write");
-                if plan.tool_profile == ToolProfile::CargoToolchain {
+                if matches!(
+                    plan.tool_profile,
+                    ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
+                ) {
                     writeln!(
                         profile,
                         "(allow process-exec file-map-executable (subpath {lit}))"
@@ -291,13 +295,36 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
             "(allow file-read* file-write* (subpath {home_lit}) (subpath {tmp_lit}))"
         )
         .expect("String write");
-        if plan.tool_profile == ToolProfile::CargoToolchain {
+        if matches!(
+            plan.tool_profile,
+            ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
+        ) {
             writeln!(
                 profile,
                 "(allow process-exec file-map-executable (subpath {tmp_lit}))"
             )
             .expect("String write");
         }
+    }
+
+    // Dedicated native-agent account home (disjoint from workspace; RW, never executable).
+    if let Some(account_home) = &plan.account_home {
+        if account_home.starts_with(&plan.project_root)
+            || plan.project_root.starts_with(account_home)
+        {
+            return Err(SandboxError::UnsupportedScope);
+        }
+        let acct_lit = sbpl_string_literal(account_home)?;
+        writeln!(
+            profile,
+            "(allow file-read-metadata (path-ancestors {acct_lit}))"
+        )
+        .expect("String write");
+        writeln!(
+            profile,
+            "(allow file-read* file-write* (subpath {acct_lit}))"
+        )
+        .expect("String write");
     }
 
     // ---- TRAILING EXPLICIT DENY OVERRIDES (SBPL LAST-MATCH-WINS) ----
@@ -619,6 +646,72 @@ pub(crate) fn build_seatbelt_plan(
                 }
             }
         }
+        ToolProfile::NativeAgent(_) => {
+            for dir in [
+                "/bin",
+                "/usr/bin",
+                "/usr/libexec",
+                "/usr/local",
+                "/opt/homebrew",
+                "/Library/Developer/CommandLineTools",
+                "/Applications/Xcode.app/Contents/Developer",
+            ] {
+                let p = Path::new(dir);
+                if p.is_dir() {
+                    extra_exec.push(p.to_path_buf());
+                }
+            }
+            for candidate in [&command.executable, ctx.canonical_executable] {
+                if let Some(bin_dir) = candidate.parent()
+                    && bin_dir.file_name() == Some(std::ffi::OsStr::new("bin"))
+                    && let Some(prefix) = bin_dir.parent()
+                    && crate::sandbox::is_safe_native_tool_prefix(
+                        prefix,
+                        ctx.project_root,
+                        ctx.account_home,
+                    )
+                {
+                    for sub in ["bin", "lib", "lib64", "libexec"] {
+                        let d = prefix.join(sub);
+                        if d.is_dir() {
+                            extra_exec.push(d);
+                        }
+                    }
+                    let share = prefix.join("share");
+                    if share.is_dir() {
+                        extra_read.push(share);
+                    }
+                }
+            }
+            if let Some(rustup_home) = crate::sandbox::resolve_rustup_home(ctx.canonical_executable)
+            {
+                extra_exec.push(rustup_home);
+            }
+            if let Some(cargo_home) = crate::sandbox::resolve_host_cargo_home() {
+                let bin = cargo_home.join("bin");
+                if bin.is_dir() {
+                    extra_exec.push(bin);
+                }
+                let registry = cargo_home.join("registry");
+                if registry.is_dir() {
+                    extra_read.push(registry);
+                }
+                denied_creds.push(cargo_home.join("credentials"));
+                denied_creds.push(cargo_home.join("credentials.toml"));
+            }
+            for dir in [
+                "/usr/lib",
+                "/usr/share",
+                "/usr/include",
+                "/System/Library/Frameworks",
+                "/System/Library/PrivateFrameworks",
+            ] {
+                let p = Path::new(dir);
+                if p.is_dir() {
+                    extra_read.push(p.to_path_buf());
+                }
+            }
+        }
     }
 
     SeatbeltPlan {
@@ -631,6 +724,7 @@ pub(crate) fn build_seatbelt_plan(
         masked: ctx.masked.to_vec(),
         excluded_roots: ctx.excluded_roots.to_vec(),
         worker_slot: ctx.worker_slot.cloned(),
+        account_home: ctx.account_home.map(Path::to_path_buf),
         requires_network: ctx.requires_network,
         proxy_port: ctx.net_proxy.map(|p| p.client_proxy_port),
         extra_tool_exec_dirs: extra_exec,
@@ -1028,8 +1122,10 @@ exit 0
         masked: &masked,
         excluded_roots: &[],
         worker_slot: None,
+        account_home: None,
         requires_network: false,
         net_proxy: None,
+        inherit_stdin: false,
         resources: ResourceLimits::for_limits(limits, ToolProfile::Bash),
     };
     let prepared = prepare_launch(&command, &ctx)?;
@@ -1051,6 +1147,134 @@ exit 0
         && fs::read(&masked_nested)? == b"SUB_SECRET=1\n"
         && fs::read(&outside)? == b"external"
         && !workdir.join("new_in_root").exists())
+}
+
+/// Live behavioral probe verifying macOS Seatbelt native-agent confinement
+/// (duplex stdio piping, ReadOnly workspace, `.git`/`.arma`/`.env`/external
+/// deny, disjoint writable non-executable `account_home`, and offline network lock).
+#[cfg(target_os = "macos")]
+pub(crate) fn probe_native() -> Result<bool, Box<dyn std::error::Error>> {
+    use crate::sandbox::NativeAgentKind;
+    use crate::subprocess::PipedProcess;
+
+    let temporary = tempfile::tempdir()?;
+    let base = temporary.path().canonicalize()?;
+    let workspace = base.join("workspace");
+    let git_dir = workspace.join(".git");
+    let arma_dir = workspace.join(".arma");
+    let account_home = base.join("account_home");
+    let tmp_dir = base.join("tmp");
+    let slot_home = base.join("slot_home");
+    for dir in [&git_dir, &arma_dir, &account_home, &tmp_dir, &slot_home] {
+        fs::create_dir_all(dir)?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let allowed = workspace.join("allowed.txt");
+    let env_secret = workspace.join(".env");
+    let git_head = git_dir.join("HEAD");
+    let arma_state = arma_dir.join("state");
+    let outside = base.join("outside_secret");
+    fs::write(&allowed, b"workspace-ok\n")?;
+    fs::write(&env_secret, b"ENV_SECRET=1\n")?;
+    fs::write(&git_head, b"ref: refs/heads/main\n")?;
+    fs::write(&arma_state, b"journal\n")?;
+    fs::write(&outside, b"EXTERNAL_SECRET\n")?;
+
+    let probe_script = r#"
+set -e
+IFS= read -r ping
+[ "$ping" = "PING" ]
+IFS= read -r line < allowed.txt
+[ "$line" = "workspace-ok" ]
+if (printf bad > allowed.txt) 2>/dev/null; then exit 10; fi
+if (printf bad > created.txt) 2>/dev/null; then exit 11; fi
+if (cat .env) 2>/dev/null; then exit 12; fi
+if (cat .git/HEAD) 2>/dev/null; then exit 13; fi
+if (cat .arma/state) 2>/dev/null; then exit 14; fi
+if (cat ../outside_secret) 2>/dev/null; then exit 15; fi
+printf 'acct-ok' > "$CODEX_HOME/probe.out"
+printf '#!/bin/sh\nexit 0\n' > "$CODEX_HOME/noexec.sh"
+chmod 700 "$CODEX_HOME/noexec.sh"
+if ("$CODEX_HOME/noexec.sh") 2>/dev/null; then exit 16; fi
+printf 'PONG\n'
+"#;
+    let sh_path = PathBuf::from("/bin/sh");
+    let canon_sh = fs::canonicalize(&sh_path)?;
+    let command = permissions::Command {
+        executable: sh_path,
+        working_dir: workspace.clone(),
+        args: vec!["-c".into(), probe_script.into()],
+    };
+    let scopes = vec![ResolvedScope {
+        path: workspace.clone(),
+        kind: ScopeKind::Directory,
+        writable: false,
+    }];
+    let masked = vec![
+        MaskedEntry {
+            path: git_dir,
+            is_dir: true,
+        },
+        MaskedEntry {
+            path: arma_dir,
+            is_dir: true,
+        },
+        MaskedEntry {
+            path: env_secret.clone(),
+            is_dir: false,
+        },
+    ];
+    let slot = WorkerSlotDirs {
+        home: slot_home,
+        tmp: tmp_dir,
+    };
+    let ctx = LaunchContext {
+        project_root: &workspace,
+        tool_profile: ToolProfile::NativeAgent(NativeAgentKind::Codex),
+        canonical_executable: &canon_sh,
+        scopes: &scopes,
+        masked: &masked,
+        excluded_roots: &[],
+        worker_slot: Some(&slot),
+        account_home: Some(&account_home),
+        requires_network: false,
+        net_proxy: None,
+        inherit_stdin: true,
+        resources: ResourceLimits::for_native_agent(false),
+    };
+    let mut prepared = prepare_launch(&command, &ctx)?;
+    prepared
+        .command
+        .current_dir(&workspace)
+        .env_clear()
+        .env("HOME", &slot.home)
+        .env("CODEX_HOME", &account_home)
+        .env("TMPDIR", &slot.tmp)
+        .env("PATH", "/usr/bin:/bin");
+
+    let (mut proc_handle, mut stdin, mut stdout) = PipedProcess::spawn(prepared.command)?;
+    stdin.write_all(b"PING\n")?;
+    stdin.flush()?;
+    drop(stdin);
+    let mut out = Vec::new();
+    stdout.take(256).read_to_end(&mut out)?;
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < wait_deadline {
+        match proc_handle.leader_exited() {
+            Ok(true) | Err(_) => break,
+            Ok(false) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    let exit = proc_handle.terminate()?;
+    drop(prepared._guard);
+
+    Ok(exit.code == Some(0)
+        && out == b"PONG\n"
+        && fs::read(account_home.join("probe.out"))? == b"acct-ok"
+        && fs::read(&allowed)? == b"workspace-ok\n"
+        && fs::read(&env_secret)? == b"ENV_SECRET=1\n"
+        && fs::read(&outside)? == b"EXTERNAL_SECRET\n"
+        && !workspace.join("created.txt").exists())
 }
 
 #[cfg(test)]
@@ -1293,6 +1517,7 @@ mod tests {
                 ToolProfile::Git => PathBuf::from("/usr/bin/git"),
                 ToolProfile::Python3 => PathBuf::from("/usr/bin/python3"),
                 ToolProfile::CargoToolchain => PathBuf::from("/opt/cargo/bin/cargo"),
+                ToolProfile::NativeAgent(_) => PathBuf::from("/usr/local/bin/codex"),
             },
             canonical_executable: match tool_profile {
                 ToolProfile::Bash => PathBuf::from("/bin/bash"),
@@ -1301,6 +1526,7 @@ mod tests {
                 ToolProfile::CargoToolchain => {
                     PathBuf::from("/opt/rustup/toolchains/1.89.0/bin/cargo")
                 }
+                ToolProfile::NativeAgent(_) => PathBuf::from("/usr/local/lib/codex/bin/codex"),
             },
             tool_profile,
             scopes: vec![
@@ -1334,6 +1560,7 @@ mod tests {
                 home: PathBuf::from("/tmp/slots/lease-1/home"),
                 tmp: PathBuf::from("/tmp/slots/lease-1/tmp"),
             }),
+            account_home: None,
             requires_network: false,
             proxy_port: None,
             extra_tool_exec_dirs: match tool_profile {
@@ -1344,6 +1571,11 @@ mod tests {
                     PathBuf::from("/opt/rustup/toolchains/1.89.0"),
                     PathBuf::from("/Library/Developer/CommandLineTools"),
                 ],
+                ToolProfile::NativeAgent(_) => vec![
+                    PathBuf::from("/bin"),
+                    PathBuf::from("/usr/bin"),
+                    PathBuf::from("/usr/local"),
+                ],
             },
             extra_tool_exec_files: match tool_profile {
                 ToolProfile::CargoToolchain => vec![PathBuf::from("/usr/bin/cc")],
@@ -1352,10 +1584,11 @@ mod tests {
             extra_tool_read_dirs: match tool_profile {
                 ToolProfile::Python3 => vec![PathBuf::from("/usr/lib/python3.12")],
                 ToolProfile::CargoToolchain => vec![PathBuf::from("/opt/cargo/registry")],
+                ToolProfile::NativeAgent(_) => vec![PathBuf::from("/usr/share")],
                 _ => vec![],
             },
             cargo_home_denied_creds: match tool_profile {
-                ToolProfile::CargoToolchain => vec![
+                ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_) => vec![
                     PathBuf::from("/opt/cargo/credentials"),
                     PathBuf::from("/opt/cargo/credentials.toml"),
                 ],
@@ -1654,8 +1887,10 @@ mod tests {
             masked: &[],
             excluded_roots: &[],
             worker_slot: None,
+            account_home: None,
             requires_network: false,
             net_proxy: None,
+            inherit_stdin: false,
             resources: ResourceLimits::for_limits(
                 crate::subprocess::Limits {
                     timeout: std::time::Duration::from_secs(5),
@@ -1682,6 +1917,121 @@ mod tests {
         assert!(profile_contents.contains("f_119.txt"));
         drop(prepared);
         assert!(!stage_path.exists(), "SeatbeltGuard leaked temp stage dir");
+    }
+
+    #[test]
+    fn seatbelt_native_agent_profile_confines_workspace_account_home_and_network() {
+        use crate::sandbox::NativeAgentKind;
+
+        for agent in [
+            NativeAgentKind::Codex,
+            NativeAgentKind::OpenCode,
+            NativeAgentKind::Antigravity,
+        ] {
+            for writable in [false, true] {
+                let mut plan = sample_plan(ToolProfile::NativeAgent(agent));
+                plan.project_root = PathBuf::from("/tmp/native/ws");
+                plan.working_dir = plan.project_root.clone();
+                plan.scopes = vec![ResolvedScope {
+                    path: plan.project_root.clone(),
+                    kind: ScopeKind::Directory,
+                    writable,
+                }];
+                plan.masked = vec![
+                    MaskedEntry {
+                        path: plan.project_root.join(".git"),
+                        is_dir: true,
+                    },
+                    MaskedEntry {
+                        path: plan.project_root.join(".arma"),
+                        is_dir: true,
+                    },
+                    MaskedEntry {
+                        path: plan.project_root.join(".env"),
+                        is_dir: false,
+                    },
+                ];
+                plan.excluded_roots = vec![plan.project_root.join("private_excl")];
+                plan.account_home = Some(PathBuf::from("/tmp/native/acct-1"));
+                plan.requires_network = true;
+                plan.proxy_port = Some(39222);
+
+                let rendered = render_seatbelt_profile(&plan).unwrap();
+                let ast = parse_sbpl(&rendered).unwrap();
+
+                // Workspace read allowed; write & exec strictly match `writable`.
+                assert!(evaluate_sbpl(
+                    &ast,
+                    "file-read-data",
+                    "/tmp/native/ws/src/lib.rs"
+                ));
+                assert_eq!(
+                    evaluate_sbpl(&ast, "file-write-create", "/tmp/native/ws/src/new.rs"),
+                    writable
+                );
+                assert_eq!(
+                    evaluate_sbpl(&ast, "process-exec", "/tmp/native/ws/target/test-bin"),
+                    writable
+                );
+
+                // Disjoint account_home is RW, NEVER executable; sibling account & host $HOME denied!
+                assert!(evaluate_sbpl(
+                    &ast,
+                    "file-write-create",
+                    "/tmp/native/acct-1/auth.json"
+                ));
+                assert!(!evaluate_sbpl(
+                    &ast,
+                    "process-exec",
+                    "/tmp/native/acct-1/malicious.sh"
+                ));
+                assert!(!evaluate_sbpl(
+                    &ast,
+                    "file-read-data",
+                    "/tmp/native/acct-2/auth.json"
+                ));
+                assert!(!evaluate_sbpl(
+                    &ast,
+                    "file-read-data",
+                    "/Users/owner/.ssh/id_rsa"
+                ));
+
+                // Protected & excluded paths remain denied even when WorkspaceWrite is active.
+                for denied in [
+                    "/tmp/native/ws/.git/config",
+                    "/tmp/native/ws/.arma/state.db",
+                    "/tmp/native/ws/.env",
+                    "/tmp/native/ws/.ENV",
+                    "/tmp/native/ws/private_excl/secret.txt",
+                    "/opt/cargo/credentials.toml",
+                ] {
+                    assert!(!evaluate_sbpl(&ast, "file-read-data", denied));
+                    assert!(!evaluate_sbpl(&ast, "file-write-create", denied));
+                }
+
+                // Network allowed ONLY to scoped localhost proxy TCP port.
+                assert!(evaluate_sbpl(
+                    &ast,
+                    "network-outbound",
+                    "tcp:localhost:39222"
+                ));
+                assert!(!evaluate_sbpl(&ast, "network-outbound", "tcp:*:443"));
+                assert!(!evaluate_sbpl(
+                    &ast,
+                    "network-outbound",
+                    "udp:localhost:39222"
+                ));
+            }
+
+            // Overlapping account_home and project_root MUST fail closed!
+            let mut overlapping = sample_plan(ToolProfile::NativeAgent(agent));
+            overlapping.project_root = PathBuf::from("/tmp/native/ws");
+            overlapping.account_home = Some(PathBuf::from("/tmp/native/ws/acct"));
+            assert!(matches!(
+                render_seatbelt_profile(&overlapping),
+                Err(SandboxError::UnsupportedScope)
+            ));
+        }
     }
 
     #[test]

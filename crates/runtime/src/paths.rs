@@ -196,15 +196,36 @@ impl ProjectRoot {
         &self,
         dir_rel: &Path,
     ) -> Result<Vec<(PathBuf, bool)>, PathError> {
-        const MAX_SCAN_DEPTH: usize = 64;
-        const MAX_SCAN_ENTRIES: usize = 65_536;
-
         let rel = relative(dir_rel)?;
         self.check_exclusions(&rel)?;
         let root_fd = self.check_directory_path(&rel)?;
+        self.collect_masked_entries_walk(rel, root_fd, false)
+    }
+
+    /// Walk the project root itself without following symlinks and collect
+    /// top-level `.git`/`.arma` entries plus every protected or excluded
+    /// file/directory anywhere in the workspace so a native-agent sandbox can
+    /// mask them while still failing closed on nested `.git` repositories or
+    /// protected symlinks.
+    pub(crate) fn collect_masked_entries_in_root(&self) -> Result<Vec<(PathBuf, bool)>, PathError> {
+        self.verify_root()?;
+        let root_fd =
+            platform::open_confined(&self.directory, Path::new("."), DIRECTORY, Mode::empty())?;
+        self.collect_masked_entries_walk(PathBuf::new(), root_fd, true)
+    }
+
+    fn collect_masked_entries_walk(
+        &self,
+        start_rel: PathBuf,
+        start_fd: OwnedFd,
+        mask_top_level_vcs: bool,
+    ) -> Result<Vec<(PathBuf, bool)>, PathError> {
+        const MAX_SCAN_DEPTH: usize = 64;
+        const MAX_SCAN_ENTRIES: usize = 65_536;
+
         let mut masked = Vec::new();
         let mut visited = 0usize;
-        let mut stack: Vec<(PathBuf, OwnedFd, usize)> = vec![(rel, root_fd, 0)];
+        let mut stack: Vec<(PathBuf, OwnedFd, usize)> = vec![(start_rel, start_fd, 0)];
 
         while let Some((cur_rel, cur_fd, depth)) = stack.pop() {
             if depth > MAX_SCAN_DEPTH {
@@ -222,15 +243,29 @@ impl ProjectRoot {
                     return Err(PathError::Unconfined);
                 }
                 let name = OsStr::from_bytes(name_bytes);
-                if name == OsStr::new(".git") {
-                    return Err(PathError::RepositoryBoundary);
-                }
                 let Some(stat) = entry(&cur_fd, name)? else {
                     continue;
                 };
-                let entry_rel = cur_rel.join(name);
+                let entry_rel = if cur_rel.as_os_str().is_empty() {
+                    PathBuf::from(name)
+                } else {
+                    cur_rel.join(name)
+                };
                 let kind = file_type(&stat);
-                let is_protected = protected_name(name)
+                if name == OsStr::new(".git") {
+                    if mask_top_level_vcs && depth == 0 {
+                        if kind == FileType::Symlink {
+                            return Err(PathError::Unconfined);
+                        }
+                        masked.push((self.path.join(&entry_rel), kind == FileType::Directory));
+                        continue;
+                    }
+                    return Err(PathError::RepositoryBoundary);
+                }
+                let is_top_level_arma =
+                    mask_top_level_vcs && depth == 0 && name == OsStr::new(".arma");
+                let is_protected = is_top_level_arma
+                    || protected_name(name)
                     || self
                         .excluded
                         .iter()

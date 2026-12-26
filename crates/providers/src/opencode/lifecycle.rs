@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -8,6 +9,7 @@ use arma_domain::{
     AdapterKind, ArtifactRef, AttemptId, FailureKind, ModelRoute, NativeSessionRef,
     ProviderAccount, SessionId,
 };
+use arma_runtime::sandbox::{NativeAgentKind, NativeContainment, NativeWorkspaceAccess};
 use futures_util::stream;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -39,6 +41,10 @@ pub type ToolEvidenceSink = dyn Fn(ToolOutcome<'_>) -> AdapterResult<ArtifactRef
 
 pub struct OpenCodeAdapter {
     account: ProviderAccount,
+    workspace: PathBuf,
+    account_home: PathBuf,
+    containment: Option<NativeContainment>,
+    workspace_access: NativeWorkspaceAccess,
     authorized_routes: HashSet<ModelRoute>,
     turn_timeout: Duration,
     evidence: Arc<ToolEvidenceSink>,
@@ -77,7 +83,9 @@ impl Drop for ResetActive {
 
 impl OpenCodeAdapter {
     /// Bind a trusted account's ACP connection and coordinator-authorized
-    /// model routes. The native execution gate applies at dispatch.
+    /// model routes. The native execution gate verifies both runtime
+    /// containment availability and a matching runtime-minted
+    /// [`NativeContainment`] proof at dispatch.
     pub fn new(
         account: ProviderAccount,
         client: OpenCodeClient,
@@ -91,8 +99,21 @@ impl OpenCodeAdapter {
         if turn_timeout.is_zero() {
             return Err(failure("OpenCode requires a positive turn deadline"));
         }
+        let workspace = PathBuf::from(client.workspace())
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(client.workspace()));
+        let account_home = client.account_home().to_path_buf();
+        let containment = client.containment().cloned();
+        let workspace_access = containment.as_ref().map_or(
+            NativeWorkspaceAccess::ReadOnly,
+            NativeContainment::workspace_access,
+        );
         Ok(Self {
             account,
+            workspace,
+            account_home,
+            containment,
+            workspace_access,
             authorized_routes,
             turn_timeout,
             evidence,
@@ -106,12 +127,31 @@ impl OpenCodeAdapter {
         })
     }
 
+    /// Require an explicit workspace access mode (`ReadOnly` vs `WorkspaceWrite`)
+    /// verified against the connection's runtime-minted [`NativeContainment`].
+    pub fn with_workspace_access(mut self, workspace_access: NativeWorkspaceAccess) -> Self {
+        self.workspace_access = workspace_access;
+        self
+    }
+
     fn require_execution(&self) -> AdapterResult<()> {
         #[cfg(test)]
         if self.fixture_execution {
             return Ok(());
         }
         arma_runtime::sandbox::require_native_execution()
+            .map_err(|_| classified(FailureKind::PolicyDenied))?;
+        let containment = self
+            .containment
+            .as_ref()
+            .ok_or_else(|| classified(FailureKind::PolicyDenied))?;
+        containment
+            .verify(
+                NativeAgentKind::OpenCode,
+                &self.workspace,
+                &self.account_home,
+                self.workspace_access,
+            )
             .map_err(|_| classified(FailureKind::PolicyDenied))
     }
 

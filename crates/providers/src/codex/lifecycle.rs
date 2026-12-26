@@ -29,6 +29,8 @@ use crate::adapter::{
 pub struct CodexAdapter {
     account: ProviderAccount,
     workspace: PathBuf,
+    account_home: PathBuf,
+    containment: Option<arma_runtime::sandbox::NativeContainment>,
     profile: CodexExecutionProfile,
     #[cfg(test)]
     fixture_execution: bool,
@@ -85,7 +87,8 @@ struct ThreadId {
 
 impl CodexAdapter {
     /// Bind an account for inspection. Native execution is gated by the
-    /// runtime's containment availability before any thread or turn request.
+    /// runtime's containment availability and a matching runtime-minted
+    /// [`arma_runtime::sandbox::NativeContainment`] before any thread or turn request.
     pub fn new(
         account: ProviderAccount,
         client: CodexAccountConnection,
@@ -106,9 +109,13 @@ impl CodexAdapter {
             .ok()
             .filter(|path| path.is_dir())
             .ok_or_else(|| failure("invalid Codex workspace"))?;
+        let account_home = client.account_home().to_path_buf();
+        let containment = client.containment().cloned();
         Ok(Self {
             account,
             workspace,
+            account_home,
+            containment,
             profile: CodexExecutionProfile::default(),
             #[cfg(test)]
             fixture_execution: false,
@@ -131,7 +138,7 @@ impl CodexAdapter {
         if self.fixture_execution {
             return Ok(());
         }
-        arma_runtime::sandbox::require_native_execution().map_err(|_| {
+        let denied = || {
             AdapterError::Provider(Box::new(ProviderFailure::normalize(
                 Some(FailureKind::PolicyDenied),
                 None,
@@ -139,7 +146,17 @@ impl CodexAdapter {
                 None,
                 vec![],
             )))
-        })
+        };
+        arma_runtime::sandbox::require_native_execution().map_err(|_| denied())?;
+        let containment = self.containment.as_ref().ok_or_else(denied)?;
+        containment
+            .verify(
+                arma_runtime::sandbox::NativeAgentKind::Codex,
+                &self.workspace,
+                &self.account_home,
+                self.profile.workspace.native_workspace_access(),
+            )
+            .map_err(|_| denied())
     }
 
     async fn bind_session(

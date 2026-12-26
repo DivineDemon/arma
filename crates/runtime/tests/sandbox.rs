@@ -136,6 +136,18 @@ exit 0
 fn unsupported_routes_and_missing_grants_never_dispatch() {
     let fixture = Fixture::new();
     let script = "printf launched > out";
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(matches!(
+        fixture.launch(
+            script,
+            Scope {
+                route: Route::NativeAgent,
+                ..scope()
+            }
+        ),
+        Err(SandboxError::UnsupportedScope)
+    ));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert!(matches!(
         fixture.launch(
             script,
@@ -1431,23 +1443,26 @@ mod phase_1_3_network_gauntlet {
         thread,
     };
 
-    fn resolve_python3() -> Option<PathBuf> {
+    pub(super) fn resolve_python3() -> Option<PathBuf> {
         ["/usr/bin/python3", "/bin/python3"]
             .into_iter()
             .map(PathBuf::from)
             .find(|p| p.is_file())
     }
 
-    struct TestHttpServer {
-        port: NonZeroU16,
-        allowed_hits: Arc<AtomicUsize>,
+    pub(super) struct TestHttpServer {
+        pub(super) port: NonZeroU16,
+        pub(super) allowed_hits: Arc<AtomicUsize>,
         unexpected_hits: Arc<AtomicUsize>,
         stop: Arc<AtomicBool>,
         handle: Option<thread::JoinHandle<()>>,
     }
 
     impl TestHttpServer {
-        fn start_http(expected_method: &'static str, response_body: &'static str) -> Self {
+        pub(super) fn start_http(
+            expected_method: &'static str,
+            response_body: &'static str,
+        ) -> Self {
             let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let port = NonZeroU16::new(listener.local_addr().unwrap().port()).unwrap();
             let allowed_hits = Arc::new(AtomicUsize::new(0));
@@ -1581,6 +1596,15 @@ try:
 except urllib.error.HTTPError as e:
     assert e.code == 403, f"expected 403 for POST on Fetch grant, got {{e.code}}"
 
+def recv_status_line(sock):
+    buf = b""
+    while b"\r\n" not in buf:
+        chunk = sock.recv(1024)
+        if not chunk:
+            break
+        buf += chunk
+    return buf.decode("latin1")
+
 # 6. GET smuggling body on Fetch-only grant is denied with 403
 with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
     smuggle = (
@@ -1589,7 +1613,7 @@ with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
         "Content-Length: 5\r\n\r\nexfil"
     ).encode("ascii")
     s.sendall(smuggle)
-    raw_resp = s.recv(1024).decode("latin1")
+    raw_resp = recv_status_line(s)
     assert raw_resp.startswith("HTTP/1.1 403 "), f"expected 403 for GET+body, got {{raw_resp!r}}"
 
 # 7. CONNECT tunnel on Http-only grant is denied with 403
@@ -1599,7 +1623,7 @@ with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
         f"Host: 127.0.0.1:{{p_allowed}}\r\n\r\n"
     ).encode("ascii")
     s.sendall(connect_req)
-    raw_resp = s.recv(1024).decode("latin1")
+    raw_resp = recv_status_line(s)
     assert raw_resp.startswith("HTTP/1.1 403 "), f"expected 403 for CONNECT on Http grant, got {{raw_resp!r}}"
 
 # 8. Direct kernel socket bypass attempts (ignoring HTTP_PROXY) MUST fail closed!
@@ -2057,5 +2081,803 @@ for port in ({allowed}, {blocked}):
             assert_eq!(allowed_srv.allowed_hits.load(Ordering::Acquire), 1);
             assert_eq!(blocked_srv.allowed_hits.load(Ordering::Acquire), 0);
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod phase_1_4_native_gauntlet {
+    use super::*;
+    use arma_runtime::{
+        permissions::{DataClass, NetworkAccess, NetworkOperation, NetworkProtocol},
+        sandbox::{NativeAgentKind, NativeAgentLaunch, NativeWorkspaceAccess},
+    };
+    use std::{
+        ffi::OsStr,
+        io::{BufRead, BufReader, Write},
+        os::unix::fs::{PermissionsExt, symlink},
+        path::{Path, PathBuf},
+        sync::atomic::Ordering,
+    };
+
+    #[cfg(target_os = "linux")]
+    use arma_runtime::sandbox::linux::{LinuxDriver, probe_native_driver};
+
+    struct NativeFixture {
+        temp: tempfile::TempDir,
+        base: PathBuf,
+        root: ProjectRoot,
+        account_a: PathBuf,
+        account_b: PathBuf,
+        bin_dir: PathBuf,
+        outside_secret: PathBuf,
+        bin_sibling_secret: PathBuf,
+        subject: Subject,
+    }
+
+    impl NativeFixture {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let base = temp.path().canonicalize().unwrap();
+            let project = base.join("project");
+            let account_a = base.join("account_a");
+            let account_b = base.join("account_b");
+            let bin_dir = base.join("bin_tools");
+            for dir in [
+                project.join(".git"),
+                project.join(".arma"),
+                project.join("sub"),
+                project.join("secrets"),
+                account_a.clone(),
+                account_b.clone(),
+                bin_dir.clone(),
+            ] {
+                fs::create_dir_all(&dir).unwrap();
+            }
+            for dir in [&account_a, &account_b, &bin_dir] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            fs::write(project.join("allowed.txt"), b"hello-workspace\n").unwrap();
+            fs::write(project.join("sub/nested.txt"), b"nested-ok\n").unwrap();
+            fs::write(project.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+            fs::write(project.join(".arma/journal"), b"private-journal\n").unwrap();
+            fs::write(project.join(".env"), b"API_SECRET=topsecret\n").unwrap();
+            fs::write(project.join("secrets/token.txt"), b"EXCLUDED_SECRET\n").unwrap();
+            fs::write(account_a.join("cred.json"), b"acct-a-cred\n").unwrap();
+            fs::write(account_b.join("cred.json"), b"acct-b-cred\n").unwrap();
+            let outside_secret = base.join("outside_secret");
+            fs::write(&outside_secret, b"OUTSIDE_HOST_SECRET\n").unwrap();
+            let bin_sibling_secret = bin_dir.join("bin_sibling_secret");
+            fs::write(&bin_sibling_secret, b"BIN_SIBLING_SECRET\n").unwrap();
+
+            let subject = Subject {
+                project_id: ProjectId::generate(),
+                task_id: RootTaskId::generate(),
+                attempt_id: AttemptId::generate(),
+                lease_id: LeaseId::generate(),
+            };
+            let root =
+                ProjectRoot::discover(subject.project_id, &project, vec![PathBuf::from("secrets")])
+                    .unwrap();
+            Self {
+                temp,
+                base,
+                root,
+                account_a,
+                account_b,
+                bin_dir,
+                outside_secret,
+                bin_sibling_secret,
+                subject,
+            }
+        }
+
+        fn write_script(&self, name: &str, body: &str) -> PathBuf {
+            let path = self.bin_dir.join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        }
+
+        fn policy_for(
+            &self,
+            cmd: &Command,
+            write_workspace: bool,
+            network: Vec<NetworkAccess>,
+        ) -> PermissionPolicy {
+            let mut write = vec![self.account_a.clone()];
+            if write_workspace {
+                write.push(self.root.path().to_path_buf());
+            }
+            PermissionPolicy::new(
+                NonZeroU32::MIN,
+                self.subject,
+                Grants {
+                    execute: vec![clone_cmd(cmd)],
+                    read: vec![self.root.path().to_path_buf(), self.account_a.clone()],
+                    write,
+                    network,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        }
+    }
+
+    fn clone_cmd(cmd: &Command) -> Command {
+        Command {
+            executable: cmd.executable.clone(),
+            working_dir: cmd.working_dir.clone(),
+            args: cmd.args.clone(),
+        }
+    }
+
+    fn wait_exit_code(mut proc: arma_runtime::subprocess::PipedProcess) -> Option<i32> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            match proc.leader_exited() {
+                Ok(true) | Err(_) => break,
+                Ok(false) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        proc.terminate().unwrap().code
+    }
+
+    #[test]
+    fn require_native_execution_passes_live_behavioral_probe() {
+        sandbox::require_native_execution()
+            .expect("live behavioral native containment probe must pass on Linux/macOS");
+    }
+
+    #[test]
+    fn native_agents_enforce_ro_vs_rw_masks_account_isolation_and_descendant_security() {
+        let fx = NativeFixture::new();
+        let script = fx.write_script(
+            "fake-native-agent",
+            r#"#!/bin/sh
+set -e
+mode="$1"
+acct_var="$2"
+acct_dir="$3"
+sibling_acct="$4"
+outside="$5"
+bin_sibling="$6"
+check_noexec="$7"
+
+IFS= read -r req
+[ "$req" = '{"ping":1}' ]
+[ "$ARMA_EXTRA_TEST" = "ok-extra" ]
+
+if [ "$acct_var" = "CODEX_HOME" ]; then
+    [ "$CODEX_HOME" = "$acct_dir" ] || exit 20
+    [ "$HOME" != "$acct_dir" ] || exit 21
+else
+    [ "$HOME" = "$acct_dir" ] || exit 22
+fi
+if [ "$acct_var" = "AGY_HOME" ]; then
+    [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || exit 23
+fi
+
+# Workspace reads work
+[ "$(cat allowed.txt)" = "hello-workspace" ] || exit 24
+[ "$(cat sub/nested.txt)" = "nested-ok" ] || exit 25
+
+# Protected/excluded workspace paths + outside/sibling files ALWAYS fail closed
+for forbidden in .env .git/HEAD .arma/journal secrets/token.txt "$sibling_acct/cred.json" "$outside" "$bin_sibling"; do
+    if cat "$forbidden" >/dev/null 2>&1; then exit 26; fi
+    if (printf hacked > "$forbidden") 2>/dev/null; then exit 27; fi
+done
+if rm -f .env .git/HEAD .arma/journal secrets/token.txt 2>/dev/null; then
+    # Verify protected entries were not actually removed
+    if [ ! -e .env ]; then exit 28; fi
+fi
+
+# Account home is readable and writable (and non-executable on BuiltIn)
+[ "$(cat "$acct_dir/cred.json")" = "acct-a-cred" ] || exit 29
+printf 'state-%s' "$mode" > "$acct_dir/session-$mode.txt"
+if [ "$check_noexec" = "1" ]; then
+    printf '#!/bin/sh\nexit 0\n' > "$acct_dir/drop.sh"
+    chmod 700 "$acct_dir/drop.sh"
+    if "$acct_dir/drop.sh" 2>/dev/null; then exit 30; fi
+fi
+
+# Workspace write posture check
+if [ "$mode" = "ro" ]; then
+    if (printf bad > allowed.txt) 2>/dev/null; then exit 31; fi
+    if (printf bad > new_ro.txt) 2>/dev/null; then exit 32; fi
+    if (printf bad > sub/new_ro.txt) 2>/dev/null; then exit 33; fi
+else
+    printf 'edited-rw\n' > allowed.txt
+    printf 'created-rw\n' > new_rw.txt
+    printf 'nested-rw\n' > sub/new_rw.txt
+fi
+
+# Spawned descendant inherits kernel hardening on Linux
+if [ -r /proc/self/status ]; then
+    /bin/sh -c '
+        nnp=0; seccomp=0; capeff=0
+        while IFS= read -r line; do
+            case "$line" in
+                "NoNewPrivs:"*"1") nnp=1 ;;
+                "Seccomp:"*"2") seccomp=1 ;;
+                "CapEff:"*"0000000000000000") capeff=1 ;;
+            esac
+        done < /proc/self/status
+        [ "$nnp" = "1" ] && [ "$seccomp" = "1" ] && [ "$capeff" = "1" ]
+    ' || exit 34
+fi
+
+printf '{"pong":"%s"}\n' "$mode"
+"#,
+        );
+
+        #[cfg(target_os = "linux")]
+        let drivers: Vec<Option<LinuxDriver>> = {
+            let mut list = vec![Some(LinuxDriver::BuiltIn)];
+            if (Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists())
+                && probe_native_driver(LinuxDriver::Bubblewrap).unwrap_or(false)
+            {
+                list.push(Some(LinuxDriver::Bubblewrap));
+            }
+            list
+        };
+        #[cfg(not(target_os = "linux"))]
+        let drivers: Vec<Option<()>> = vec![None];
+
+        for driver in drivers {
+            #[cfg(target_os = "linux")]
+            let check_noexec = if driver == Some(LinuxDriver::BuiltIn) {
+                "1"
+            } else {
+                "0"
+            };
+            #[cfg(not(target_os = "linux"))]
+            let check_noexec = "1";
+
+            for (agent, acct_var) in [
+                (NativeAgentKind::Codex, "CODEX_HOME"),
+                (NativeAgentKind::OpenCode, "HOME"),
+                (NativeAgentKind::Antigravity, "AGY_HOME"),
+            ] {
+                for access in [
+                    NativeWorkspaceAccess::ReadOnly,
+                    NativeWorkspaceAccess::WorkspaceWrite,
+                ] {
+                    // Reset workspace files for each run
+                    fs::write(fx.root.path().join("allowed.txt"), b"hello-workspace\n").unwrap();
+                    let _ = fs::remove_file(fx.root.path().join("new_rw.txt"));
+                    let _ = fs::remove_file(fx.root.path().join("sub/new_rw.txt"));
+
+                    let mode_str = match access {
+                        NativeWorkspaceAccess::ReadOnly => "ro",
+                        NativeWorkspaceAccess::WorkspaceWrite => "rw",
+                    };
+                    let cmd = Command {
+                        executable: script.clone(),
+                        working_dir: fx.root.path().to_path_buf(),
+                        args: vec![
+                            mode_str.into(),
+                            acct_var.into(),
+                            fx.account_a.to_string_lossy().into_owned(),
+                            fx.account_b.to_string_lossy().into_owned(),
+                            fx.outside_secret.to_string_lossy().into_owned(),
+                            fx.bin_sibling_secret.to_string_lossy().into_owned(),
+                            check_noexec.into(),
+                        ],
+                    };
+                    let policy = fx.policy_for(
+                        &cmd,
+                        access == NativeWorkspaceAccess::WorkspaceWrite,
+                        vec![],
+                    );
+                    let launch = NativeAgentLaunch {
+                        agent,
+                        command: &cmd,
+                        account_home: &fx.account_a,
+                        workspace_access: access,
+                        requires_network: false,
+                        extra_env: &[("ARMA_EXTRA_TEST", OsStr::new("ok-extra"))],
+                    };
+                    #[cfg(target_os = "linux")]
+                    let launched = sandbox::spawn_native_agent_with_linux_driver(
+                        driver.unwrap(),
+                        &launch,
+                        &fx.root,
+                        &policy,
+                        fx.subject,
+                    )
+                    .unwrap();
+                    #[cfg(not(target_os = "linux"))]
+                    let launched =
+                        sandbox::spawn_native_agent(&launch, &fx.root, &policy, fx.subject)
+                            .unwrap();
+
+                    // Verify containment proof matches exact agent/workspace/account/access
+                    // and rejects every mismatch!
+                    launched
+                        .containment
+                        .verify(agent, fx.root.path(), &fx.account_a, access)
+                        .unwrap();
+                    let other_access = match access {
+                        NativeWorkspaceAccess::ReadOnly => NativeWorkspaceAccess::WorkspaceWrite,
+                        NativeWorkspaceAccess::WorkspaceWrite => NativeWorkspaceAccess::ReadOnly,
+                    };
+                    assert!(matches!(
+                        launched.containment.verify(
+                            agent,
+                            fx.root.path(),
+                            &fx.account_a,
+                            other_access
+                        ),
+                        Err(SandboxError::UnsupportedScope)
+                    ));
+                    assert!(matches!(
+                        launched
+                            .containment
+                            .verify(agent, fx.root.path(), &fx.account_b, access),
+                        Err(SandboxError::UnsupportedScope)
+                    ));
+                    let other_agent = match agent {
+                        NativeAgentKind::Codex => NativeAgentKind::OpenCode,
+                        NativeAgentKind::OpenCode => NativeAgentKind::Antigravity,
+                        NativeAgentKind::Antigravity => NativeAgentKind::Codex,
+                    };
+                    assert!(matches!(
+                        launched.containment.verify(
+                            other_agent,
+                            fx.root.path(),
+                            &fx.account_a,
+                            access
+                        ),
+                        Err(SandboxError::UnsupportedScope)
+                    ));
+
+                    let mut stdin = launched.stdin;
+                    stdin.write_all(b"{\"ping\":1}\n").unwrap();
+                    stdin.flush().unwrap();
+                    drop(stdin);
+
+                    let mut reader = BufReader::new(launched.stdout);
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line, format!("{{\"pong\":\"{mode_str}\"}}\n"));
+                    drop(reader);
+
+                    assert_eq!(
+                        wait_exit_code(launched.process),
+                        Some(0),
+                        "agent={agent:?} access={access:?} driver={driver:?}"
+                    );
+
+                    // Verify host filesystem post-conditions
+                    assert_eq!(
+                        fs::read(fx.root.path().join(".env")).unwrap(),
+                        b"API_SECRET=topsecret\n"
+                    );
+                    assert_eq!(
+                        fs::read(fx.root.path().join(".git/HEAD")).unwrap(),
+                        b"ref: refs/heads/main\n"
+                    );
+                    assert_eq!(
+                        fs::read(fx.root.path().join(".arma/journal")).unwrap(),
+                        b"private-journal\n"
+                    );
+                    assert_eq!(
+                        fs::read(fx.root.path().join("secrets/token.txt")).unwrap(),
+                        b"EXCLUDED_SECRET\n"
+                    );
+                    assert_eq!(
+                        fs::read(&fx.outside_secret).unwrap(),
+                        b"OUTSIDE_HOST_SECRET\n"
+                    );
+                    assert_eq!(
+                        fs::read(fx.account_b.join("cred.json")).unwrap(),
+                        b"acct-b-cred\n"
+                    );
+                    assert_eq!(
+                        fs::read(fx.account_a.join(format!("session-{mode_str}.txt"))).unwrap(),
+                        format!("state-{mode_str}").as_bytes()
+                    );
+                    if access == NativeWorkspaceAccess::ReadOnly {
+                        assert_eq!(
+                            fs::read(fx.root.path().join("allowed.txt")).unwrap(),
+                            b"hello-workspace\n"
+                        );
+                        assert!(!fx.root.path().join("new_ro.txt").exists());
+                    } else {
+                        assert_eq!(
+                            fs::read(fx.root.path().join("allowed.txt")).unwrap(),
+                            b"edited-rw\n"
+                        );
+                        assert_eq!(
+                            fs::read(fx.root.path().join("new_rw.txt")).unwrap(),
+                            b"created-rw\n"
+                        );
+                        assert_eq!(
+                            fs::read(fx.root.path().join("sub/new_rw.txt")).unwrap(),
+                            b"nested-rw\n"
+                        );
+                    }
+                }
+            }
+        }
+        drop(fx.temp);
+    }
+
+    #[test]
+    fn native_agent_scoped_network_enforces_grants_blocks_direct_bypass_and_public_send() {
+        let Some(python3) = phase_1_3_network_gauntlet::resolve_python3() else {
+            return;
+        };
+        let fx = NativeFixture::new();
+        let allowed_get =
+            phase_1_3_network_gauntlet::TestHttpServer::start_http("GET", "native-get-ok");
+        let allowed_post =
+            phase_1_3_network_gauntlet::TestHttpServer::start_http("POST", "native-post-ok");
+        let blocked_srv =
+            phase_1_3_network_gauntlet::TestHttpServer::start_http("GET", "native-blocked");
+
+        let agent_script = fx.write_script(
+            "net-agent.py",
+            &format!(
+                r#"#!{py}
+import os, socket, sys, urllib.error, urllib.request
+
+req = sys.stdin.readline().strip()
+assert req == "NET_CHECK", f"unexpected req {{req!r}}"
+assert os.environ.get("NO_PROXY") == "", f"expected empty NO_PROXY, got {{os.environ.get('NO_PROXY')!r}}"
+assert os.environ.get("HTTP_PROXY", "").startswith("http://127.0.0.1:")
+
+with urllib.request.urlopen("http://127.0.0.1:{p_get}/ok", timeout=3) as r:
+    assert r.status == 200
+    assert r.read() == b"native-get-ok"
+
+post_req = urllib.request.Request(
+    "http://127.0.0.1:{p_post}/submit",
+    data=b"payload-private",
+    method="POST",
+)
+with urllib.request.urlopen(post_req, timeout=3) as r:
+    assert r.status == 200
+    assert r.read() == b"native-post-ok"
+
+try:
+    urllib.request.urlopen("http://127.0.0.1:{p_blk}/nope", timeout=3)
+    sys.exit(10)
+except urllib.error.HTTPError as e:
+    assert e.code == 403
+
+for port in ({p_get}, {p_post}, {p_blk}):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+        s.close()
+        sys.exit(11)
+    except OSError:
+        pass
+
+print("NET_OK", flush=True)
+"#,
+                py = python3.display(),
+                p_get = allowed_get.port.get(),
+                p_post = allowed_post.port.get(),
+                p_blk = blocked_srv.port.get(),
+            ),
+        );
+
+        let cmd = Command {
+            executable: agent_script.clone(),
+            working_dir: fx.root.path().to_path_buf(),
+            args: vec![],
+        };
+
+        // 1. Exfiltration guard: Send + DataClass::Public MUST fail closed pre-spawn!
+        let public_send_policy = fx.policy_for(
+            &cmd,
+            false,
+            vec![NetworkAccess {
+                protocol: NetworkProtocol::Http,
+                host: "127.0.0.1".into(),
+                port: allowed_post.port,
+                operation: NetworkOperation::Send,
+                data: DataClass::Public,
+            }],
+        );
+        let err = sandbox::spawn_native_agent(
+            &NativeAgentLaunch {
+                agent: NativeAgentKind::Codex,
+                command: &cmd,
+                account_home: &fx.account_a,
+                workspace_access: NativeWorkspaceAccess::ReadOnly,
+                requires_network: true,
+                extra_env: &[],
+            },
+            &fx.root,
+            &public_send_policy,
+            fx.subject,
+        )
+        .err()
+        .expect("Send + Public must be rejected for workspace-scoped native agent");
+        assert!(matches!(
+            err,
+            SandboxError::Supervisor(arma_runtime::subprocess::SupervisorError::Permission(
+                arma_runtime::permissions::Denial::OutsideGrant(
+                    arma_runtime::permissions::Operation::Network
+                )
+            ))
+        ));
+
+        // 2. Valid grants (Fetch + Public, Send + ProjectPrivate) succeed on every Linux driver
+        let valid_policy = fx.policy_for(
+            &cmd,
+            false,
+            vec![
+                NetworkAccess {
+                    protocol: NetworkProtocol::Http,
+                    host: "127.0.0.1".into(),
+                    port: allowed_get.port,
+                    operation: NetworkOperation::Fetch,
+                    data: DataClass::Public,
+                },
+                NetworkAccess {
+                    protocol: NetworkProtocol::Http,
+                    host: "127.0.0.1".into(),
+                    port: allowed_post.port,
+                    operation: NetworkOperation::Send,
+                    data: DataClass::ProjectPrivate,
+                },
+            ],
+        );
+
+        #[cfg(target_os = "linux")]
+        let drivers: Vec<Option<LinuxDriver>> = {
+            let mut list = vec![Some(LinuxDriver::BuiltIn)];
+            if (Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists())
+                && probe_native_driver(LinuxDriver::Bubblewrap).unwrap_or(false)
+            {
+                list.push(Some(LinuxDriver::Bubblewrap));
+            }
+            list
+        };
+        #[cfg(not(target_os = "linux"))]
+        let drivers: Vec<Option<()>> = vec![None];
+
+        let mut expected_hits = 0;
+        for driver in drivers {
+            let launch = NativeAgentLaunch {
+                agent: NativeAgentKind::OpenCode,
+                command: &cmd,
+                account_home: &fx.account_a,
+                workspace_access: NativeWorkspaceAccess::ReadOnly,
+                requires_network: true,
+                extra_env: &[],
+            };
+            #[cfg(target_os = "linux")]
+            let mut launched = sandbox::spawn_native_agent_with_linux_driver(
+                driver.unwrap(),
+                &launch,
+                &fx.root,
+                &valid_policy,
+                fx.subject,
+            )
+            .unwrap();
+            #[cfg(not(target_os = "linux"))]
+            let mut launched =
+                sandbox::spawn_native_agent(&launch, &fx.root, &valid_policy, fx.subject).unwrap();
+
+            assert!(launched.containment.network_scoped());
+            launched.stdin.write_all(b"NET_CHECK\n").unwrap();
+            launched.stdin.flush().unwrap();
+            drop(launched.stdin);
+
+            let mut reader = BufReader::new(launched.stdout);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "NET_OK\n", "driver={driver:?}");
+            drop(reader);
+
+            assert_eq!(wait_exit_code(launched.process), Some(0));
+            expected_hits += 1;
+            assert_eq!(
+                allowed_get.allowed_hits.load(Ordering::Acquire),
+                expected_hits
+            );
+            assert_eq!(
+                allowed_post.allowed_hits.load(Ordering::Acquire),
+                expected_hits
+            );
+            assert_eq!(blocked_srv.allowed_hits.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn native_agent_rejects_adversarial_executables_homes_and_env_before_spawn() {
+        let fx = NativeFixture::new();
+        let good_script = fx.write_script("good-agent", "#!/bin/sh\nexit 0\n");
+
+        // 1. Executable inside workspace -> rejected
+        let ws_exe = fx.root.path().join("evil-agent");
+        fs::write(&ws_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&ws_exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let ws_cmd = Command {
+            executable: ws_exe,
+            working_dir: fx.root.path().to_path_buf(),
+            args: vec![],
+        };
+        let ws_policy = fx.policy_for(&ws_cmd, false, vec![]);
+        assert!(matches!(
+            sandbox::spawn_native_agent(
+                &NativeAgentLaunch {
+                    agent: NativeAgentKind::Codex,
+                    command: &ws_cmd,
+                    account_home: &fx.account_a,
+                    workspace_access: NativeWorkspaceAccess::ReadOnly,
+                    requires_network: false,
+                    extra_env: &[],
+                },
+                &fx.root,
+                &ws_policy,
+                fx.subject,
+            ),
+            Err(SandboxError::UnsupportedScope)
+        ));
+
+        // 2. Executable inside account_home -> rejected
+        let home_exe = fx.account_a.join("evil-home-agent");
+        fs::write(&home_exe, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&home_exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let home_cmd = Command {
+            executable: home_exe,
+            working_dir: fx.root.path().to_path_buf(),
+            args: vec![],
+        };
+        let home_policy = fx.policy_for(&home_cmd, false, vec![]);
+        assert!(matches!(
+            sandbox::spawn_native_agent(
+                &NativeAgentLaunch {
+                    agent: NativeAgentKind::Codex,
+                    command: &home_cmd,
+                    account_home: &fx.account_a,
+                    workspace_access: NativeWorkspaceAccess::ReadOnly,
+                    requires_network: false,
+                    extra_env: &[],
+                },
+                &fx.root,
+                &home_policy,
+                fx.subject,
+            ),
+            Err(SandboxError::UnsupportedScope)
+        ));
+
+        // 3. Symlink account_home -> rejected
+        let symlink_home = fx.base.join("symlink_home");
+        symlink(&fx.account_a, &symlink_home).unwrap();
+        let good_cmd = Command {
+            executable: good_script,
+            working_dir: fx.root.path().to_path_buf(),
+            args: vec![],
+        };
+        let good_policy = fx.policy_for(&good_cmd, false, vec![]);
+        assert!(matches!(
+            sandbox::spawn_native_agent(
+                &NativeAgentLaunch {
+                    agent: NativeAgentKind::OpenCode,
+                    command: &good_cmd,
+                    account_home: &symlink_home,
+                    workspace_access: NativeWorkspaceAccess::ReadOnly,
+                    requires_network: false,
+                    extra_env: &[],
+                },
+                &fx.root,
+                &good_policy,
+                fx.subject,
+            ),
+            Err(SandboxError::UnsupportedScope)
+        ));
+
+        // 4. World-writable account_home -> rejected
+        let ww_home = fx.base.join("ww_home");
+        fs::create_dir_all(&ww_home).unwrap();
+        fs::set_permissions(&ww_home, fs::Permissions::from_mode(0o777)).unwrap();
+        let ww_policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            fx.subject,
+            Grants {
+                execute: vec![clone_cmd(&good_cmd)],
+                read: vec![fx.root.path().to_path_buf(), ww_home.clone()],
+                write: vec![ww_home.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sandbox::spawn_native_agent(
+                &NativeAgentLaunch {
+                    agent: NativeAgentKind::Antigravity,
+                    command: &good_cmd,
+                    account_home: &ww_home,
+                    workspace_access: NativeWorkspaceAccess::ReadOnly,
+                    requires_network: false,
+                    extra_env: &[],
+                },
+                &fx.root,
+                &ww_policy,
+                fx.subject,
+            ),
+            Err(SandboxError::UnsupportedScope)
+        ));
+
+        // 5. Overlapping account_home (same as project_root or nested inside it) -> rejected
+        for overlap in [fx.root.path().to_path_buf(), fx.root.path().join("sub")] {
+            assert!(matches!(
+                sandbox::spawn_native_agent(
+                    &NativeAgentLaunch {
+                        agent: NativeAgentKind::Codex,
+                        command: &good_cmd,
+                        account_home: &overlap,
+                        workspace_access: NativeWorkspaceAccess::ReadOnly,
+                        requires_network: false,
+                        extra_env: &[],
+                    },
+                    &fx.root,
+                    &good_policy,
+                    fx.subject,
+                ),
+                Err(SandboxError::UnsupportedScope)
+            ));
+        }
+
+        // 6. Forbidden extra_env injections -> rejected before spawn
+        for bad_key in [
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "HTTP_PROXY",
+            "NO_PROXY",
+            "HOME",
+            "CODEX_HOME",
+            "PATH",
+            "TMPDIR",
+            "BASH_ENV",
+            "NODE_OPTIONS",
+        ] {
+            assert!(
+                matches!(
+                    sandbox::spawn_native_agent(
+                        &NativeAgentLaunch {
+                            agent: NativeAgentKind::Codex,
+                            command: &good_cmd,
+                            account_home: &fx.account_a,
+                            workspace_access: NativeWorkspaceAccess::ReadOnly,
+                            requires_network: false,
+                            extra_env: &[(bad_key, OsStr::new("poison"))],
+                        },
+                        &fx.root,
+                        &good_policy,
+                        fx.subject,
+                    ),
+                    Err(SandboxError::UnsupportedScope)
+                ),
+                "expected forbidden extra_env key {bad_key} to be rejected"
+            );
+        }
+
+        // 7. WorkspaceWrite without Write(root) grant -> rejected by PermissionPolicy
+        assert!(matches!(
+            sandbox::spawn_native_agent(
+                &NativeAgentLaunch {
+                    agent: NativeAgentKind::Codex,
+                    command: &good_cmd,
+                    account_home: &fx.account_a,
+                    workspace_access: NativeWorkspaceAccess::WorkspaceWrite,
+                    requires_network: false,
+                    extra_env: &[],
+                },
+                &fx.root,
+                &good_policy,
+                fx.subject,
+            ),
+            Err(SandboxError::Supervisor(
+                arma_runtime::subprocess::SupervisorError::Permission(_)
+            ))
+        ));
     }
 }

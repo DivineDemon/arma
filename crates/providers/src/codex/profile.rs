@@ -83,6 +83,13 @@ impl WorkspaceMode {
             && sandbox["networkAccess"].as_bool() == Some(false)
     }
 
+    pub fn native_workspace_access(self) -> arma_runtime::sandbox::NativeWorkspaceAccess {
+        match self {
+            Self::ReadOnly => arma_runtime::sandbox::NativeWorkspaceAccess::ReadOnly,
+            Self::WorkspaceWrite => arma_runtime::sandbox::NativeWorkspaceAccess::WorkspaceWrite,
+        }
+    }
+
     pub(super) fn turn_sandbox(self, root: &Path) -> Value {
         match self {
             Self::ReadOnly => json!({"type": "readOnly", "networkAccess": false}),

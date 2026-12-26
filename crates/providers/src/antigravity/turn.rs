@@ -128,6 +128,7 @@ pub struct AntigravityTurnSession {
     native: NativeSessionRef,
     workspace: PathBuf,
     transport: Option<ProcessTransport>,
+    containment: Option<arma_runtime::sandbox::NativeContainment>,
     last_completed_turn: u64,
 }
 
@@ -136,11 +137,13 @@ impl AntigravityTurnSession {
         native: NativeSessionRef,
         workspace: PathBuf,
         transport: ProcessTransport,
+        containment: Option<arma_runtime::sandbox::NativeContainment>,
     ) -> Self {
         Self {
             native,
             workspace,
             transport: Some(transport),
+            containment,
             last_completed_turn: 0,
         }
     }
@@ -151,6 +154,10 @@ impl AntigravityTurnSession {
 
     pub fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    pub fn containment(&self) -> Option<&arma_runtime::sandbox::NativeContainment> {
+        self.containment.as_ref()
     }
 
     /// Submit one prompt and call `on_step` for each correlated step as it

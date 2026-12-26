@@ -36,6 +36,18 @@ impl ProcessTransport {
         limits: TransportLimits,
     ) -> Result<Self, TransportError> {
         let (process, input, output) = PipedProcess::spawn(command)?;
+        Self::from_piped(process, input, output, format, limits)
+    }
+
+    /// Wrap an already-spawned [`PipedProcess`] (for example from
+    /// `arma_runtime::sandbox::spawn_native_agent`) inside a Tokio runtime.
+    pub fn from_piped(
+        process: PipedProcess,
+        input: std::process::ChildStdin,
+        output: std::process::ChildStdout,
+        format: ProcessFormat,
+        limits: TransportLimits,
+    ) -> Result<Self, TransportError> {
         let input = ChildStdin::from_std(input)?;
         let output = ChildStdout::from_std(output)?;
         Ok(Self {

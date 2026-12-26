@@ -365,13 +365,33 @@ impl Capture {
 }
 
 /// Pipes for an already authorized protocol process. Dropping the guard
-/// terminates and reaps the process group, including descendants in the group.
-pub struct PipedProcess(ProcessGroup);
+/// terminates and reaps the process group, including descendants in the group,
+/// before tearing down any attached OS sandbox guard or egress proxy.
+pub struct PipedProcess {
+    group: ProcessGroup,
+    // Declared second so Rust's field drop order always terminates and reaps
+    // `group` BEFORE tearing down temporary sandbox artifacts or `EgressProxy`.
+    _sandbox_guard: Option<Box<crate::sandbox::NativeLaunchGuard>>,
+}
 
 impl PipedProcess {
     /// Use an absolute, authorized executable. The command's explicit environment
     /// entries are preserved and inherited environment entries are cleared.
-    pub fn spawn(mut command: Command) -> io::Result<(Self, ChildStdin, ChildStdout)> {
+    pub fn spawn(command: Command) -> io::Result<(Self, ChildStdin, ChildStdout)> {
+        Self::spawn_inner(command, None)
+    }
+
+    pub(crate) fn spawn_with_guard(
+        command: Command,
+        guard: crate::sandbox::NativeLaunchGuard,
+    ) -> io::Result<(Self, ChildStdin, ChildStdout)> {
+        Self::spawn_inner(command, Some(Box::new(guard)))
+    }
+
+    fn spawn_inner(
+        mut command: Command,
+        sandbox_guard: Option<Box<crate::sandbox::NativeLaunchGuard>>,
+    ) -> io::Result<(Self, ChildStdin, ChildStdout)> {
         if !std::path::Path::new(command.get_program()).is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -402,17 +422,26 @@ impl PipedProcess {
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("missing child stdout"))?;
-        Ok((Self(group), input, output))
+        Ok((
+            Self {
+                group,
+                _sandbox_guard: sandbox_guard,
+            },
+            input,
+            output,
+        ))
     }
 
     pub fn terminate(mut self) -> io::Result<ProcessExit> {
-        self.0.terminate()
+        let result = self.group.terminate();
+        drop(self._sandbox_guard.take());
+        result
     }
 
     /// Observe the leader without reaping it, so remaining group members
     /// can still be safely terminated on completion, timeout, or drop.
     pub fn leader_exited(&mut self) -> io::Result<bool> {
-        self.0.leader_exited()
+        self.group.leader_exited()
     }
 }
 

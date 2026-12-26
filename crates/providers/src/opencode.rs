@@ -10,8 +10,20 @@ pub use turn::{
     build_session_prompt_bytes, build_session_prompt_request, seal_session_prompt_manifest,
 };
 
-use std::{path::Path, process::Command};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
+use arma_runtime::{
+    paths::ProjectRoot,
+    permissions::{self, PermissionPolicy, Subject},
+    sandbox::{
+        self, NativeAgentKind, NativeAgentLaunch, NativeContainment, NativeWorkspaceAccess,
+        SandboxError,
+    },
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -28,6 +40,8 @@ const SUPPORTED_RELEASES: &[&str] = &["2.4.2", "2.4.3", "2.4.4"];
 pub enum OpenCodeError {
     #[error(transparent)]
     Transport(#[from] TransportError),
+    #[error(transparent)]
+    Sandbox(#[from] SandboxError),
     #[error("OpenCode requires an explicit absolute account HOME")]
     AccountHome,
     #[error("OpenCode requires an explicit absolute UTF-8 workspace directory")]
@@ -46,6 +60,17 @@ pub enum OpenCodeError {
     AuthenticationRequired,
     #[error("OpenCode rejected the ACP request (code {0})")]
     Rejected(i64),
+}
+
+/// Launch parameters for a host-sandboxed OpenCode ACP subprocess.
+pub struct OpenCodeConfinedLaunch<'a> {
+    pub executable: &'a Path,
+    pub extra_args: &'a [String],
+    pub account_home: &'a Path,
+    pub workspace_access: NativeWorkspaceAccess,
+    pub requires_network: bool,
+    pub extra_env: &'a [(&'a str, &'a OsStr)],
+    pub limits: TransportLimits,
 }
 
 #[derive(Deserialize)]
@@ -89,9 +114,27 @@ pub struct OpenCodeClient {
     connection: Connection,
     initialization: Initialization,
     workspace: String,
+    account_home: PathBuf,
+    containment: Option<NativeContainment>,
 }
 
 impl OpenCodeClient {
+    /// Build the exact command authorized in `Grants::execute` for
+    /// [`Self::connect_confined`].
+    pub fn launch_command(
+        executable: &Path,
+        workspace: &Path,
+        extra_args: &[String],
+    ) -> permissions::Command {
+        let mut args = extra_args.to_vec();
+        args.push("acp".into());
+        permissions::Command {
+            executable: executable.to_path_buf(),
+            working_dir: workspace.to_path_buf(),
+            args,
+        }
+    }
+
     /// Append the ACP subcommand to an authorized OpenCode launch command.
     /// Supply the account's HOME, any approved environment overrides and the
     /// workspace explicitly. The transport clears the inherited environment.
@@ -99,14 +142,13 @@ impl OpenCodeClient {
         mut command: Command,
         limits: TransportLimits,
     ) -> Result<Self, OpenCodeError> {
-        if !command
+        let account_home = command
             .get_envs()
             .find(|(name, _)| *name == "HOME")
             .and_then(|(_, home)| home)
-            .is_some_and(|home| Path::new(home).is_absolute())
-        {
-            return Err(OpenCodeError::AccountHome);
-        }
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .ok_or(OpenCodeError::AccountHome)?;
         let workspace = command
             .get_current_dir()
             .filter(|path| path.is_absolute())
@@ -115,6 +157,65 @@ impl OpenCodeClient {
             .to_owned();
         command.arg("acp");
         let transport = ProcessTransport::spawn(command, ProcessFormat::JsonRpc, limits)?;
+        Self::initialize_transport(transport, limits, workspace, account_home, None).await
+    }
+
+    /// Launch OpenCode ACP strictly inside Arma's verified host OS sandbox,
+    /// enforcing workspace isolation, disjoint `HOME`, optional scoped network
+    /// egress, and unforgeable [`NativeContainment`] proof.
+    pub async fn connect_confined(
+        launch: &OpenCodeConfinedLaunch<'_>,
+        root: &ProjectRoot,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<Self, OpenCodeError> {
+        if !launch.account_home.is_absolute() {
+            return Err(OpenCodeError::AccountHome);
+        }
+        let workspace = root
+            .path()
+            .to_str()
+            .ok_or(OpenCodeError::Workspace)?
+            .to_owned();
+        let command = Self::launch_command(launch.executable, root.path(), launch.extra_args);
+        let launched = sandbox::spawn_native_agent(
+            &NativeAgentLaunch {
+                agent: NativeAgentKind::OpenCode,
+                command: &command,
+                account_home: launch.account_home,
+                workspace_access: launch.workspace_access,
+                requires_network: launch.requires_network,
+                extra_env: launch.extra_env,
+            },
+            root,
+            policy,
+            subject,
+        )?;
+        let account_home = launched.containment.account_home().to_path_buf();
+        let transport = ProcessTransport::from_piped(
+            launched.process,
+            launched.stdin,
+            launched.stdout,
+            ProcessFormat::JsonRpc,
+            launch.limits,
+        )?;
+        Self::initialize_transport(
+            transport,
+            launch.limits,
+            workspace,
+            account_home,
+            Some(launched.containment),
+        )
+        .await
+    }
+
+    async fn initialize_transport(
+        transport: ProcessTransport,
+        limits: TransportLimits,
+        workspace: String,
+        account_home: PathBuf,
+        containment: Option<NativeContainment>,
+    ) -> Result<Self, OpenCodeError> {
         let mut connection = Connection {
             transport: Some(transport),
             next_id: 1,
@@ -138,11 +239,25 @@ impl OpenCodeClient {
             connection,
             initialization,
             workspace,
+            account_home,
+            containment,
         })
     }
 
     pub fn initialization(&self) -> &Initialization {
         &self.initialization
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    pub fn account_home(&self) -> &Path {
+        &self.account_home
+    }
+
+    pub fn containment(&self) -> Option<&NativeContainment> {
+        self.containment.as_ref()
     }
 
     pub async fn open_session(&mut self) -> Result<Session, OpenCodeError> {

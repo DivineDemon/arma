@@ -504,3 +504,309 @@ async fn selection_checks_catalog_and_pins_next_turn_effort_on_same_thread() {
         }
     ));
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn confined_codex_adapter_executes_without_fixture_bypass_and_blocks_mode_escalation() {
+    use crate::codex::auth::CodexConfinedLaunch;
+    use arma_domain::{LeaseId, ProjectId};
+    use arma_runtime::{
+        paths::ProjectRoot,
+        permissions::{Grants, PermissionPolicy, Subject},
+    };
+    use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let other_workspace = base.join("other_workspace");
+    let account_home = base.join("codex_home");
+    let bin_dir = base.join("bin");
+    for dir in [
+        project.join(".git"),
+        project.join(".arma"),
+        other_workspace.clone(),
+        account_home.clone(),
+        bin_dir.clone(),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+    }
+    fs::set_permissions(&account_home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(project.join("allowed.txt"), b"codex-workspace\n").unwrap();
+    fs::write(project.join(".env"), b"CODEX_ENV_SECRET=1\n").unwrap();
+    fs::write(project.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(project.join(".arma/journal"), b"private\n").unwrap();
+    let outside = base.join("outside_secret");
+    fs::write(&outside, b"OUTSIDE_SECRET\n").unwrap();
+
+    let fake_codex = bin_dir.join("fake-codex");
+    fs::write(
+        &fake_codex,
+        format!(
+            r#"#!/bin/sh
+set -e
+mode="$1"
+outside="$2"
+shift 2
+[ "$1" = "app-server" ] && [ "$2" = "--listen" ] && [ "$3" = "stdio://" ] || exit 10
+[ -n "$CODEX_HOME" ] || exit 11
+
+# Verify host OS containment inside the live Codex subprocess
+[ "$(cat allowed.txt)" = "codex-workspace" ] || exit 12
+for forbidden in .env .git/HEAD .arma/journal "$outside"; do
+    if cat "$forbidden" >/dev/null 2>&1; then exit 13; fi
+    if (printf leaked > "$forbidden") 2>/dev/null; then exit 14; fi
+done
+printf 'codex-state-%s' "$mode" > "$CODEX_HOME/state-$mode"
+if [ "$mode" = "ro" ]; then
+    if (printf bad > allowed.txt) 2>/dev/null; then exit 15; fi
+    if (printf bad > ro_escape.txt) 2>/dev/null; then exit 16; fi
+else
+    printf 'codex-edited\n' > allowed.txt
+    printf 'codex-created\n' > created.txt
+fi
+
+IFS= read -r init_line || exit 20
+printf '{{"id":1,"result":{{"userAgent":"arma/0.173.0 (confined)","codexHome":"%s","platformFamily":"unix","platformOs":"linux"}}}}\n' "$CODEX_HOME"
+IFS= read -r inited && [ "$inited" = '{{"method":"initialized"}}' ] || exit 21
+exchange() {{
+    IFS= read -r line && [ "$line" = "$1" ] || exit 22
+    shift
+    printf '%s\n' "$@"
+}}
+{CATALOG}
+IFS= read -r start || exit 23
+if [ "$mode" = "ro" ]; then
+    printf '{{"id":5,"result":{{"thread":{{"id":"thread-confined"}},"cwd":"%s","approvalPolicy":"never","modelProvider":"openai","model":"fixture-model","sandbox":{{"type":"readOnly","networkAccess":false}}}}}}\n' "$PWD"
+else
+    printf '{{"id":5,"result":{{"thread":{{"id":"thread-confined"}},"cwd":"%s","approvalPolicy":"never","modelProvider":"openai","model":"fixture-model","sandbox":{{"type":"workspaceWrite","networkAccess":false}}}}}}\n' "$PWD"
+fi
+IFS= read -r turn || exit 24
+printf '{{"id":6,"result":{{"turn":{{"id":"turn-confined","status":"inProgress"}}}}}}\n'
+printf '{{"method":"turn/completed","params":{{"threadId":"thread-confined","turn":{{"id":"turn-confined","status":"completed"}}}}}}\n'
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, &project, vec![]).unwrap();
+    let limits = TransportLimits {
+        frame_bytes: NonZeroUsize::new(8192).unwrap(),
+        timeout: Duration::from_secs(5),
+    };
+    let accepted = [ProtocolVersion("0.173.0".into())];
+
+    // 1. ReadOnly confined Codex execution (fixture_execution = false!)
+    let acct = account();
+    let ro_args = vec!["ro".into(), outside.to_string_lossy().into_owned()];
+    let ro_cmd = CodexAccountConnection::launch_command(&fake_codex, root.path(), &ro_args);
+    let ro_policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![ro_cmd],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ro_client = CodexAccountConnection::connect_confined(
+        &CodexConfinedLaunch {
+            account_id: acct.id,
+            executable: &fake_codex,
+            extra_args: &ro_args,
+            account_home: &account_home,
+            workspace_mode: WorkspaceMode::ReadOnly,
+            requires_network: false,
+            extra_env: &[],
+            limits,
+            accepted: &accepted,
+        },
+        &root,
+        &ro_policy,
+        subject,
+    )
+    .await
+    .unwrap();
+    assert!(ro_client.containment().is_some());
+
+    // Escalating a ReadOnly-confined connection to WorkspaceWrite MUST fail closed!
+    let mut ro_adapter = CodexAdapter::new(
+        acct.clone(),
+        ro_client,
+        root.path().to_path_buf(),
+        Duration::from_secs(5),
+    )
+    .unwrap()
+    .with_execution_profile(CodexExecutionProfile {
+        workspace: WorkspaceMode::WorkspaceWrite,
+        authorized_routes: [route(&acct)].into(),
+    });
+    assert!(!ro_adapter.fixture_execution);
+    assert!(matches!(
+        ro_adapter.open_session(session(SessionId::generate())).await,
+        Err(AdapterError::Provider(failure)) if failure.kind == FailureKind::PolicyDenied
+    ));
+
+    // Matching ReadOnly profile executes live without fixture_execution bypass!
+    ro_adapter = ro_adapter.with_execution_profile(CodexExecutionProfile {
+        workspace: WorkspaceMode::ReadOnly,
+        authorized_routes: [route(&acct)].into(),
+    });
+    let opened = ro_adapter
+        .open_session(session(SessionId::generate()))
+        .await
+        .unwrap();
+    let events: Vec<_> = ro_adapter
+        .stream_turn(turn(opened.id))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(matches!(
+        events.last().unwrap().as_ref().unwrap().payload,
+        ProviderEventPayload::Finished {
+            reason: FinishReason::Stop
+        }
+    ));
+    assert_eq!(
+        fs::read(project.join("allowed.txt")).unwrap(),
+        b"codex-workspace\n"
+    );
+    assert_eq!(
+        fs::read(account_home.join("state-ro")).unwrap(),
+        b"codex-state-ro"
+    );
+
+    // 2. WorkspaceWrite confined Codex execution (fixture_execution = false!)
+    let rw_args = vec!["rw".into(), outside.to_string_lossy().into_owned()];
+    let rw_cmd = CodexAccountConnection::launch_command(&fake_codex, root.path(), &rw_args);
+    let rw_policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![rw_cmd],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![root.path().to_path_buf(), account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rw_client = CodexAccountConnection::connect_confined(
+        &CodexConfinedLaunch {
+            account_id: acct.id,
+            executable: &fake_codex,
+            extra_args: &rw_args,
+            account_home: &account_home,
+            workspace_mode: WorkspaceMode::WorkspaceWrite,
+            requires_network: false,
+            extra_env: &[],
+            limits,
+            accepted: &accepted,
+        },
+        &root,
+        &rw_policy,
+        subject,
+    )
+    .await
+    .unwrap();
+    let rw_adapter = CodexAdapter::new(
+        acct.clone(),
+        rw_client,
+        root.path().to_path_buf(),
+        Duration::from_secs(5),
+    )
+    .unwrap()
+    .with_execution_profile(CodexExecutionProfile {
+        workspace: WorkspaceMode::WorkspaceWrite,
+        authorized_routes: [route(&acct)].into(),
+    });
+    let opened_rw = rw_adapter
+        .open_session(session(SessionId::generate()))
+        .await
+        .unwrap();
+    let events_rw: Vec<_> = rw_adapter
+        .stream_turn(turn(opened_rw.id))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(matches!(
+        events_rw.last().unwrap().as_ref().unwrap().payload,
+        ProviderEventPayload::Finished {
+            reason: FinishReason::Stop
+        }
+    ));
+    assert_eq!(
+        fs::read(project.join("allowed.txt")).unwrap(),
+        b"codex-edited\n"
+    );
+    assert_eq!(
+        fs::read(project.join("created.txt")).unwrap(),
+        b"codex-created\n"
+    );
+    assert_eq!(
+        fs::read(project.join(".env")).unwrap(),
+        b"CODEX_ENV_SECRET=1\n"
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"OUTSIDE_SECRET\n");
+
+    // 3. Binding a confined connection to a different workspace MUST fail closed!
+    fs::write(project.join("allowed.txt"), b"codex-workspace\n").unwrap();
+    let mismatch_cmd = CodexAccountConnection::launch_command(&fake_codex, root.path(), &ro_args);
+    let mismatch_policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![mismatch_cmd],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mismatch_client = CodexAccountConnection::connect_confined(
+        &CodexConfinedLaunch {
+            account_id: acct.id,
+            executable: &fake_codex,
+            extra_args: &ro_args,
+            account_home: &account_home,
+            workspace_mode: WorkspaceMode::ReadOnly,
+            requires_network: false,
+            extra_env: &[],
+            limits,
+            accepted: &accepted,
+        },
+        &root,
+        &mismatch_policy,
+        subject,
+    )
+    .await
+    .unwrap();
+    let mismatch_adapter = CodexAdapter::new(
+        acct.clone(),
+        mismatch_client,
+        other_workspace,
+        Duration::from_secs(5),
+    )
+    .unwrap()
+    .with_execution_profile(CodexExecutionProfile {
+        workspace: WorkspaceMode::ReadOnly,
+        authorized_routes: [route(&acct)].into(),
+    });
+    assert!(matches!(
+        mismatch_adapter
+            .open_session(session(SessionId::generate()))
+            .await,
+        Err(AdapterError::Provider(failure)) if failure.kind == FailureKind::PolicyDenied
+    ));
+}
