@@ -60,6 +60,7 @@ pub(crate) struct SeatbeltPlan {
     pub(crate) excluded_roots: Vec<PathBuf>,
     pub(crate) worker_slot: Option<WorkerSlotDirs>,
     pub(crate) requires_network: bool,
+    pub(crate) proxy_port: Option<u16>,
     pub(crate) extra_tool_exec_dirs: Vec<PathBuf>,
     pub(crate) extra_tool_exec_files: Vec<PathBuf>,
     pub(crate) extra_tool_read_dirs: Vec<PathBuf>,
@@ -134,11 +135,21 @@ pub(crate) fn sbpl_regex_literal(text: &str) -> Result<String, SandboxError> {
 /// 5. Active worker slot `$HOME` and `$TMPDIR` (when allocated)
 /// 6. Trailing explicit `(deny ...)` overrides for `.git`, `.arma`, custom
 ///    excluded paths, masked protected entries inside scoped dirs, secret
-///    filename patterns, `$CARGO_HOME/credentials*`, and `(deny network*)`.
+///    filename patterns, `$CARGO_HOME/credentials*`, and final network lock
+///    (`(deny network*)`, followed solely by `(allow network-outbound (remote tcp "localhost:<port>"))`
+///    when a verified host egress proxy is bound).
 pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, SandboxError> {
-    if plan.requires_network {
-        return Err(SandboxError::NetworkUnavailable);
-    }
+    let active_proxy_port = if plan.requires_network {
+        let port = plan.proxy_port.ok_or(SandboxError::NetworkUnavailable)?;
+        if port == 0 {
+            return Err(SandboxError::NetworkUnavailable);
+        }
+        Some(port)
+    } else if plan.proxy_port.is_some() {
+        return Err(SandboxError::UnsupportedScope);
+    } else {
+        None
+    };
     let mut profile = String::with_capacity(4096);
     profile.push_str(
         "(version 1)\n\
@@ -155,6 +166,12 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
 (allow file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/dtracehelper\"))\n\
 (allow file-read-metadata (literal \"/dev\") (literal \"/private\") (literal \"/private/var\") (literal \"/private/tmp\") (literal \"/tmp\") (literal \"/var\"))\n",
     );
+    if active_proxy_port.is_some() {
+        profile.push_str(
+            "(allow file-read-metadata (literal \"/etc\") (literal \"/etc/ssl\") (literal \"/private/etc\") (literal \"/private/etc/ssl\"))\n\
+(allow file-read* (subpath \"/private/etc/ssl/certs\") (literal \"/private/etc/ssl/cert.pem\") (literal \"/private/etc/ssl/openssl.cnf\") (literal \"/System/Library/Keychains/SystemRootCertificates.keychain\"))\n",
+        );
+    }
 
     // Working directory traversal metadata.
     let cwd_lit = sbpl_string_literal(&plan.working_dir)?;
@@ -385,8 +402,7 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
     )
     .expect("String write");
 
-    // Never allow reading/writing Cargo publish credentials even when cargo
-    // registry/bin directories are mounted read-only.
+    // Never allow reading/writing Cargo publish credentials or host TLS private keys.
     for cred in &plan.cargo_home_denied_creds {
         let lit = sbpl_string_literal(cred)?;
         writeln!(
@@ -395,9 +411,20 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
         )
         .expect("String write");
     }
+    profile.push_str(
+        "(deny file-read* file-write* process-exec (subpath \"/private/etc/ssl/private\") (literal \"/private/etc/ssl/private\"))\n",
+    );
 
-    // Re-assert offline network denial as the final rule.
+    // Re-assert full network denial, then (when scoped network is active) open
+    // ONLY outbound TCP to the host-side allowlisting proxy on `localhost:<port>`.
     profile.push_str("(deny network*)\n");
+    if let Some(port) = active_proxy_port {
+        writeln!(
+            profile,
+            "(allow network-outbound (remote tcp \"localhost:{port}\"))"
+        )
+        .expect("String write");
+    }
     Ok(profile)
 }
 
@@ -605,6 +632,7 @@ pub(crate) fn build_seatbelt_plan(
         excluded_roots: ctx.excluded_roots.to_vec(),
         worker_slot: ctx.worker_slot.cloned(),
         requires_network: ctx.requires_network,
+        proxy_port: ctx.net_proxy.map(|p| p.client_proxy_port),
         extra_tool_exec_dirs: extra_exec,
         extra_tool_exec_files: extra_exec_files,
         extra_tool_read_dirs: extra_read,
@@ -1001,6 +1029,7 @@ exit 0
         excluded_roots: &[],
         worker_slot: None,
         requires_network: false,
+        net_proxy: None,
         resources: ResourceLimits::for_limits(limits, ToolProfile::Bash),
     };
     let prepared = prepare_launch(&command, &ctx)?;
@@ -1204,6 +1233,12 @@ mod tests {
             "regex" => {
                 matches!(items.get(1), Some(SExpr::Regex(re)) if posix_ere_matches(re, path))
             }
+            "remote" => match (items.get(1), items.get(2)) {
+                (Some(SExpr::Atom(proto)), Some(SExpr::Str(addr))) => {
+                    path == format!("{proto}:{addr}")
+                }
+                _ => false,
+            },
             "require-all" => items[1..].iter().all(|sub| filter_matches(sub, path)),
             "require-any" => items[1..].iter().any(|sub| filter_matches(sub, path)),
             "require-not" => items.get(1).is_some_and(|sub| !filter_matches(sub, path)),
@@ -1300,6 +1335,7 @@ mod tests {
                 tmp: PathBuf::from("/tmp/slots/lease-1/tmp"),
             }),
             requires_network: false,
+            proxy_port: None,
             extra_tool_exec_dirs: match tool_profile {
                 ToolProfile::Bash => vec![],
                 ToolProfile::Git => vec![PathBuf::from("/usr/lib/git-core")],
@@ -1619,6 +1655,7 @@ mod tests {
             excluded_roots: &[],
             worker_slot: None,
             requires_network: false,
+            net_proxy: None,
             resources: ResourceLimits::for_limits(
                 crate::subprocess::Limits {
                     timeout: std::time::Duration::from_secs(5),
@@ -1645,6 +1682,68 @@ mod tests {
         assert!(profile_contents.contains("f_119.txt"));
         drop(prepared);
         assert!(!stage_path.exists(), "SeatbeltGuard leaked temp stage dir");
+    }
+
+    #[test]
+    fn seatbelt_scoped_network_allows_only_localhost_proxy_tcp_and_protects_ssl_private() {
+        let mut plan = sample_plan(ToolProfile::Python3);
+        plan.requires_network = true;
+        plan.proxy_port = None;
+        // Missing proxy_port when requires_network == true must fail closed!
+        assert!(matches!(
+            render_seatbelt_profile(&plan),
+            Err(SandboxError::NetworkUnavailable)
+        ));
+
+        plan.proxy_port = Some(39128);
+        let rendered = render_seatbelt_profile(&plan).unwrap();
+        let ast = parse_sbpl(&rendered).unwrap();
+
+        // ONLY outbound TCP to localhost:39128 is allowed!
+        assert!(evaluate_sbpl(
+            &ast,
+            "network-outbound",
+            "tcp:localhost:39128"
+        ));
+        assert!(!evaluate_sbpl(
+            &ast,
+            "network-outbound",
+            "tcp:localhost:8080"
+        ));
+        assert!(!evaluate_sbpl(&ast, "network-outbound", "tcp:*:443"));
+        assert!(!evaluate_sbpl(
+            &ast,
+            "network-outbound",
+            "udp:localhost:39128"
+        ));
+        assert!(!evaluate_sbpl(
+            &ast,
+            "network-inbound",
+            "tcp:localhost:39128"
+        ));
+        assert!(!evaluate_sbpl(&ast, "network-bind", "tcp:localhost:39128"));
+
+        // Public CA bundles are readable while /private/etc/ssl/private is strictly denied.
+        assert!(evaluate_sbpl(
+            &ast,
+            "file-read-data",
+            "/private/etc/ssl/cert.pem"
+        ));
+        assert!(evaluate_sbpl(
+            &ast,
+            "file-read-data",
+            "/System/Library/Keychains/SystemRootCertificates.keychain"
+        ));
+        assert!(!evaluate_sbpl(
+            &ast,
+            "file-read-data",
+            "/private/etc/ssl/private/server.key"
+        ));
+        assert!(!evaluate_sbpl(
+            &ast,
+            "file-read-data",
+            "/Users/owner/Library/Keychains/login.keychain-db"
+        ));
     }
 
     #[test]

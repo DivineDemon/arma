@@ -55,7 +55,7 @@ pub enum DataClass {
     ProjectPrivate,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkAccess {
     pub protocol: NetworkProtocol,
@@ -208,6 +208,27 @@ impl PermissionPolicy {
         }
         Ok(())
     }
+
+    /// Return the exact intersection of valid [`NetworkAccess`] rules permitted
+    /// across every restriction layer for `active`.
+    pub fn effective_network_grants(&self, active: Subject) -> Result<Vec<NetworkAccess>, Denial> {
+        if active != self.subject {
+            return Err(Denial::SubjectMismatch);
+        }
+        let Some((base, rest)) = self.allowlists.split_first() else {
+            return Ok(Vec::new());
+        };
+        let mut effective = Vec::new();
+        for grant in &base.network {
+            if grant.is_valid()
+                && rest.iter().all(|scope| scope.network.contains(grant))
+                && !effective.contains(grant)
+            {
+                effective.push(grant.clone());
+            }
+        }
+        Ok(effective)
+    }
 }
 
 impl Grants {
@@ -305,26 +326,29 @@ impl Command {
 }
 
 impl NetworkAccess {
-    fn is_valid(&self) -> bool {
-        if let Ok(address) = self.host.parse::<IpAddr>() {
-            return address.to_string() == self.host;
-        }
-        self.host.len() <= 253
-            && self
-                .host
-                .rsplit('.')
-                .next()
-                .is_some_and(|label| label.as_bytes().first().is_some_and(u8::is_ascii_lowercase))
-            && self.host.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
+    pub(crate) fn is_valid(&self) -> bool {
+        is_valid_network_host(&self.host)
     }
+}
+
+pub(crate) fn is_valid_network_host(host: &str) -> bool {
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return address.to_string() == host;
+    }
+    host.len() <= 253
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|label| label.as_bytes().first().is_some_and(u8::is_ascii_lowercase))
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 impl Tool {

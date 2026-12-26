@@ -433,3 +433,68 @@ fn grant_configuration_is_strict_and_validated_before_use() {
         Err(PolicyError::InvalidGrant(Operation::Write))
     ));
 }
+
+#[test]
+fn effective_network_grants_narrows_across_restrictions_and_checks_subject() {
+    let owner = subject();
+    let fetch_a = docs_fetch();
+    let fetch_b = NetworkAccess {
+        protocol: NetworkProtocol::Http,
+        host: "127.0.0.1".into(),
+        port: 8080.try_into().unwrap(),
+        operation: NetworkOperation::Fetch,
+        data: DataClass::Public,
+    };
+    let send_c = NetworkAccess {
+        protocol: NetworkProtocol::Https,
+        host: "api.example.test".into(),
+        port: 443.try_into().unwrap(),
+        operation: NetworkOperation::Send,
+        data: DataClass::ProjectPrivate,
+    };
+    let ungranted_d = NetworkAccess {
+        protocol: NetworkProtocol::Https,
+        host: "evil.example.test".into(),
+        port: 443.try_into().unwrap(),
+        operation: NetworkOperation::Fetch,
+        data: DataClass::Public,
+    };
+
+    let base = policy(
+        owner,
+        Grants {
+            network: vec![fetch_a.clone(), fetch_b.clone(), send_c.clone()],
+            ..Grants::default()
+        },
+    );
+    assert_eq!(base.effective_network_grants(owner).unwrap().len(), 3);
+
+    let narrowed_once = base
+        .restrict(Grants {
+            network: vec![fetch_a, fetch_b.clone(), ungranted_d],
+            ..Grants::default()
+        })
+        .unwrap();
+    assert_eq!(
+        narrowed_once.effective_network_grants(owner).unwrap().len(),
+        2
+    );
+
+    let narrowed_twice = narrowed_once
+        .restrict(Grants {
+            network: vec![fetch_b.clone(), send_c],
+            ..Grants::default()
+        })
+        .unwrap();
+    let final_grants = narrowed_twice.effective_network_grants(owner).unwrap();
+    assert_eq!(final_grants, vec![fetch_b]);
+
+    let wrong_subject = Subject {
+        lease_id: LeaseId::generate(),
+        ..owner
+    };
+    assert_eq!(
+        narrowed_twice.effective_network_grants(wrong_subject),
+        Err(Denial::SubjectMismatch)
+    );
+}

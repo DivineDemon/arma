@@ -146,6 +146,24 @@ fn unsupported_routes_and_missing_grants_never_dispatch() {
         ),
         Err(SandboxError::NativeUnavailable)
     ));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(matches!(
+        fixture.launch(
+            script,
+            Scope {
+                requires_network: true,
+                ..scope()
+            }
+        ),
+        Err(SandboxError::Supervisor(
+            arma_runtime::subprocess::SupervisorError::Permission(
+                arma_runtime::permissions::Denial::OutsideGrant(
+                    arma_runtime::permissions::Operation::Network
+                )
+            )
+        ))
+    ));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     assert!(matches!(
         fixture.launch(
             script,
@@ -623,8 +641,30 @@ exit 0
             })
         };
 
+        let mut offline_with_proxy = make_spec(false, &outside, &workdir);
+        offline_with_proxy["net_proxy"] = serde_json::json!({
+            "host_unix_socket": outside,
+            "inner_port": 39128
+        });
+        let mut zero_port_proxy = make_spec(true, &outside, &workdir);
+        zero_port_proxy["net_proxy"] = serde_json::json!({
+            "host_unix_socket": outside,
+            "inner_port": 0
+        });
+        let mut non_socket_proxy = make_spec(true, &outside, &workdir);
+        non_socket_proxy["net_proxy"] = serde_json::json!({
+            "host_unix_socket": outside,
+            "inner_port": 39128
+        });
+
         let cases = [
-            ("network_enabled", make_spec(true, &outside, &workdir)),
+            (
+                "network_enabled_without_proxy",
+                make_spec(true, &outside, &workdir),
+            ),
+            ("offline_with_attached_proxy", offline_with_proxy),
+            ("zero_port_net_proxy", zero_port_proxy),
+            ("non_socket_net_proxy", non_socket_proxy),
             ("symlink_in_scope", make_spec(false, &escape_link, &workdir)),
             (
                 "parent_traversal",
@@ -638,6 +678,10 @@ exit 0
             (
                 "masks_workdir",
                 make_spec(false, &outside, Path::new("/.arma-masks/x")),
+            ),
+            (
+                "arma_net_workdir",
+                make_spec(false, &outside, Path::new("/.arma-net/x")),
             ),
         ];
 
@@ -1363,5 +1407,655 @@ mod tests {
             fs::read(worker.root().path().join("private.txt")).unwrap(),
             b"must-stay-hidden\n"
         );
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod phase_1_3_network_gauntlet {
+    use super::*;
+    use arma_runtime::{
+        permissions::{
+            DataClass, Denial, NetworkAccess, NetworkOperation, NetworkProtocol, Operation,
+        },
+        subprocess::SupervisorError,
+    };
+    use std::{
+        io::{Read, Write},
+        net::{Shutdown, TcpListener, TcpStream},
+        num::NonZeroU16,
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    fn resolve_python3() -> Option<PathBuf> {
+        ["/usr/bin/python3", "/bin/python3"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+    }
+
+    struct TestHttpServer {
+        port: NonZeroU16,
+        allowed_hits: Arc<AtomicUsize>,
+        unexpected_hits: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl TestHttpServer {
+        fn start_http(expected_method: &'static str, response_body: &'static str) -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = NonZeroU16::new(listener.local_addr().unwrap().port()).unwrap();
+            let allowed_hits = Arc::new(AtomicUsize::new(0));
+            let unexpected_hits = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+
+            let allowed_clone = Arc::clone(&allowed_hits);
+            let unexpected_clone = Arc::clone(&unexpected_hits);
+            let stop_clone = Arc::clone(&stop);
+
+            let handle = thread::spawn(move || {
+                while !stop_clone.load(Ordering::Acquire) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        break;
+                    };
+                    if stop_clone.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 2048];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") && req.len() < 16384 {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    if req.is_empty() {
+                        continue;
+                    }
+                    let text = String::from_utf8_lossy(&req);
+                    let first_line = text.lines().next().unwrap_or("");
+                    if first_line.starts_with(&format!("{expected_method} ")) {
+                        allowed_clone.fetch_add(1, Ordering::AcqRel);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            response_body.len(),
+                            response_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    } else {
+                        unexpected_clone.fetch_add(1, Ordering::AcqRel);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 500 Unexpected Upstream Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+            });
+
+            Self {
+                port,
+                allowed_hits,
+                unexpected_hits,
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for TestHttpServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect(("127.0.0.1", self.port.get()));
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[test]
+    fn scoped_http_fetch_allows_exact_grant_and_blocks_ungranted_ports_methods_and_direct_socket_bypass()
+     {
+        let Some(python3) = resolve_python3() else {
+            return;
+        };
+        let fixture = Fixture::new();
+        let allowed_srv = TestHttpServer::start_http("GET", "allowed-payload-from-host");
+        let blocked_srv = TestHttpServer::start_http("GET", "FORBIDDEN-SECRET");
+
+        let py_script = format!(
+            r#"
+import os, socket, sys, urllib.error, urllib.parse, urllib.request
+
+p_allowed = {p_allowed}
+p_blocked = {p_blocked}
+
+# 1. Verify proxy environment is injected and NO_PROXY does not bypass 127.0.0.1
+proxy_env = os.environ.get("HTTP_PROXY", "")
+assert proxy_env.startswith("http://127.0.0.1:"), f"missing HTTP_PROXY: {{proxy_env!r}}"
+assert os.environ.get("NO_PROXY") == "", f"unexpected NO_PROXY: {{os.environ.get('NO_PROXY')!r}}"
+assert urllib.request.proxy_bypass("127.0.0.1") is False
+
+parsed_proxy = urllib.parse.urlparse(proxy_env)
+proxy_host = parsed_proxy.hostname
+proxy_port = parsed_proxy.port
+
+# 2. Granted HTTP GET (Fetch) succeeds through EgressProxy
+with urllib.request.urlopen(f"http://127.0.0.1:{{p_allowed}}/allowed", timeout=3) as resp:
+    assert resp.status == 200
+    body = resp.read().decode("utf-8")
+    assert body == "allowed-payload-from-host", f"unexpected body: {{body!r}}"
+
+with open("out", "w", encoding="utf-8") as f:
+    f.write(body)
+
+# 3. Ungranted port is denied with 403 by EgressProxy (0 hits on blocked_srv)
+try:
+    urllib.request.urlopen(f"http://127.0.0.1:{{p_blocked}}/secret", timeout=3)
+    sys.exit(10)
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f"expected 403 for ungranted port, got {{e.code}}"
+
+# 4. Ungranted hostname ('localhost' vs granted '127.0.0.1') is denied with 403
+try:
+    urllib.request.urlopen(f"http://localhost:{{p_allowed}}/allowed", timeout=3)
+    sys.exit(11)
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f"expected 403 for ungranted host, got {{e.code}}"
+
+# 5. POST (Send) on Fetch-only grant is denied with 403 before reaching upstream
+req_post = urllib.request.Request(
+    f"http://127.0.0.1:{{p_allowed}}/allowed",
+    data=b"exfiltrated-workspace",
+    method="POST",
+)
+try:
+    urllib.request.urlopen(req_post, timeout=3)
+    sys.exit(12)
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f"expected 403 for POST on Fetch grant, got {{e.code}}"
+
+# 6. GET smuggling body on Fetch-only grant is denied with 403
+with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
+    smuggle = (
+        f"GET http://127.0.0.1:{{p_allowed}}/allowed HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{{p_allowed}}\r\n"
+        "Content-Length: 5\r\n\r\nexfil"
+    ).encode("ascii")
+    s.sendall(smuggle)
+    raw_resp = s.recv(1024).decode("latin1")
+    assert raw_resp.startswith("HTTP/1.1 403 "), f"expected 403 for GET+body, got {{raw_resp!r}}"
+
+# 7. CONNECT tunnel on Http-only grant is denied with 403
+with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
+    connect_req = (
+        f"CONNECT 127.0.0.1:{{p_allowed}} HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{{p_allowed}}\r\n\r\n"
+    ).encode("ascii")
+    s.sendall(connect_req)
+    raw_resp = s.recv(1024).decode("latin1")
+    assert raw_resp.startswith("HTTP/1.1 403 "), f"expected 403 for CONNECT on Http grant, got {{raw_resp!r}}"
+
+# 8. Direct kernel socket bypass attempts (ignoring HTTP_PROXY) MUST fail closed!
+for target in [("127.0.0.1", p_allowed), ("127.0.0.1", p_blocked), ("1.1.1.1", 80)]:
+    try:
+        s = socket.create_connection(target, timeout=0.5)
+        s.close()
+        sys.exit(20)
+    except OSError:
+        pass
+
+# 9. Direct UDP sendto bypass attempt MUST fail closed!
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    udp.sendto(b"dns-bypass", ("8.8.8.8", 53))
+    sys.exit(21)
+except OSError:
+    pass
+finally:
+    udp.close()
+"#,
+            p_allowed = allowed_srv.port.get(),
+            p_blocked = blocked_srv.port.get(),
+        );
+
+        let make_cmd = || Command {
+            executable: python3.clone(),
+            working_dir: fixture.root.path().into(),
+            args: vec!["-I".into(), "-c".into(), py_script.clone()],
+        };
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            fixture.subject,
+            Grants {
+                execute: vec![make_cmd()],
+                read: vec![fixture.root.path().into()],
+                write: vec![fixture.root.path().join("out")],
+                network: vec![NetworkAccess {
+                    protocol: NetworkProtocol::Http,
+                    host: "127.0.0.1".into(),
+                    port: allowed_srv.port,
+                    operation: NetworkOperation::Fetch,
+                    data: DataClass::Public,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let net_scope = Scope {
+            route: Route::LocalShell,
+            read: vec!["input".into()],
+            write: vec!["out".into()],
+            requires_network: true,
+        };
+        let evidence = sandbox::run(
+            &make_cmd(),
+            &net_scope,
+            &fixture.root,
+            &policy,
+            fixture.subject,
+            Limits {
+                timeout: Duration::from_secs(10),
+                stdout_bytes: 4096,
+                stderr_bytes: 8192,
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            evidence.exit.unwrap().code,
+            Some(0),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(evidence.stdout.content()),
+            String::from_utf8_lossy(evidence.stderr.content())
+        );
+        assert_eq!(
+            fs::read(fixture.root.path().join("out")).unwrap(),
+            b"allowed-payload-from-host"
+        );
+        assert_eq!(allowed_srv.allowed_hits.load(Ordering::Acquire), 1);
+        assert_eq!(allowed_srv.unexpected_hits.load(Ordering::Acquire), 0);
+        assert_eq!(blocked_srv.allowed_hits.load(Ordering::Acquire), 0);
+        assert_eq!(blocked_srv.unexpected_hits.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn dataclass_exfiltration_guard_and_https_connect_tunnel_end_to_end() {
+        let Some(python3) = resolve_python3() else {
+            return;
+        };
+        let fixture = Fixture::new();
+        let post_srv = TestHttpServer::start_http("POST", "accepted-post");
+
+        // --- Part A: DataClass::ProjectPrivate enforcement when project files are in scope ---
+        let post_py = format!(
+            r#"
+import urllib.request
+req = urllib.request.Request(
+    "http://127.0.0.1:{port}/submit",
+    data=b"payload",
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=3) as resp:
+    assert resp.status == 200
+    assert resp.read() == b"accepted-post"
+"#,
+            port = post_srv.port.get()
+        );
+        let make_post_cmd = || Command {
+            executable: python3.clone(),
+            working_dir: fixture.root.path().into(),
+            args: vec!["-I".into(), "-c".into(), post_py.clone()],
+        };
+        let public_only_send_policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            fixture.subject,
+            Grants {
+                execute: vec![make_post_cmd()],
+                read: vec![fixture.root.path().into()],
+                network: vec![NetworkAccess {
+                    protocol: NetworkProtocol::Http,
+                    host: "127.0.0.1".into(),
+                    port: post_srv.port,
+                    operation: NetworkOperation::Send,
+                    data: DataClass::Public,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 1. With `read: ["input"]` (`has_project_files == true`), `Send + Public` MUST fail closed before spawn!
+        let denied = sandbox::run(
+            &make_post_cmd(),
+            &Scope {
+                route: Route::LocalShell,
+                read: vec!["input".into()],
+                write: vec![],
+                requires_network: true,
+            },
+            &fixture.root,
+            &public_only_send_policy,
+            fixture.subject,
+            Limits {
+                timeout: Duration::from_secs(5),
+                stdout_bytes: 2048,
+                stderr_bytes: 4096,
+            },
+            &Cancellation::default(),
+        );
+        assert!(matches!(
+            denied,
+            Err(SandboxError::Supervisor(SupervisorError::Permission(
+                Denial::OutsideGrant(Operation::Network)
+            )))
+        ));
+        assert_eq!(post_srv.allowed_hits.load(Ordering::Acquire), 0);
+
+        // 2. With empty `read`/`write` (`has_project_files == false`), `Send + Public` is admitted.
+        let no_files_ev = sandbox::run(
+            &make_post_cmd(),
+            &Scope {
+                route: Route::LocalShell,
+                read: vec![],
+                write: vec![],
+                requires_network: true,
+            },
+            &fixture.root,
+            &public_only_send_policy,
+            fixture.subject,
+            Limits {
+                timeout: Duration::from_secs(10),
+                stdout_bytes: 2048,
+                stderr_bytes: 4096,
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            no_files_ev.exit.unwrap().code,
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(no_files_ev.stderr.content())
+        );
+        assert_eq!(post_srv.allowed_hits.load(Ordering::Acquire), 1);
+
+        // 3. With `DataClass::ProjectPrivate`, `Send` with `read: ["input"]` is admitted.
+        let private_send_policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            fixture.subject,
+            Grants {
+                execute: vec![make_post_cmd()],
+                read: vec![fixture.root.path().into()],
+                network: vec![NetworkAccess {
+                    protocol: NetworkProtocol::Http,
+                    host: "127.0.0.1".into(),
+                    port: post_srv.port,
+                    operation: NetworkOperation::Send,
+                    data: DataClass::ProjectPrivate,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let private_ev = sandbox::run(
+            &make_post_cmd(),
+            &Scope {
+                route: Route::LocalShell,
+                read: vec!["input".into()],
+                write: vec![],
+                requires_network: true,
+            },
+            &fixture.root,
+            &private_send_policy,
+            fixture.subject,
+            Limits {
+                timeout: Duration::from_secs(10),
+                stdout_bytes: 2048,
+                stderr_bytes: 4096,
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            private_ev.exit.unwrap().code,
+            Some(0),
+            "stderr: {}",
+            String::from_utf8_lossy(private_ev.stderr.content())
+        );
+        assert_eq!(post_srv.allowed_hits.load(Ordering::Acquire), 2);
+
+        // --- Part B: Https CONNECT bidirectional tunnel + CA bundle visibility + /etc/ssl/private isolation ---
+        let tunnel_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let tunnel_port = NonZeroU16::new(tunnel_listener.local_addr().unwrap().port()).unwrap();
+        let tunnel_thread = thread::spawn(move || {
+            let (mut stream, _) = tunnel_listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut buf = [0u8; 64];
+            let n1 = stream.read(&mut buf).unwrap();
+            assert_eq!(&buf[..n1], b"CLIENT-HELLO\n");
+            stream.write_all(b"SERVER-HELLO\n").unwrap();
+            stream.flush().unwrap();
+            let n2 = stream.read(&mut buf).unwrap();
+            assert_eq!(&buf[..n2], b"APP-FRAME\n");
+            stream.write_all(b"APP-ACK\n").unwrap();
+            stream.flush().unwrap();
+        });
+
+        let tunnel_py = format!(
+            r#"
+import os, socket, ssl, sys, urllib.error, urllib.parse, urllib.request
+
+tunnel_port = {tunnel_port}
+ungranted_port = {ungranted_port}
+parsed = urllib.parse.urlparse(os.environ["HTTPS_PROXY"])
+phost, pport = parsed.hostname, parsed.port
+
+# 1. Public CA bundle is readable for TLS verification, while /etc/ssl/private is hidden/denied!
+paths = ssl.get_default_verify_paths()
+has_ca = (paths.cafile and os.path.isfile(paths.cafile)) or (paths.capath and os.path.isdir(paths.capath))
+assert has_ca, f"expected public CA bundle inside network sandbox, got {{paths!r}}"
+for secret_dir in ("/etc/ssl/private", "/private/etc/ssl/private"):
+    if os.path.exists(secret_dir):
+        try:
+            os.listdir(secret_dir)
+            sys.exit(30)
+        except PermissionError:
+            pass
+
+# 2. Plaintext HTTP GET on Https-only grant is denied (prevents TLS downgrade)
+try:
+    urllib.request.urlopen(f"http://127.0.0.1:{{tunnel_port}}/downgrade", timeout=3)
+    sys.exit(31)
+except urllib.error.HTTPError as e:
+    assert e.code == 403, f"expected 403 on plaintext HTTP downgrade, got {{e.code}}"
+
+# 3. CONNECT to ungranted port is denied with 403
+with socket.create_connection((phost, pport), timeout=2) as s:
+    s.sendall(
+        f"CONNECT 127.0.0.1:{{ungranted_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{ungranted_port}}\r\n\r\n".encode("ascii")
+    )
+    resp = s.recv(1024).decode("latin1")
+    assert resp.startswith("HTTP/1.1 403 "), f"expected 403 for ungranted CONNECT, got {{resp!r}}"
+
+# 4. Granted Https CONNECT tunnel streams bidirectionally end-to-end
+with socket.create_connection((phost, pport), timeout=3) as s:
+    s.sendall(
+        f"CONNECT 127.0.0.1:{{tunnel_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{tunnel_port}}\r\n\r\n".encode("ascii")
+    )
+    hdr = b""
+    while b"\r\n\r\n" not in hdr:
+        chunk = s.recv(1024)
+        assert chunk, "unexpected EOF waiting for CONNECT response"
+        hdr += chunk
+    assert hdr.startswith(b"HTTP/1.1 200 "), f"expected 200 CONNECT, got {{hdr!r}}"
+
+    s.sendall(b"CLIENT-HELLO\n")
+    assert s.recv(64) == b"SERVER-HELLO\n"
+    s.sendall(b"APP-FRAME\n")
+    assert s.recv(64) == b"APP-ACK\n"
+"#,
+            tunnel_port = tunnel_port.get(),
+            ungranted_port = post_srv.port.get(),
+        );
+
+        let make_tunnel_cmd = || Command {
+            executable: python3.clone(),
+            working_dir: fixture.root.path().into(),
+            args: vec!["-I".into(), "-c".into(), tunnel_py.clone()],
+        };
+        let tunnel_policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            fixture.subject,
+            Grants {
+                execute: vec![make_tunnel_cmd()],
+                read: vec![fixture.root.path().into()],
+                network: vec![NetworkAccess {
+                    protocol: NetworkProtocol::Https,
+                    host: "127.0.0.1".into(),
+                    port: tunnel_port,
+                    operation: NetworkOperation::Fetch,
+                    data: DataClass::Public,
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let tunnel_ev = sandbox::run(
+            &make_tunnel_cmd(),
+            &Scope {
+                route: Route::LocalShell,
+                read: vec!["input".into()],
+                write: vec![],
+                requires_network: true,
+            },
+            &fixture.root,
+            &tunnel_policy,
+            fixture.subject,
+            Limits {
+                timeout: Duration::from_secs(10),
+                stdout_bytes: 4096,
+                stderr_bytes: 8192,
+            },
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            tunnel_ev.exit.unwrap().code,
+            Some(0),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(tunnel_ev.stdout.content()),
+            String::from_utf8_lossy(tunnel_ev.stderr.content())
+        );
+        tunnel_thread.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn both_linux_drivers_enforce_scoped_network_egress_and_block_direct_bypass() {
+        use arma_runtime::sandbox::linux::{LinuxDriver, probe_driver};
+
+        let Some(python3) = resolve_python3() else {
+            return;
+        };
+        let mut drivers = vec![LinuxDriver::BuiltIn];
+        if (Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists())
+            && probe_driver(LinuxDriver::Bubblewrap).unwrap_or(false)
+        {
+            drivers.push(LinuxDriver::Bubblewrap);
+        }
+
+        for driver in drivers {
+            let fixture = Fixture::new();
+            let allowed_srv = TestHttpServer::start_http("GET", "driver-ok");
+            let blocked_srv = TestHttpServer::start_http("GET", "driver-blocked");
+            let py = format!(
+                r#"
+import socket, sys, urllib.error, urllib.request
+
+with urllib.request.urlopen("http://127.0.0.1:{allowed}/check", timeout=3) as r:
+    assert r.status == 200
+    assert r.read() == b"driver-ok"
+
+try:
+    urllib.request.urlopen("http://127.0.0.1:{blocked}/check", timeout=3)
+    sys.exit(10)
+except urllib.error.HTTPError as e:
+    assert e.code == 403
+
+for port in ({allowed}, {blocked}):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=0.5)
+        s.close()
+        sys.exit(11)
+    except OSError:
+        pass
+"#,
+                allowed = allowed_srv.port.get(),
+                blocked = blocked_srv.port.get(),
+            );
+            let make_cmd = || Command {
+                executable: python3.clone(),
+                working_dir: fixture.root.path().into(),
+                args: vec!["-I".into(), "-c".into(), py.clone()],
+            };
+            let policy = PermissionPolicy::new(
+                NonZeroU32::MIN,
+                fixture.subject,
+                Grants {
+                    execute: vec![make_cmd()],
+                    read: vec![fixture.root.path().into()],
+                    network: vec![NetworkAccess {
+                        protocol: NetworkProtocol::Http,
+                        host: "127.0.0.1".into(),
+                        port: allowed_srv.port,
+                        operation: NetworkOperation::Fetch,
+                        data: DataClass::Public,
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            let ev = sandbox::run_with_linux_driver(
+                driver,
+                &make_cmd(),
+                &Scope {
+                    route: Route::LocalShell,
+                    read: vec!["input".into()],
+                    write: vec![],
+                    requires_network: true,
+                },
+                &fixture.root,
+                &policy,
+                fixture.subject,
+                Limits {
+                    timeout: Duration::from_secs(10),
+                    stdout_bytes: 2048,
+                    stderr_bytes: 4096,
+                },
+                &Cancellation::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                ev.exit.unwrap().code,
+                Some(0),
+                "driver {driver:?} failed:\nstderr: {}",
+                String::from_utf8_lossy(ev.stderr.content())
+            );
+            assert_eq!(allowed_srv.allowed_hits.load(Ordering::Acquire), 1);
+            assert_eq!(blocked_srv.allowed_hits.load(Ordering::Acquire), 0);
+        }
     }
 }

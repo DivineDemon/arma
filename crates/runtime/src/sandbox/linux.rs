@@ -41,12 +41,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::CStr,
+    ffi::{CStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
+    net::TcpListener,
     os::unix::{
         ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+        fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
         io::{AsRawFd, OwnedFd},
         process::ExitStatusExt,
     },
@@ -57,7 +58,7 @@ use std::{
 };
 
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus,
+    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus, NetPort,
     PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetError, RulesetStatus,
     Scope as LandlockScope,
 };
@@ -68,6 +69,7 @@ use rustix::{
         MountFlags, MountPropagationFlags, UnmountFlags, mount, mount_bind, mount_bind_recursive,
         mount_change, mount_remount, unmount,
     },
+    net::{AddressFamily, SocketFlags, SocketType, netdevice, socket_with},
     process::{
         Resource, Rlimit, Signal, chdir, getegid, geteuid, getrlimit, pivot_root,
         set_parent_process_death_signal, setrlimit,
@@ -89,13 +91,15 @@ use crate::{
     permissions,
     sandbox::{
         INTERNAL_LINUX_HELPER_ARG, LaunchContext, MaskedEntry, ResolvedScope, SandboxError,
-        ScopeKind, ToolProfile, WorkerSlotDirs,
+        ScopeKind, ToolProfile, WorkerSlotDirs, net_proxy,
     },
     subprocess::{Cancellation, Limits},
 };
 
 const STAGE2_ARG: &str = "--stage2";
 const SPEC_FILE_ARG: &str = "--spec-file";
+const NETNS_RELAY_ARG: &str = "--netns-relay";
+const SANDBOX_PROXY_SOCK_PATH: &str = "/.arma-net/proxy.sock";
 const MAX_SPEC_BYTES: usize = 1024 * 1024;
 const TMPFS_ROOT_OPTIONS: &CStr = c"size=32m,mode=0755";
 const MAX_SYMLINK_HOPS: usize = 16;
@@ -146,6 +150,12 @@ pub(crate) struct PreparedLaunch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct LinuxNetProxySpec {
+    host_unix_socket: PathBuf,
+    inner_port: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct LinuxSandboxSpec {
     stage_root: PathBuf,
     tool_profile: ToolProfile,
@@ -160,6 +170,8 @@ struct LinuxSandboxSpec {
     extra_exec_files: Vec<PathBuf>,
     extra_read_dirs: Vec<PathBuf>,
     requires_network: bool,
+    #[serde(default)]
+    net_proxy: Option<LinuxNetProxySpec>,
     resources: ResourceLimits,
     /// Host UID active thread baseline measured by Stage 1 before entering
     /// `CLONE_NEWPID`, used to bound `RLIMIT_NPROC` without self-DoS.
@@ -173,6 +185,16 @@ enum BuiltInHelper {
 }
 
 impl BuiltInHelper {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Standalone(path) | Self::SelfSubcommand(path) => path.as_path(),
+        }
+    }
+
+    fn is_self_subcommand(&self) -> bool {
+        matches!(self, Self::SelfSubcommand(_))
+    }
+
     fn command(&self) -> Command {
         match self {
             Self::Standalone(path) => Command::new(path),
@@ -358,6 +380,7 @@ exit 0
         excluded_roots: &[],
         worker_slot: None,
         requires_network: false,
+        net_proxy: None,
         resources: ResourceLimits::for_limits(limits, ToolProfile::Bash),
     };
     let prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
@@ -385,14 +408,33 @@ exit 0
     Ok(ok)
 }
 
-fn prepare_launch_with_driver(
+pub(crate) fn prepare_launch_with_driver(
     driver: LinuxDriver,
     command: &permissions::Command,
     ctx: &LaunchContext<'_>,
 ) -> Result<PreparedLaunch, SandboxError> {
-    if ctx.requires_network {
-        return Err(SandboxError::NetworkUnavailable);
-    }
+    let net_proxy = if ctx.requires_network {
+        let binding = ctx.net_proxy.ok_or(SandboxError::NetworkUnavailable)?;
+        let sock = binding
+            .unix_socket_path
+            .as_ref()
+            .ok_or(SandboxError::NetworkUnavailable)?;
+        if binding.client_proxy_port == 0 {
+            return Err(SandboxError::NetworkUnavailable);
+        }
+        let meta = fs::symlink_metadata(sock).map_err(|_| SandboxError::NetworkUnavailable)?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+            return Err(SandboxError::NetworkUnavailable);
+        }
+        Some(LinuxNetProxySpec {
+            host_unix_socket: sock.clone(),
+            inner_port: binding.client_proxy_port,
+        })
+    } else if ctx.net_proxy.is_some() {
+        return Err(SandboxError::UnsupportedScope);
+    } else {
+        None
+    };
     if !is_trusted_executable(&command.executable)
         || !is_trusted_executable(ctx.canonical_executable)
     {
@@ -409,8 +451,12 @@ fn prepare_launch_with_driver(
     );
 
     match driver {
-        LinuxDriver::BuiltIn => prepare_builtin_launch(command, ctx, scopes, tool_mounts),
-        LinuxDriver::Bubblewrap => prepare_bwrap_launch(command, ctx, &scopes, &tool_mounts),
+        LinuxDriver::BuiltIn => {
+            prepare_builtin_launch(command, ctx, scopes, tool_mounts, net_proxy)
+        }
+        LinuxDriver::Bubblewrap => {
+            prepare_bwrap_launch(command, ctx, &scopes, &tool_mounts, net_proxy.as_ref())
+        }
     }
 }
 
@@ -570,7 +616,11 @@ fn valid_working_dir(dir: &Path) -> bool {
     !matches!(
         dir.components().nth(1),
         Some(Component::Normal(top))
-            if top == "proc" || top == "dev" || top == "old" || top == ".arma-masks"
+            if top == "proc"
+                || top == "dev"
+                || top == "old"
+                || top == ".arma-masks"
+                || top == ".arma-net"
     )
 }
 
@@ -640,6 +690,7 @@ fn prepare_builtin_launch(
     ctx: &LaunchContext<'_>,
     scopes: Vec<ResolvedScope>,
     tool_mounts: LinuxToolMounts,
+    net_proxy: Option<LinuxNetProxySpec>,
 ) -> Result<PreparedLaunch, SandboxError> {
     let helper = resolve_builtin_helper().ok_or(SandboxError::BackendUnavailable)?;
     let stage_dir = TempBuilder::new()
@@ -664,6 +715,7 @@ fn prepare_builtin_launch(
         extra_exec_files: tool_mounts.exec_files,
         extra_read_dirs: tool_mounts.read_dirs,
         requires_network: ctx.requires_network,
+        net_proxy,
         resources: ctx.resources,
         uid_thread_baseline: 0,
     };
@@ -702,11 +754,20 @@ fn prepare_bwrap_launch(
     ctx: &LaunchContext<'_>,
     scopes: &[ResolvedScope],
     tool_mounts: &LinuxToolMounts,
+    net_proxy: Option<&LinuxNetProxySpec>,
 ) -> Result<PreparedLaunch, SandboxError> {
     let bwrap = resolve_system_binary(&["/usr/bin/bwrap", "/bin/bwrap"])
         .ok_or(SandboxError::BackendUnavailable)?;
     let prlimit = resolve_system_binary(&["/usr/bin/prlimit", "/bin/prlimit"])
         .ok_or(SandboxError::BackendUnavailable)?;
+    let relay_helper = if net_proxy.is_some() {
+        let helper = resolve_builtin_helper().ok_or(SandboxError::BackendUnavailable)?;
+        let canonical =
+            fs::canonicalize(helper.path()).map_err(|_| SandboxError::BackendUnavailable)?;
+        Some((canonical, helper.is_self_subcommand()))
+    } else {
+        None
+    };
 
     let bpf =
         build_seccomp_bpf(ctx.requires_network).map_err(|_| SandboxError::BackendUnavailable)?;
@@ -776,6 +837,7 @@ fn prepare_bwrap_launch(
 
     let mut mounted_dirs = BTreeSet::new();
     let mut created_symlinks = BTreeSet::new();
+    let mut mounted_files = BTreeSet::new();
     for entry in collect_system_lib_entries() {
         match entry {
             SystemMount::Symlink { path, target } => {
@@ -789,9 +851,42 @@ fn prepare_bwrap_launch(
                 }
             }
             SystemMount::RoFile(file) => {
-                launch.arg("--ro-bind").arg(&file).arg(&file);
+                if mounted_files.insert(file.clone()) {
+                    launch.arg("--ro-bind").arg(&file).arg(&file);
+                }
             }
         }
+    }
+
+    if let Some((proxy, (canonical_helper, _))) = net_proxy.zip(relay_helper.as_ref()) {
+        for entry in collect_ca_bundle_entries() {
+            match entry {
+                SystemMount::Symlink { path, target } => {
+                    if !path_under_any(&path, &mounted_dirs)
+                        && created_symlinks.insert(path.clone())
+                    {
+                        launch.arg("--symlink").arg(target).arg(path);
+                    }
+                }
+                SystemMount::RoDir(dir) => {
+                    if !path_under_any(&dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+                        launch.arg("--ro-bind").arg(&dir).arg(&dir);
+                    }
+                }
+                SystemMount::RoFile(file) => {
+                    if !path_under_any(&file, &mounted_dirs) && mounted_files.insert(file.clone()) {
+                        launch.arg("--ro-bind").arg(&file).arg(&file);
+                    }
+                }
+            }
+        }
+        launch
+            .arg("--ro-bind")
+            .arg(&proxy.host_unix_socket)
+            .arg(SANDBOX_PROXY_SOCK_PATH)
+            .arg("--ro-bind")
+            .arg(canonical_helper)
+            .arg("/.arma-net/relay");
     }
 
     for dir in tool_mounts.exec_dirs.iter().chain(&tool_mounts.read_dirs) {
@@ -800,7 +895,6 @@ fn prepare_bwrap_launch(
         }
     }
 
-    let mut mounted_files = BTreeSet::new();
     for exe in std::iter::once(&command.executable).chain(&tool_mounts.exec_files) {
         bwrap_add_executable_chain(
             &mut launch,
@@ -857,9 +951,19 @@ fn prepare_bwrap_launch(
         .arg(&command.working_dir)
         .arg("--seccomp")
         .arg(seccomp_fd_arg)
-        .arg("--")
-        .arg(&command.executable)
-        .args(&command.args);
+        .arg("--");
+    if let Some((proxy, (_, is_self_subcmd))) = net_proxy.zip(relay_helper.as_ref()) {
+        launch.arg("/.arma-net/relay");
+        if *is_self_subcmd {
+            launch.arg(INTERNAL_LINUX_HELPER_ARG);
+        }
+        launch
+            .arg(NETNS_RELAY_ARG)
+            .arg(SANDBOX_PROXY_SOCK_PATH)
+            .arg(proxy.inner_port.to_string())
+            .arg("--");
+    }
+    launch.arg(&command.executable).args(&command.args);
 
     Ok(PreparedLaunch {
         command: launch,
@@ -1021,6 +1125,70 @@ fn collect_system_lib_entries() -> Vec<SystemMount> {
     entries
 }
 
+/// Public TLS root CA certificate directories/files mounted read-only ONLY when
+/// scoped network egress is active (deliberately omitting `/etc/ssl/private`).
+fn collect_ca_bundle_entries() -> Vec<SystemMount> {
+    let mut entries = Vec::new();
+    let mut added_dirs = BTreeSet::new();
+    for dir_candidate in [
+        "/etc/ssl/certs",
+        "/usr/share/ca-certificates",
+        "/etc/ca-certificates",
+        "/etc/pki/ca-trust/extracted",
+        "/etc/pki/tls/certs",
+    ] {
+        let path = Path::new(dir_candidate);
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if let Ok(target) = fs::read_link(path) {
+                entries.push(SystemMount::Symlink {
+                    path: path.to_path_buf(),
+                    target,
+                });
+            }
+            if let Ok(resolved) = fs::canonicalize(path)
+                && resolved.is_dir()
+                && !resolved.starts_with("/etc/ssl/private")
+                && added_dirs.insert(resolved.clone())
+            {
+                entries.push(SystemMount::RoDir(resolved));
+            }
+        } else if meta.is_dir() && added_dirs.insert(path.to_path_buf()) {
+            entries.push(SystemMount::RoDir(path.to_path_buf()));
+        }
+    }
+    for file_candidate in [
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/openssl.cnf",
+        "/etc/pki/tls/cert.pem",
+        "/etc/pki/tls/openssl.cnf",
+    ] {
+        let path = Path::new(file_candidate);
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if let Ok(target) = fs::read_link(path) {
+                entries.push(SystemMount::Symlink {
+                    path: path.to_path_buf(),
+                    target,
+                });
+            }
+            if let Ok(resolved) = fs::canonicalize(path)
+                && resolved.is_file()
+                && !resolved.starts_with("/etc/ssl/private")
+            {
+                entries.push(SystemMount::RoFile(resolved));
+            }
+        } else if meta.is_file() {
+            entries.push(SystemMount::RoFile(path.to_path_buf()));
+        }
+    }
+    entries
+}
+
 fn count_current_uid_threads() -> u64 {
     let uid = geteuid().as_raw();
     let Ok(entries) = fs::read_dir("/proc") else {
@@ -1080,6 +1248,7 @@ pub fn run_helper() -> ExitCode {
                 run_stage2()
             }
         }
+        Some(NETNS_RELAY_ARG) => run_netns_relay(args.collect()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid linux sandbox helper invocation",
@@ -1092,6 +1261,32 @@ pub fn run_helper() -> ExitCode {
             ExitCode::from(125)
         }
     }
+}
+
+fn run_netns_relay(rest: Vec<OsString>) -> io::Result<ExitCode> {
+    set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
+    if rest.len() < 4 || rest[2] != "--" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected --netns-relay <unix_sock> <port> -- <executable> [args...]",
+        ));
+    }
+    let sock_path = PathBuf::from(&rest[0]);
+    let port: u16 = rest[1]
+        .to_str()
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|&p| p > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid relay port"))?;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    net_proxy::spawn_loopback_unix_relay(listener, sock_path);
+
+    let status = Command::new(&rest[3])
+        .args(&rest[4..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()?;
+    Ok(exit_status_to_code(status))
 }
 
 fn run_stage1(spec_path: &Path, via_subcommand: bool) -> io::Result<ExitCode> {
@@ -1194,9 +1389,19 @@ fn run_stage2() -> io::Result<ExitCode> {
     // Step 1: Isolate mount propagation, build minimal rootfs on private tmpfs,
     // bind-mount ONLY runtime libraries, authorized toolchains/executables,
     // minimal /dev, fresh /proc, exact scoped files/dirs, masked 0o000
-    // protected overlays, and active worker slot dirs; then pivot_root and
-    // remount `/` RO.
+    // protected overlays, active worker slot dirs, and (when scoped network is
+    // active) bring `lo` UP and bind-mount the host `AF_UNIX` proxy socket RO;
+    // then pivot_root and remount `/` RO.
     setup_pivoted_rootfs(&spec)?;
+
+    // Bind the inner loopback proxy listener before Landlock/seccomp so the
+    // untrusted child needs ONLY `AccessNet::ConnectTcp` on `inner_port` (never
+    // `AccessNet::BindTcp`).
+    let inner_listener = if let Some(ref proxy) = spec.net_proxy {
+        Some(TcpListener::bind(("127.0.0.1", proxy.inner_port))?)
+    } else {
+        None
+    };
 
     // Step 2: Drop ALL capabilities (ambient, bounding, effective, permitted,
     // inheritable) and lock PR_SET_NO_NEW_PRIVS = 1.
@@ -1209,7 +1414,8 @@ fn run_stage2() -> io::Result<ExitCode> {
     // Step 4: Enforce RLIMIT_* ceilings (CORE=0, CPU, AS, DATA, FSIZE, NOFILE, NPROC).
     apply_rlimits(&spec)?;
 
-    // Step 5: Install seccomp-BPF filter (with arch & x32 kill guards).
+    // Step 5: Install seccomp-BPF filter (with arch & x32 kill guards) BEFORE
+    // spawning any relay thread so every thread & child inherits the filter.
     let bpf = build_seccomp_bpf(spec.requires_network)?;
     seccompiler::apply_filter(&bpf).map_err(|error| {
         io::Error::new(
@@ -1217,6 +1423,10 @@ fn run_stage2() -> io::Result<ExitCode> {
             format!("seccomp filter install failed: {error}"),
         )
     })?;
+
+    if let Some(listener) = inner_listener {
+        net_proxy::spawn_loopback_unix_relay(listener, PathBuf::from(SANDBOX_PROXY_SOCK_PATH));
+    }
 
     // Step 6: Spawn target command as PID 2 inside the confined PID namespace
     // and wait so PID-1 reaping & signal rules work cleanly.
@@ -1233,9 +1443,23 @@ fn run_stage2() -> io::Result<ExitCode> {
 
 fn validate_spec(spec: &LinuxSandboxSpec) -> io::Result<()> {
     if spec.requires_network {
+        let Some(ref proxy) = spec.net_proxy else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "network-enabled Linux sandbox spec requires verified host net_proxy",
+            ));
+        };
+        if proxy.inner_port == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid inner proxy port in sandbox spec",
+            ));
+        }
+        validate_abs_path(&proxy.host_unix_socket)?;
+    } else if spec.net_proxy.is_some() {
         return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "offline Linux sandbox refuses network-enabled spec",
+            io::ErrorKind::InvalidInput,
+            "offline Linux sandbox spec must not attach net_proxy",
         ));
     }
     if !spec.stage_root.is_absolute()
@@ -1282,6 +1506,61 @@ fn validate_abs_path(path: &Path) -> io::Result<()> {
             io::ErrorKind::InvalidInput,
             "invalid path in sandbox spec",
         ));
+    }
+    Ok(())
+}
+
+/// Bring the isolated `CLONE_NEWNET` loopback interface (`lo`) UP using a safe
+/// 32-byte `NETLINK_ROUTE` `RTM_NEWLINK` request while Stage 2 holds inner
+/// namespace `CAP_NET_ADMIN` (prior to capability drop and seccomp lock).
+fn bring_up_loopback_netlink() -> io::Result<()> {
+    const RTM_NEWLINK: u16 = 16;
+    const NLM_F_REQUEST: u16 = 0x0001;
+    const NLM_F_ACK: u16 = 0x0004;
+    const NLMSG_ERROR: u16 = 2;
+    const IFF_UP: u32 = 0x1;
+
+    let probe_sock = socket_with(
+        AddressFamily::INET,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(io::Error::from)?;
+    let lo_index = netdevice::name_to_index(&probe_sock, "lo").map_err(io::Error::from)? as i32;
+    drop(probe_sock);
+
+    let nl_fd = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(io::Error::from)?;
+    let mut nl_file = File::from(nl_fd);
+
+    let mut msg = [0u8; 32];
+    msg[0..4].copy_from_slice(&32u32.to_ne_bytes());
+    msg[4..6].copy_from_slice(&RTM_NEWLINK.to_ne_bytes());
+    msg[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+    msg[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    msg[12..16].copy_from_slice(&0u32.to_ne_bytes());
+    // struct ifinfomsg: family=AF_UNSPEC(0), pad=0, type=0, index, flags=IFF_UP, change=IFF_UP
+    msg[20..24].copy_from_slice(&lo_index.to_ne_bytes());
+    msg[24..28].copy_from_slice(&IFF_UP.to_ne_bytes());
+    msg[28..32].copy_from_slice(&IFF_UP.to_ne_bytes());
+
+    nl_file.write_all(&msg)?;
+
+    let mut ack = [0u8; 128];
+    let n = nl_file.read(&mut ack)?;
+    if n < 20 {
+        return Err(io::Error::other("short netlink ACK bringing up loopback"));
+    }
+    let msg_type = u16::from_ne_bytes([ack[4], ack[5]]);
+    let err_code = i32::from_ne_bytes([ack[16], ack[17], ack[18], ack[19]]);
+    if msg_type != NLMSG_ERROR || err_code != 0 {
+        return Err(io::Error::from_raw_os_error(-err_code));
     }
     Ok(())
 }
@@ -1335,6 +1614,46 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
                 let dst = join_under_root(root, &file)?;
                 create_mountpoint_file(&dst)?;
                 bind_mount_file(&file, &dst, false, true)?;
+            }
+        }
+    }
+
+    // When scoped network egress is enabled, bring `lo` UP inside `CLONE_NEWNET`,
+    // bind-mount the host allowlisting proxy Unix socket read-only, and mount
+    // public CA bundles read-only (noexec, excluding `/etc/ssl/private`).
+    if let Some(ref proxy) = spec.net_proxy {
+        bring_up_loopback_netlink()?;
+        let sock_meta = fs::symlink_metadata(&proxy.host_unix_socket)?;
+        if sock_meta.file_type().is_symlink() || !sock_meta.file_type().is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "host net_proxy endpoint must be a real AF_UNIX socket",
+            ));
+        }
+        let sock_dst = join_under_root(root, Path::new(SANDBOX_PROXY_SOCK_PATH))?;
+        create_mountpoint_file(&sock_dst)?;
+        mount_bind(&proxy.host_unix_socket, &sock_dst).map_err(io::Error::from)?;
+        remount_bind_with_flags(&sock_dst, false, true)?;
+
+        for entry in collect_ca_bundle_entries() {
+            match entry {
+                SystemMount::Symlink { path, target } => {
+                    create_symlink_in_root(root, &path, &target)?;
+                }
+                SystemMount::RoDir(dir) => {
+                    if !path_under_any(&dir, &mounted_dirs) && mounted_dirs.insert(dir.clone()) {
+                        let dst = join_under_root(root, &dir)?;
+                        fs::create_dir_all(&dst)?;
+                        bind_mount_dir_ro(&dir, &dst, true)?;
+                    }
+                }
+                SystemMount::RoFile(file) => {
+                    if !path_under_any(&file, &mounted_dirs) {
+                        let dst = join_under_root(root, &file)?;
+                        create_mountpoint_file(&dst)?;
+                        bind_mount_file(&file, &dst, false, true)?;
+                    }
+                }
             }
         }
     }
@@ -1663,21 +1982,24 @@ fn drop_all_capabilities_and_lock_nnp() -> io::Result<()> {
 
 fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
     let abi = ABI::V6;
-    let mut ruleset = Ruleset::default()
+    let ruleset = Ruleset::default()
         .set_compatibility(CompatLevel::BestEffort)
         .handle_access(AccessFs::from_all(abi))
-        .map_err(landlock_err)?;
-
-    if !spec.requires_network {
-        ruleset = ruleset
-            .handle_access(AccessNet::from_all(abi))
-            .map_err(landlock_err)?;
-    }
-    ruleset = ruleset
+        .map_err(landlock_err)?
+        .handle_access(AccessNet::from_all(abi))
+        .map_err(landlock_err)?
         .scope(LandlockScope::from_all(abi))
         .map_err(landlock_err)?;
 
     let mut created = ruleset.create().map_err(landlock_err)?;
+
+    // When scoped network egress is enabled, permit `connect()` ONLY to the
+    // in-namespace loopback proxy port (never `BindTcp` and never other ports).
+    if let Some(ref proxy) = spec.net_proxy {
+        created = created
+            .add_rule(NetPort::new(proxy.inner_port, AccessNet::ConnectTcp))
+            .map_err(landlock_err)?;
+    }
 
     // 1. Authorized executable (+ extra single linker binaries for CargoToolchain): Read + Execute.
     let exec_rights = BitFlags::from_flag(AccessFs::Execute) | AccessFs::ReadFile;
@@ -1711,7 +2033,8 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
         }
     }
 
-    // 3. Dynamic loader cache, tool read-only dirs, and PID-scoped /proc (read-only, no exec).
+    // 3. Dynamic loader cache, tool read-only dirs, CA bundles (when network enabled),
+    //    and PID-scoped /proc (read-only, no exec).
     let ro_file_rights = BitFlags::from_flag(AccessFs::ReadFile);
     let ro_dir_rights = BitFlags::from_flag(AccessFs::ReadFile) | AccessFs::ReadDir;
     if Path::new("/etc/ld.so.cache").is_file() {
@@ -1720,6 +2043,19 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
     for dir in &spec.extra_read_dirs {
         if fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
             created = add_landlock_path(created, dir, ro_dir_rights)?;
+        }
+    }
+    if spec.net_proxy.is_some() {
+        for entry in collect_ca_bundle_entries() {
+            match entry {
+                SystemMount::RoDir(dir) if dir.is_dir() => {
+                    created = add_landlock_path(created, &dir, ro_dir_rights)?;
+                }
+                SystemMount::RoFile(file) if file.is_file() => {
+                    created = add_landlock_path(created, &file, ro_file_rights)?;
+                }
+                _ => {}
+            }
         }
     }
     if Path::new("/proc").is_dir() {
@@ -1844,7 +2180,10 @@ fn apply_rlimits(spec: &LinuxSandboxSpec) -> io::Result<()> {
 /// - `setsid`/`setpgid` blocks (prevents process-group escape)
 /// - `ioctl(TIOCSTI | TIOCLINUX)` blocks (prevents terminal injection)
 /// - Dangerous kernel/mount/namespace/trace/ebpf/io_uring syscall blocks
-/// - Offline `socket`/`socketpair` domain != `AF_UNIX` blocks
+/// - Offline `socket`/`socketpair` domain != `AF_UNIX` blocks; when scoped
+///   network egress is enabled (`requires_network == true`), `socketpair`
+///   remains `AF_UNIX`-only while `socket` permits only `AF_UNIX | AF_INET |
+///   AF_INET6` and blocks `SOCK_RAW`, `AF_NETLINK`, `AF_PACKET`, etc.
 pub(crate) fn build_seccomp_bpf(requires_network: bool) -> io::Result<BpfProgram> {
     let arch = current_target_arch()?;
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
@@ -1972,25 +2311,65 @@ pub(crate) fn build_seccomp_bpf(requires_network: bool) -> io::Result<BpfProgram
     ];
     rules.insert(libc::SYS_ioctl, ioctl_rules);
 
-    // Offline mode: deny every non-AF_UNIX socket/socketpair domain at the
-    // syscall layer in addition to the isolated network namespace.
-    if !requires_network {
-        let non_unix = || -> io::Result<Vec<SeccompRule>> {
-            Ok(vec![
-                SeccompRule::new(vec![
-                    SeccompCondition::new(
-                        0,
-                        SeccompCmpArgLen::Dword,
-                        SeccompCmpOp::Ne,
-                        libc::AF_UNIX as u64,
-                    )
-                    .map_err(seccomp_err)?,
-                ])
+    let non_unix = || -> io::Result<Vec<SeccompRule>> {
+        Ok(vec![
+            SeccompRule::new(vec![
+                SeccompCondition::new(
+                    0,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Ne,
+                    libc::AF_UNIX as u64,
+                )
                 .map_err(seccomp_err)?,
             ])
-        };
+            .map_err(seccomp_err)?,
+        ])
+    };
+    rules.insert(libc::SYS_socketpair, non_unix()?);
+
+    if !requires_network {
         rules.insert(libc::SYS_socket, non_unix()?);
-        rules.insert(libc::SYS_socketpair, non_unix()?);
+    } else {
+        // Scoped network mode (inside isolated CLONE_NEWNET): permit only
+        // AF_UNIX, AF_INET, and AF_INET6 non-RAW sockets so AF_NETLINK,
+        // AF_PACKET, AF_VSOCK, and SOCK_RAW remain blocked with EPERM.
+        let scoped_socket_rules = vec![
+            SeccompRule::new(vec![
+                SeccompCondition::new(
+                    0,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Ne,
+                    libc::AF_UNIX as u64,
+                )
+                .map_err(seccomp_err)?,
+                SeccompCondition::new(
+                    0,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Ne,
+                    libc::AF_INET as u64,
+                )
+                .map_err(seccomp_err)?,
+                SeccompCondition::new(
+                    0,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Ne,
+                    libc::AF_INET6 as u64,
+                )
+                .map_err(seccomp_err)?,
+            ])
+            .map_err(seccomp_err)?,
+            SeccompRule::new(vec![
+                SeccompCondition::new(
+                    1,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::MaskedEq(0x0f),
+                    libc::SOCK_RAW as u64,
+                )
+                .map_err(seccomp_err)?,
+            ])
+            .map_err(seccomp_err)?,
+        ];
+        rules.insert(libc::SYS_socket, scoped_socket_rules);
     }
 
     let filter = SeccompFilter::new(
@@ -2091,8 +2470,10 @@ mod tests {
 
     #[test]
     fn seccomp_bpf_compiles_under_kernel_limit() {
-        let bpf = build_seccomp_bpf(false).unwrap();
-        assert!(bpf.len() > 10 && bpf.len() < 4096);
+        for net in [false, true] {
+            let bpf = build_seccomp_bpf(net).unwrap();
+            assert!(bpf.len() > 10 && bpf.len() < 4096);
+        }
     }
 
     #[test]
@@ -2137,19 +2518,24 @@ mod tests {
     #[test]
     fn seccomp_bpf_enforces_syscalls_in_isolated_child_process() {
         let current = std::env::current_exe().unwrap();
-        let output = Command::new(current)
-            .arg("--exact")
-            .arg("sandbox::linux::tests::seccomp_child_verifier")
-            .arg("--ignored")
-            .arg("--nocapture")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "seccomp child verifier failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        for helper_test in [
+            "sandbox::linux::tests::seccomp_child_verifier",
+            "sandbox::linux::tests::seccomp_network_child_verifier",
+        ] {
+            let output = Command::new(&current)
+                .arg("--exact")
+                .arg(helper_test)
+                .arg("--ignored")
+                .arg("--nocapture")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{helper_test} failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]
@@ -2180,5 +2566,40 @@ mod tests {
         // 4. clone3 -> ENOSYS transparently falls back to clone(2) for normal threads.
         let joined = std::thread::spawn(|| 42u32).join().unwrap();
         assert_eq!(joined, 42);
+    }
+
+    #[test]
+    #[ignore = "invoked in isolated child process by seccomp_bpf_enforces_syscalls_in_isolated_child_process"]
+    fn seccomp_network_child_verifier() {
+        set_no_new_privs(true).unwrap();
+        let bpf = build_seccomp_bpf(true).unwrap();
+        seccompiler::apply_filter(&bpf).unwrap();
+
+        // AF_UNIX and AF_INET stream sockets are allowed for loopback proxy traffic.
+        assert!(std::os::unix::net::UnixDatagram::unbound().is_ok());
+        assert!(std::net::TcpListener::bind("127.0.0.1:0").is_ok());
+
+        // AF_NETLINK and SOCK_RAW remain blocked with EPERM!
+        assert_eq!(
+            socket_with(
+                AddressFamily::NETLINK,
+                SocketType::RAW,
+                SocketFlags::CLOEXEC,
+                None,
+            )
+            .unwrap_err(),
+            Errno::PERM
+        );
+        assert_eq!(
+            socket_with(
+                AddressFamily::INET,
+                SocketType::RAW,
+                SocketFlags::CLOEXEC,
+                None,
+            )
+            .unwrap_err(),
+            Errno::PERM
+        );
+        assert_eq!(rustix::process::setsid(), Err(Errno::PERM));
     }
 }

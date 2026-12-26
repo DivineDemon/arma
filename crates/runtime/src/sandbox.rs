@@ -1,10 +1,13 @@
-//! Host-enforced, offline execution for a trusted workspace owner. File scopes
+//! Host-enforced execution sandbox for a trusted workspace owner. File scopes
 //! confine existing regular files (read-only or modify-data-only) and existing
 //! project directories (read-only or full create/write/unlink strictly inside
-//! the scoped subtree, with protected/excluded entries denied/masked). The
-//! owner serializes namespace changes while a child runs. The host supplies
-//! only supervised stdio, worker-slot `$HOME`/`$TMPDIR` (plus minimal toolchain
-//! `PATH` for `cargo`/`rustc`), and keeps other descriptors close-on-exec.
+//! the scoped subtree, with protected/excluded entries denied/masked). Execution
+//! is offline by default; when `Scope::requires_network` is `true`, outbound
+//! traffic is confined to a host-side `PermissionPolicy`-enforcing proxy
+//! ([`net_proxy`]) with isolated `CLONE_NEWNET` / Seatbelt loopback rules. The
+//! owner serializes namespace changes while a child runs. The host supplies only
+//! supervised stdio, worker-slot `$HOME`/`$TMPDIR` (plus minimal toolchain `PATH`
+//! and proxy env when applicable), and keeps other descriptors close-on-exec.
 
 use std::{
     collections::BTreeMap,
@@ -28,6 +31,7 @@ use crate::{
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod net_proxy;
 pub mod seatbelt;
 
 /// Maximum number of scoped project paths admitted per sandbox invocation
@@ -42,6 +46,8 @@ const DEFAULT_MAX_PROCESSES: u64 = 64;
 const CARGO_MAX_PROCESSES: u64 = 128;
 const DEFAULT_MAX_OPEN_FILES: u64 = 256;
 const CARGO_MAX_OPEN_FILES: u64 = 1024;
+const NETWORK_RELAY_PROCESS_HEADROOM: u64 = 48;
+const NETWORK_RELAY_FD_HEADROOM: u64 = 96;
 const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 64 * 1024 * 1024;
 const CARGO_MAX_FILE_SIZE_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_DATA_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -106,9 +112,9 @@ pub enum ToolProfile {
     /// read-only toolchain & linker binaries plus executing compiled artifacts
     /// strictly inside write-scoped directories and worker `$TMPDIR`.
     CargoToolchain,
-    /// Local offline `git`: permits `git` + read-only `git-core` helpers.
+    /// Local `git`: permits `git` + read-only `git-core` helpers.
     Git,
-    /// Local offline `python3`: permits `python3` + read-only stdlib prefix.
+    /// Local `python3`: permits `python3` + read-only stdlib prefix.
     Python3,
 }
 
@@ -164,6 +170,18 @@ impl ResourceLimits {
             },
             max_core_bytes: 0,
         }
+    }
+
+    pub(crate) fn with_network_headroom(mut self, requires_network: bool) -> Self {
+        if requires_network {
+            self.max_processes = self
+                .max_processes
+                .saturating_add(NETWORK_RELAY_PROCESS_HEADROOM);
+            self.max_open_files = self
+                .max_open_files
+                .saturating_add(NETWORK_RELAY_FD_HEADROOM);
+        }
+        self
     }
 }
 
@@ -221,6 +239,13 @@ pub(crate) struct WorkerSlotDirs {
     pub(crate) tmp: PathBuf,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct NetProxyBinding {
+    pub(crate) client_proxy_port: u16,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) unix_socket_path: Option<PathBuf>,
+}
+
 pub(crate) struct LaunchContext<'a> {
     pub(crate) project_root: &'a Path,
     pub(crate) tool_profile: ToolProfile,
@@ -230,6 +255,7 @@ pub(crate) struct LaunchContext<'a> {
     pub(crate) excluded_roots: &'a [PathBuf],
     pub(crate) worker_slot: Option<&'a WorkerSlotDirs>,
     pub(crate) requires_network: bool,
+    pub(crate) net_proxy: Option<&'a NetProxyBinding>,
     pub(crate) resources: ResourceLimits,
 }
 
@@ -333,6 +359,7 @@ fn build_child_environment(
     command: &permissions::Command,
     canonical_executable: &Path,
     worker_slot: Option<&WorkerSlotDirs>,
+    proxy_port: Option<u16>,
 ) -> Vec<(&'static str, OsString)> {
     let mut env_pairs: Vec<(&'static str, OsString)> = Vec::new();
     if let Some(worker_env) = root.worker_environment() {
@@ -366,6 +393,25 @@ fn build_child_environment(
         }
         if let Some(slot) = worker_slot {
             env_pairs.push(("CARGO_HOME", slot.home.join(".cargo").into_os_string()));
+        }
+    }
+    if let Some(port) = proxy_port {
+        let proxy_url = OsString::from(format!("http://127.0.0.1:{port}"));
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            env_pairs.push((key, proxy_url.clone()));
+        }
+        // Never allow `localhost` or `127.0.0.1` to bypass the policy proxy.
+        env_pairs.push(("NO_PROXY", OsString::new()));
+        env_pairs.push(("no_proxy", OsString::new()));
+        if tool_profile == ToolProfile::CargoToolchain {
+            env_pairs.push(("CARGO_HTTP_PROXY", proxy_url));
         }
     }
     env_pairs
@@ -448,10 +494,66 @@ pub fn run(
     limits: Limits,
     cancellation: &Cancellation,
 ) -> Result<ProcessEvidence, SandboxError> {
+    run_internal(
+        command,
+        scope,
+        root,
+        policy,
+        subject,
+        limits,
+        cancellation,
+        #[cfg(target_os = "linux")]
+        None,
+    )
+}
+
+/// Execute [`run`] against a specific [`linux::LinuxDriver`], verifying that
+/// driver passes its live behavioral confinement probe before dispatch.
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_linux_driver(
+    driver: linux::LinuxDriver,
+    command: &permissions::Command,
+    scope: &Scope,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+    limits: Limits,
+    cancellation: &Cancellation,
+) -> Result<ProcessEvidence, SandboxError> {
+    run_internal(
+        command,
+        scope,
+        root,
+        policy,
+        subject,
+        limits,
+        cancellation,
+        Some(driver),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_internal(
+    command: &permissions::Command,
+    scope: &Scope,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+    limits: Limits,
+    cancellation: &Cancellation,
+    #[cfg(target_os = "linux")] linux_driver_override: Option<linux::LinuxDriver>,
+) -> Result<ProcessEvidence, SandboxError> {
     policy
         .authorize(subject, &[Effect::Execute(command)])
         .map_err(SupervisorError::from)?;
     let backend = select(command, scope, root)?;
+    #[cfg(target_os = "linux")]
+    if let Some(driver) = linux_driver_override
+        && !linux::probe_driver(driver)?
+    {
+        return Err(SandboxError::BackendUnavailable);
+    }
     let (tool_profile, canonical_executable) =
         classify_executable(&command.executable, root.path())?;
     root.check_subject_root(subject)?;
@@ -505,7 +607,42 @@ pub fn run(
 
     let excluded_roots = root.excluded_absolute_paths();
     let worker_slot = resolve_verified_worker_slot(root)?;
-    let resources = ResourceLimits::for_limits(limits, tool_profile);
+    let resources = ResourceLimits::for_limits(limits, tool_profile)
+        .with_network_headroom(scope.requires_network);
+
+    let has_project_files = !scopes.is_empty();
+    let (active_proxy, proxy_binding) = if scope.requires_network {
+        let effective_grants = policy
+            .effective_network_grants(subject)
+            .map_err(SupervisorError::from)?;
+        let usable_grants: Vec<_> = effective_grants
+            .into_iter()
+            .filter(|grant| net_proxy::grant_usable_for_scope(grant, has_project_files))
+            .collect();
+        if usable_grants.is_empty() {
+            return Err(SupervisorError::from(permissions::Denial::OutsideGrant(
+                permissions::Operation::Network,
+            ))
+            .into());
+        }
+        #[cfg(target_os = "linux")]
+        let proxy = {
+            let inner_port = net_proxy::pick_inner_proxy_port(&usable_grants)?;
+            net_proxy::EgressProxy::start_unix(usable_grants, has_project_files, inner_port)?
+        };
+        #[cfg(target_os = "macos")]
+        let proxy = net_proxy::EgressProxy::start_tcp(usable_grants, has_project_files)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let proxy: net_proxy::EgressProxy = return Err(SandboxError::NetworkUnavailable);
+
+        let binding = NetProxyBinding {
+            client_proxy_port: proxy.client_proxy_port(),
+            unix_socket_path: proxy.unix_socket_path().map(Path::to_path_buf),
+        };
+        (Some(proxy), Some(binding))
+    } else {
+        (None, None)
+    };
 
     let ctx = LaunchContext {
         project_root: root.path(),
@@ -516,8 +653,22 @@ pub fn run(
         excluded_roots: &excluded_roots,
         worker_slot: worker_slot.as_ref(),
         requires_network: scope.requires_network,
+        net_proxy: proxy_binding.as_ref(),
         resources,
     };
+    #[cfg(target_os = "linux")]
+    let prepared = if let Some(driver) = linux_driver_override {
+        let prepared = linux::prepare_launch_with_driver(driver, command, &ctx)?;
+        PreparedCommand {
+            command: prepared.command,
+            _guard: LaunchGuard {
+                _linux: Some(prepared._guard),
+            },
+        }
+    } else {
+        backend.launch(command, &ctx)?
+    };
+    #[cfg(not(target_os = "linux"))]
     let prepared = backend.launch(command, &ctx)?;
 
     let env_owned = build_child_environment(
@@ -526,6 +677,7 @@ pub fn run(
         command,
         &canonical_executable,
         worker_slot.as_ref(),
+        proxy_binding.as_ref().map(|b| b.client_proxy_port),
     );
     let env_refs: Vec<(&str, &std::ffi::OsStr)> =
         env_owned.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
@@ -536,9 +688,10 @@ pub fn run(
         limits,
         cancellation,
         &env_refs,
-    )?;
+    );
     drop(prepared._guard);
-    Ok(evidence)
+    drop(active_proxy);
+    Ok(evidence?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -627,7 +780,16 @@ pub fn select(
         require_native_execution()?;
     }
     if scope.requires_network {
-        return Err(SandboxError::NetworkUnavailable);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if !net_proxy::is_available() {
+                return Err(SandboxError::NetworkUnavailable);
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            return Err(SandboxError::NetworkUnavailable);
+        }
     }
     classify_executable(&command.executable, root.path())?;
     root.check_working_directory(&command.working_dir)
