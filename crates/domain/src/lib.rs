@@ -398,44 +398,44 @@ pub use context_assembly::{
     compose_context_pack,
 };
 
+pub mod anchored_edit_requests;
+pub mod cited_extraction;
 mod estimate_calibration;
 mod evaluation_corpus;
+pub mod event_driven_waiting;
+pub mod history_compaction;
+pub mod improvement_intake;
 mod learning_boundary;
+pub mod learning_metrics;
 mod lesson_extraction;
 mod memory;
 mod memory_consolidation;
 mod model_performance;
 mod outcome_telemetry;
-mod recurring_failure_miner;
-pub mod skill_draft_generation;
+pub mod output_brevity;
 pub mod policy_candidate_evaluation;
 pub mod policy_promotion;
-pub mod learning_metrics;
-pub mod token_policy_selector;
-pub mod prompt_prefix_layout;
-pub mod read_coalescing;
-pub mod typed_projections;
-pub mod tool_catalog_discovery;
-pub mod read_query_plans;
-pub mod repo_navigation;
-pub mod anchored_edit_requests;
-pub mod cited_extraction;
-pub mod record_rendering;
-pub mod history_compaction;
-pub mod scoped_memory_views;
-pub mod output_brevity;
 pub mod prompt_fragment_ablation;
-pub mod routing_cascades;
-pub mod span_reranking_challenger;
-pub mod transform_combination_eval;
-pub mod verified_semantic_cache;
+pub mod prompt_prefix_layout;
 pub mod provider_prompt_cache;
-pub mod event_driven_waiting;
-pub mod improvement_intake;
 pub mod pstack_bridge_extension;
+pub mod read_coalescing;
+pub mod read_query_plans;
+pub mod record_rendering;
+mod recurring_failure_miner;
+pub mod repo_navigation;
+pub mod routing_cascades;
+mod routing_optimizer;
+pub mod scoped_memory_views;
 pub mod self_improvement_loop;
 pub mod self_learning_audit;
-mod routing_optimizer;
+pub mod skill_draft_generation;
+pub mod span_reranking_challenger;
+pub mod token_policy_selector;
+pub mod tool_catalog_discovery;
+pub mod transform_combination_eval;
+pub mod typed_projections;
+pub mod verified_semantic_cache;
 pub use estimate_calibration::{
     AffineCalibration, CalibratedEstimates, CalibrationCoefficients, CalibrationGates,
     CalibrationMetrics, CalibrationObservation, CalibrationPredictionReport,
