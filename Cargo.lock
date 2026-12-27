@@ -115,6 +115,7 @@ version = "0.1.0"
 dependencies = [
  "arma-domain",
  "arma-store",
+ "icu_normalizer",
  "ignore",
  "jsonschema",
  "keyring",

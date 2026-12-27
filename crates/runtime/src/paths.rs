@@ -57,6 +57,7 @@ pub struct ProjectRoot {
     path: PathBuf,
     directory: OwnedFd,
     excluded: Vec<PathBuf>,
+    excluded_folded: Vec<Vec<Vec<u8>>>,
     worker: Option<WorkerEnvironment>,
 }
 
@@ -74,10 +75,14 @@ impl ProjectRoot {
         start: &Path,
         excluded: Vec<PathBuf>,
     ) -> Result<Self, PathError> {
-        let excluded = excluded
+        let excluded: Vec<PathBuf> = excluded
             .iter()
             .map(|path| relative(path))
             .collect::<Result<_, _>>()?;
+        let excluded_folded = excluded
+            .iter()
+            .map(|rel| fold_path_components(rel))
+            .collect();
         let start = fs::canonicalize(start)?;
         for path in start.ancestors() {
             let directory = platform::open_directory(path)?;
@@ -98,6 +103,7 @@ impl ProjectRoot {
                     path,
                     directory,
                     excluded,
+                    excluded_folded,
                     worker: None,
                 });
             }
@@ -266,10 +272,7 @@ impl ProjectRoot {
                     mask_top_level_vcs && depth == 0 && name == OsStr::new(".arma");
                 let is_protected = is_top_level_arma
                     || protected_name(name)
-                    || self
-                        .excluded
-                        .iter()
-                        .any(|prefix| entry_rel.starts_with(prefix));
+                    || self.is_excluded_prefix(&entry_rel);
                 if is_protected {
                     if kind == FileType::Symlink {
                         return Err(PathError::Unconfined);
@@ -325,8 +328,11 @@ impl ProjectRoot {
         policy: &PermissionPolicy,
         subject: Subject,
     ) -> Result<(), PathError> {
+        let target = relative(path)?;
+        self.check_subject(subject)?;
+        self.check_exclusions(&target)?;
         let mut prefix = PathBuf::new();
-        for component in relative(path)?.components() {
+        for component in target.components() {
             prefix.push(component);
             self.authorize(&prefix, policy, subject, |path| Effect::Write(path))?;
             let parent = self.check_parents(&prefix)?;
@@ -418,7 +424,8 @@ impl ProjectRoot {
         let path = relative(path)?;
         self.authorize(&path, policy, subject, |path| Effect::Write(path))?;
         let parent = self.check_parents(&path)?;
-        if let Some(target) = entry(&parent, file_name(&path)?)? {
+        let name = file_name(&path)?;
+        if let Some(target) = entry(&parent, name)? {
             regular(&target)?;
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
@@ -426,12 +433,38 @@ impl ProjectRoot {
             self.check_location(&parent, parent_path)?;
         }
         self.verify_root()?;
-        let _file = platform::open_confined(
+        let file = platform::open_confined(
             &self.directory,
             &path,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?;
+        self.verify_created_file(&file, &parent, &path, name)
+    }
+
+    fn verify_created_file(
+        &self,
+        file: &OwnedFd,
+        parent: &OwnedFd,
+        expected: &Path,
+        name: &OsStr,
+    ) -> Result<(), PathError> {
+        let checked = (|| -> Result<(), PathError> {
+            let actual = unix::fstat(file).map_err(os_error)?;
+            regular(&actual)?;
+            self.check_location(file, expected)?;
+            self.verify_root()?;
+            Ok(())
+        })();
+        if let Err(err) = checked {
+            if let (Ok(created_stat), Ok(Some(parent_entry))) =
+                (unix::fstat(file), entry(parent, name))
+                && same_file(&created_stat, &parent_entry)
+            {
+                let _ = unix::unlinkat(parent, name, AtFlags::empty());
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -503,11 +536,21 @@ impl ProjectRoot {
         if path
             .components()
             .any(|part| protected_name(part.as_os_str()))
-            || self.excluded.iter().any(|prefix| path.starts_with(prefix))
+            || self.is_excluded_prefix(path)
         {
             return Err(PathError::Excluded);
         }
         Ok(())
+    }
+
+    fn is_excluded_prefix(&self, path: &Path) -> bool {
+        if self.excluded_folded.is_empty() {
+            return false;
+        }
+        let folded = fold_path_components(path);
+        self.excluded_folded
+            .iter()
+            .any(|prefix| folded.len() >= prefix.len() && folded[..prefix.len()] == prefix[..])
     }
 }
 
@@ -532,9 +575,60 @@ fn file_name(path: &Path) -> Result<&OsStr, PathError> {
     path.file_name().ok_or(PathError::InvalidPath)
 }
 
+fn fold_str_nfc_lower(text: &str, out: &mut Vec<u8>) {
+    if text.is_ascii() {
+        out.extend(text.bytes().map(|b| b.to_ascii_lowercase()));
+        return;
+    }
+    let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let composed = nfc.normalize(text);
+    let lowered = composed.to_lowercase();
+    let final_nfc = nfc.normalize(&lowered);
+    out.extend_from_slice(final_nfc.as_bytes());
+}
+
+fn fold_component(name: &OsStr) -> Vec<u8> {
+    let bytes = name.as_encoded_bytes();
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let mut out = Vec::with_capacity(bytes.len());
+        fold_str_nfc_lower(text, &mut out);
+        return out;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                fold_str_nfc_lower(valid, &mut out);
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0
+                    && let Ok(valid) = std::str::from_utf8(&rest[..valid_up_to])
+                {
+                    fold_str_nfc_lower(valid, &mut out);
+                }
+                let invalid_len = err.error_len().unwrap_or(rest.len() - valid_up_to);
+                for &b in &rest[valid_up_to..valid_up_to + invalid_len] {
+                    out.push(b.to_ascii_lowercase());
+                }
+                rest = &rest[valid_up_to + invalid_len..];
+            }
+        }
+    }
+    out
+}
+
+fn fold_path_components(path: &Path) -> Vec<Vec<u8>> {
+    path.components()
+        .map(|comp| fold_component(comp.as_os_str()))
+        .collect()
+}
+
 fn protected_name(name: &OsStr) -> bool {
-    let name = name.as_encoded_bytes().to_ascii_lowercase();
-    let name = name.as_slice();
+    let folded = fold_component(name);
+    let name = folded.as_slice();
     if name.starts_with(edits::STAGE_PREFIX.as_bytes()) {
         return true;
     }
@@ -546,9 +640,23 @@ fn protected_name(name: &OsStr) -> bool {
             | b".aws"
             | b".gnupg"
             | b".kube"
+            | b".docker"
+            | b".gcloud"
+            | b".azure"
             | b".env"
+            | b".envrc"
+            | b".npmrc"
+            | b".pypirc"
             | b".netrc"
             | b".git-credentials"
+            | b".vault-token"
+            | b"credentials.json"
+            | b"id_rsa"
+            | b"id_ed25519"
+            | b"id_ecdsa"
+            | b"id_dsa"
+            | b"id_ecdsa_sk"
+            | b"id_ed25519_sk"
     ) || (name.starts_with(b".env.") && name != b".env.example")
         || [
             b".local.toml".as_slice(),
@@ -559,6 +667,10 @@ fn protected_name(name: &OsStr) -> bool {
             b".key",
             b".p12",
             b".pfx",
+            b".tfstate",
+            b".tfstate.backup",
+            b".tfvars",
+            b".tfvars.json",
         ]
         .iter()
         .any(|suffix| name.ends_with(suffix))
@@ -608,6 +720,80 @@ fn os_error(error: Errno) -> PathError {
         Errno::LOOP | Errno::XDEV => PathError::Unconfined,
         Errno::NOSYS | Errno::NOTSUP => PathError::Unsupported,
         _ => io::Error::from(error).into(),
+    }
+}
+
+/// Behavioral kernel probe verifying that `open_fn`:
+/// 1. Rejects traversal above `root_fd` (`..` -> `RESOLVE_BENEATH`),
+/// 2. Rejects trailing symlinks (`trailing_link`), and
+/// 3. Rejects intermediate directory symlinks (`intermediate_link/leaf` ->
+///    `O_NOFOLLOW_ANY` on macOS, `RESOLVE_NO_SYMLINKS` on Linux `openat2`).
+///
+/// Protects hosts whose kernel silently ignores `O_NOFOLLOW_ANY` or `O_RESOLVE_BENEATH`.
+fn probe_confined_open_flags(
+    mut open_fn: impl FnMut(&OwnedFd, &Path, OFlags) -> Result<OwnedFd, PathError>,
+) -> Result<(), PathError> {
+    use std::os::unix::fs::symlink;
+
+    let probe_dir = tempfile::tempdir().map_err(|_| PathError::Unsupported)?;
+    let real_dir = probe_dir.path().join("real");
+    fs::create_dir(&real_dir).map_err(|_| PathError::Unsupported)?;
+    let leaf = real_dir.join("leaf");
+    fs::write(&leaf, b"probe").map_err(|_| PathError::Unsupported)?;
+    symlink("real", probe_dir.path().join("intermediate_link"))
+        .map_err(|_| PathError::Unsupported)?;
+    symlink("real/leaf", probe_dir.path().join("trailing_link"))
+        .map_err(|_| PathError::Unsupported)?;
+
+    let root_fd = platform::open_directory(probe_dir.path())?;
+    open_fn(
+        &root_fd,
+        Path::new("real/leaf"),
+        OFlags::RDONLY | OFlags::CLOEXEC,
+    )
+    .map_err(|_| PathError::Unsupported)?;
+
+    if !matches!(
+        open_fn(&root_fd, Path::new(".."), DIRECTORY),
+        Err(PathError::Unconfined)
+    ) {
+        return Err(PathError::Unsupported);
+    }
+    if !matches!(
+        open_fn(
+            &root_fd,
+            Path::new("trailing_link"),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+        ),
+        Err(PathError::Unconfined)
+    ) {
+        return Err(PathError::Unsupported);
+    }
+    if !matches!(
+        open_fn(
+            &root_fd,
+            Path::new("intermediate_link/leaf"),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+        ),
+        Err(PathError::Unconfined)
+    ) {
+        return Err(PathError::Unsupported);
+    }
+    Ok(())
+}
+
+fn ensure_kernel_flag_support() -> Result<(), PathError> {
+    static KERNEL_FLAGS_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ok = *KERNEL_FLAGS_OK.get_or_init(|| {
+        probe_confined_open_flags(|root, rel, flags| {
+            platform::open_confined(root, rel, flags, Mode::empty())
+        })
+        .is_ok()
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(PathError::Unsupported)
     }
 }
 
@@ -690,6 +876,7 @@ mod platform {
     }
 
     pub(super) fn verify_support(directory: &OwnedFd) -> Result<(), PathError> {
+        ensure_kernel_flag_support()?;
         let probe = open_confined(directory, Path::new("."), DIRECTORY, Mode::empty())?;
         if !same_mount(directory, &probe)? {
             return Err(PathError::Unsupported);
@@ -733,6 +920,95 @@ mod tests {
         ));
         assert!(!repo.join("other/new").exists());
         assert!(!fixture.path().join("old-src/new").exists());
+    }
+
+    #[test]
+    fn probe_confined_open_flags_rejects_kernels_ignoring_nofollow_any_or_resolve_beneath() {
+        // 1. Live platform `open_confined` passes all three behavioral checks.
+        probe_confined_open_flags(|root, rel, flags| {
+            platform::open_confined(root, rel, flags, Mode::empty())
+        })
+        .unwrap();
+
+        // 2. Simulated kernel that enforces `RESOLVE_BENEATH` + trailing `O_NOFOLLOW`,
+        //    but silently ignores `O_NOFOLLOW_ANY` on intermediate directory symlinks
+        //    (`intermediate_link/leaf`), MUST fail closed with `PathError::Unsupported`!
+        let ignores_nofollow_any = probe_confined_open_flags(|root, rel, flags| {
+            if rel == Path::new("..") {
+                return Err(PathError::Unconfined);
+            }
+            unix::openat(root, rel, flags | OFlags::NOFOLLOW, Mode::empty()).map_err(os_error)
+        });
+        assert!(matches!(ignores_nofollow_any, Err(PathError::Unsupported)));
+
+        // 3. Simulated kernel that silently ignores `RESOLVE_BENEATH` (`..`)
+        //    MUST fail closed with `PathError::Unsupported`!
+        let ignores_resolve_beneath = probe_confined_open_flags(|root, rel, flags| {
+            unix::openat(root, rel, flags | OFlags::NOFOLLOW, Mode::empty()).map_err(os_error)
+        });
+        assert!(matches!(
+            ignores_resolve_beneath,
+            Err(PathError::Unsupported)
+        ));
+    }
+
+    #[test]
+    fn post_create_check_location_detects_displaced_root_and_unlinks_orphan_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir(repo.join("src")).unwrap();
+        let root = ProjectRoot::discover(ProjectId::generate(), &repo, vec![]).unwrap();
+
+        let rel = Path::new("src/created.rs");
+        let name = file_name(rel).unwrap();
+        let parent = root.check_parents(rel).unwrap();
+        let created = platform::open_confined(
+            &root.directory,
+            rel,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .unwrap();
+
+        // Displace the repository root between `open_confined` and post-create
+        // `verify_created_file` so `descriptor_path(&created)` no longer strips `&self.path`.
+        let displaced = fixture.path().join("displaced-repo");
+        fs::rename(root.path(), &displaced).unwrap();
+        assert!(displaced.join("src/created.rs").exists());
+
+        let result = root.verify_created_file(&created, &parent, rel, name);
+        assert!(matches!(
+            result,
+            Err(PathError::Unconfined | PathError::RootChanged)
+        ));
+        assert!(
+            !displaced.join("src/created.rs").exists(),
+            "post-create check_location failure must unlink the displaced empty inode"
+        );
+    }
+
+    #[test]
+    fn nfc_and_case_folding_normalizes_precomposed_decomposed_and_non_utf8_components() {
+        use std::os::unix::ffi::OsStrExt;
+
+        // NFC `Café` vs NFD `Cafe\u{0301}` vs uppercase NFD `CAFE\u{0301}` vs NFC `CAFÉ`
+        let nfc_mixed = OsStr::new("Caf\u{00e9}");
+        let nfd_lower = OsStr::new("cafe\u{0301}");
+        let nfd_upper = OsStr::new("CAFE\u{0301}");
+        let nfc_upper = OsStr::new("CAF\u{00c9}");
+        let expected = fold_component(nfc_mixed);
+        assert_eq!(expected, fold_component(nfd_lower));
+        assert_eq!(expected, fold_component(nfd_upper));
+        assert_eq!(expected, fold_component(nfc_upper));
+
+        // Hybrid valid UTF-8 NFD + raw non-UTF-8 byte still folds both segments deterministically.
+        let non_utf8_upper = OsStr::from_bytes(b"CAFE\xcc\x81-\xff-KEY");
+        let non_utf8_lower = OsStr::from_bytes(b"caf\xc3\xa9-\xff-key");
+        assert_eq!(
+            fold_component(non_utf8_upper),
+            fold_component(non_utf8_lower)
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -791,7 +1067,8 @@ mod platform {
     use super::*;
 
     // Darwin sys/fcntl.h and sys/errno.h. The behavior probe protects hosts
-    // whose kernel silently ignores the newer open flags.
+    // whose kernel silently ignores the newer open flags (`O_NOFOLLOW_ANY`
+    // and `O_RESOLVE_BENEATH`).
     const NOFOLLOW_ANY: OFlags = OFlags::from_bits_retain(0x2000_0000);
     const RESOLVE_BENEATH: OFlags = OFlags::from_bits_retain(0x1000);
     const ENOTCAPABLE: Errno = Errno::from_raw_os_error(107);
@@ -828,8 +1105,19 @@ mod platform {
     }
 
     pub(super) fn verify_support(directory: &OwnedFd) -> Result<(), PathError> {
+        ensure_kernel_flag_support()?;
+        let probe = open_confined(directory, Path::new("."), DIRECTORY, Mode::empty())
+            .map_err(|_| PathError::Unsupported)?;
+        if !same_mount(directory, &probe)? {
+            return Err(PathError::Unsupported);
+        }
         if matches!(
-            unix::openat(directory, "..", DIRECTORY | RESOLVE_BENEATH, Mode::empty()),
+            unix::openat(
+                directory,
+                "..",
+                DIRECTORY | NOFOLLOW_ANY | RESOLVE_BENEATH,
+                Mode::empty(),
+            ),
             Err(ENOTCAPABLE)
         ) {
             Ok(())

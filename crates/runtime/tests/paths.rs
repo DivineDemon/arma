@@ -190,24 +190,52 @@ fn excludes_credentials_metadata_and_configured_subtrees() {
     let (_fixture, owner, root, policy) = workspace();
     fs::create_dir(root.path().join("src/private")).unwrap();
     fs::create_dir(root.path().join(".arma")).unwrap();
+    for dir in ["src/.docker", "src/.gcloud", "src/.azure"] {
+        fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
     for path in [
         ".git/config",
         ".arma/journal",
         "src/private/token",
         "src/.ENV",
         "src/.env.production",
+        "src/.envrc",
+        "src/.ENVRC",
+        "src/.npmrc",
+        "src/.pypirc",
+        "src/.docker/config.json",
+        "src/.gcloud/access_tokens.db",
+        "src/.azure/accessTokens.json",
+        "src/id_rsa",
+        "src/ID_ED25519",
+        "src/id_ecdsa",
+        "src/id_dsa",
+        "src/id_ed25519_sk",
+        "src/terraform.tfstate",
+        "src/terraform.tfstate.backup",
+        "src/prod.TFVARS",
+        "src/prod.auto.tfvars.json",
+        "src/credentials.json",
+        "src/CREDENTIALS.JSON",
+        "src/.vault-token",
         "src/client.PEM",
         "src/state.sqlite-wal",
     ] {
         fs::write(root.path().join(path), b"secret").unwrap();
-        assert!(matches!(
-            root.open_read(Path::new(path), &policy, owner),
-            Err(PathError::Excluded)
-        ));
-        assert!(matches!(
-            root.create_empty_file(Path::new(path), &policy, owner),
-            Err(PathError::Excluded)
-        ));
+        assert!(
+            matches!(
+                root.open_read(Path::new(path), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded on open_read({path})"
+        );
+        assert!(
+            matches!(
+                root.create_empty_file(Path::new(path), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded on create_empty_file({path})"
+        );
     }
     root.create_empty_file(Path::new("src/.env.example"), &policy, owner)
         .unwrap();
@@ -215,19 +243,117 @@ fn excludes_credentials_metadata_and_configured_subtrees() {
         root.open_read(Path::new("src/.env.example"), &policy, owner)
             .is_ok()
     );
-    assert!(
-        root.open_read(Path::new("src/PRIVATE/token"), &policy, owner)
-            .is_err()
-    );
-    assert!(
-        root.create_empty_file(Path::new("src/PRIVATE/new"), &policy, owner)
-            .is_err()
-    );
+    // Case-folded custom `excluded` prefix ("src/private") MUST return `PathError::Excluded`
+    // directly (not `NotFound`), across read, create, directory creation, and write_file!
+    for alias in [
+        "src/PRIVATE/token",
+        "SRC/private/token",
+        "Src/Private/Sub/file.txt",
+    ] {
+        assert!(
+            matches!(
+                root.open_read(Path::new(alias), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded for {alias}"
+        );
+        assert!(
+            matches!(
+                root.create_empty_file(Path::new(alias), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded for {alias}"
+        );
+        assert!(
+            matches!(
+                root.create_directories(Path::new(alias), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded for {alias}"
+        );
+        assert!(
+            matches!(
+                root.write_file(Path::new(alias), None, b"blocked", &policy, owner),
+                Err(arma_runtime::paths::edits::EditError::Path(
+                    PathError::Excluded
+                ))
+            ),
+            "expected Excluded for {alias}"
+        );
+    }
     assert!(!root.path().join("src/private/new").exists());
     assert!(matches!(
         ProjectRoot::discover(owner.project_id, root.path(), vec!["../invalid".into()]),
         Err(PathError::InvalidPath)
     ));
+}
+
+#[test]
+fn nfc_and_nfd_unicode_excluded_prefixes_fail_closed_across_case_variants() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("src")).unwrap();
+
+    let owner = owner();
+    // Configure exclusion using NFC precomposed lowercase `src/café` and NFD decomposed `src/se\u{0301}cret.txt`
+    let root = ProjectRoot::discover(
+        owner.project_id,
+        &repo,
+        vec!["src/caf\u{00e9}".into(), "src/se\u{0301}cret.txt".into()],
+    )
+    .unwrap();
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        owner,
+        Grants {
+            read: vec![root.path().into()],
+            write: vec![root.path().join("src")],
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+
+    for blocked in [
+        "src/caf\u{00e9}/key.txt",       // NFC exact
+        "src/cafe\u{0301}/key.txt",      // NFD decomposed (APFS form)
+        "src/CAF\u{00c9}/key.txt",       // NFC uppercase
+        "src/CAFE\u{0301}/key.txt",      // NFD uppercase
+        "SRC/Caf\u{0065}\u{0301}/sub/a", // Mixed parent + NFD mixed case
+        "src/s\u{00e9}cret.txt",         // NFC against NFD exclusion
+        "src/S\u{00c9}CRET.TXT",         // NFC uppercase against NFD exclusion
+        "src/SE\u{0301}CRET.TXT",        // NFD uppercase against NFD exclusion
+    ] {
+        assert!(
+            matches!(
+                root.open_read(Path::new(blocked), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded on open_read({blocked:?})"
+        );
+        assert!(
+            matches!(
+                root.create_empty_file(Path::new(blocked), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded on create_empty_file({blocked:?})"
+        );
+        assert!(
+            matches!(
+                root.create_directories(Path::new(blocked), &policy, owner),
+                Err(PathError::Excluded)
+            ),
+            "expected Excluded on create_directories({blocked:?})"
+        );
+    }
+
+    // Non-matching Unicode sibling remains usable.
+    root.create_empty_file(Path::new("src/cafeteria.rs"), &policy, owner)
+        .unwrap();
+    assert!(
+        root.open_read(Path::new("src/cafeteria.rs"), &policy, owner)
+            .is_ok()
+    );
 }
 
 #[test]

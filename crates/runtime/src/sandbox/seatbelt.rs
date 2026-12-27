@@ -385,9 +385,23 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
         ".aws",
         ".gnupg",
         ".kube",
+        ".docker",
+        ".gcloud",
+        ".azure",
         ".env",
+        ".envrc",
+        ".npmrc",
+        ".pypirc",
         ".netrc",
         ".git-credentials",
+        ".vault-token",
+        "credentials.json",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+        "id_ecdsa_sk",
+        "id_ed25519_sk",
     ]
     .into_iter()
     .map(ere_case_insensitive)
@@ -408,11 +422,21 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
     )
     .expect("String write");
 
-    let ext_simple = ["pem", "key", "p12", "pfx", "local.toml"]
-        .into_iter()
-        .map(ere_case_insensitive)
-        .collect::<Vec<_>>()
-        .join("|");
+    let ext_simple = [
+        "pem",
+        "key",
+        "p12",
+        "pfx",
+        "local.toml",
+        "tfstate",
+        "tfstate.backup",
+        "tfvars",
+        "tfvars.json",
+    ]
+    .into_iter()
+    .map(ere_case_insensitive)
+    .collect::<Vec<_>>()
+    .join("|");
     let db_ext = ["sqlite", "sqlite3", "db"]
         .into_iter()
         .map(ere_case_insensitive)
@@ -425,7 +449,7 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
         .join("|");
     writeln!(
         profile,
-        "(deny file-read* file-write* process-exec (regex #\"^{root_re_inner}/(.+/)?[^/]+\\.({ext_simple}|({db_ext})({db_sidecar})?)(/.*)?$\"))"
+        "(deny file-read* file-write* process-exec (regex #\"^{root_re_inner}/(.+/)?[^/]*\\.({ext_simple}|({db_ext})({db_sidecar})?)(/.*)?$\"))"
     )
     .expect("String write");
 
