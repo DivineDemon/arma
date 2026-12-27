@@ -100,6 +100,7 @@ pub struct AntigravityConnection {
     pub initialization: Initialization,
     native: NativeSessionRef,
     workspace: std::path::PathBuf,
+    account_home: std::path::PathBuf,
     transport: ProcessTransport,
     containment: Option<NativeContainment>,
 }
@@ -241,6 +242,9 @@ impl AntigravityConnection {
     ) -> Result<Self, AntigravityError> {
         let mut launch = account_command(executable, account_home, workspace)?;
         let workspace = workspace.canonicalize().map_err(TransportError::from)?;
+        let resolved_home = account_home
+            .canonicalize()
+            .unwrap_or_else(|_| account_home.to_path_buf());
         launch.current_dir(&workspace);
         probe_version(
             account_command(executable, account_home, &workspace)?,
@@ -262,7 +266,15 @@ impl AntigravityConnection {
             launch.args(["--conversation", id]);
         }
         let transport = ProcessTransport::spawn(launch, ProcessFormat::JsonLines, limits)?;
-        Self::finish_startup(account, workspace, transport, conversation, None).await
+        Self::finish_startup(
+            account,
+            workspace,
+            resolved_home,
+            transport,
+            conversation,
+            None,
+        )
+        .await
     }
 
     async fn start_confined(
@@ -295,6 +307,7 @@ impl AntigravityConnection {
             policy,
             subject,
         )?;
+        let account_home = launched.containment.account_home().to_path_buf();
         let transport = ProcessTransport::from_piped(
             launched.process,
             launched.stdin,
@@ -305,6 +318,7 @@ impl AntigravityConnection {
         Self::finish_startup(
             launch.account,
             workspace,
+            account_home,
             transport,
             conversation,
             Some(launched.containment),
@@ -315,6 +329,7 @@ impl AntigravityConnection {
     async fn finish_startup(
         account: ProviderAccountId,
         workspace: std::path::PathBuf,
+        account_home: std::path::PathBuf,
         mut transport: ProcessTransport,
         conversation: Option<&str>,
         containment: Option<NativeContainment>,
@@ -353,6 +368,7 @@ impl AntigravityConnection {
             initialization,
             native,
             workspace,
+            account_home,
             transport,
             containment,
         })
@@ -366,6 +382,10 @@ impl AntigravityConnection {
         &self.workspace
     }
 
+    pub fn account_home(&self) -> &Path {
+        &self.account_home
+    }
+
     pub fn containment(&self) -> Option<&NativeContainment> {
         self.containment.as_ref()
     }
@@ -375,6 +395,7 @@ impl AntigravityConnection {
         AntigravityTurnSession::new(
             self.native,
             self.workspace,
+            self.account_home,
             self.transport,
             self.containment,
         )

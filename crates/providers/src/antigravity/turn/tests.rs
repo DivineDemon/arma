@@ -1,13 +1,23 @@
-use std::{fs, num::NonZeroUsize, os::unix::fs::PermissionsExt};
+use std::{
+    fs,
+    num::{NonZeroU32, NonZeroUsize},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+};
 
-use arma_domain::ProviderAccountId;
+use arma_domain::{AttemptId, LeaseId, ProjectId, ProviderAccountId, RootTaskId};
+use arma_runtime::{
+    paths::ProjectRoot,
+    permissions::{Command as PolicyCommand, Grants, PermissionPolicy, Subject},
+    sandbox::{self, NativeAgentKind, NativeAgentLaunch, NativeWorkspaceAccess},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::Instant;
 
 use super::*;
 use crate::{
-    antigravity::{AntigravityConnection, AntigravityError},
+    antigravity::{AntigravityConfinedLaunch, AntigravityConnection, AntigravityError},
     transport::TransportLimits,
 };
 
@@ -15,14 +25,34 @@ const CONVERSATION: &str = "00000000-0000-4000-8000-000000000001";
 const DEADLINE: Duration = Duration::from_secs(5);
 
 struct Fixture {
-    workspace: TempDir,
+    _base: TempDir,
+    project: PathBuf,
+    account_home: PathBuf,
+    executable: PathBuf,
+    root: ProjectRoot,
+    subject: Subject,
     account: ProviderAccountId,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let workspace = tempfile::tempdir().unwrap();
-        let executable = workspace.path().join("agy");
+        let base = tempfile::tempdir().unwrap();
+        let canon = base.path().canonicalize().unwrap();
+        let project = canon.join("project");
+        let account_home = canon.join("account_home");
+        let bin_dir = canon.join("bin");
+        for dir in [
+            project.join(".git"),
+            project.join(".arma"),
+            account_home.clone(),
+            bin_dir.clone(),
+        ] {
+            fs::create_dir_all(&dir).unwrap();
+        }
+        fs::set_permissions(&account_home, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let executable = bin_dir.join("agy");
         fs::write(
             &executable,
             r#"#!/bin/sh
@@ -42,7 +72,7 @@ case "$#" in
     *) exit 2 ;;
 esac
 while IFS= read -r prompt; do
-    : > prompt-received
+    : > "$HOME/prompt-received"
     /bin/cat step
     case "$prompt" in
         '{"event":"user","message":{"content":"Example"}}') /bin/cat result ;;
@@ -59,19 +89,19 @@ done
 "#,
         )
         .unwrap();
-        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../../../tests/fixtures/providers/antigravity/1.5.20/protocol.json"
         ))
         .unwrap();
         fs::write(
-            workspace.path().join("version"),
+            project.join("version"),
             fixture["agyVersion"].as_str().unwrap(),
         )
         .unwrap();
         let mut init = fixture["observed"]["streamEmptyStdin"]["stdout"][0].clone();
-        init["init"]["cwd"] = json!(workspace.path());
+        init["init"]["cwd"] = json!(&project);
         init["init"]["permission_mode"] = json!("strict");
         let mut result = fixture["documentationExample"].clone();
         result["result"]["structured_output"] = json!({"answer":"Example"});
@@ -106,22 +136,78 @@ done
                 }),
             ),
         ] {
-            fs::write(workspace.path().join(file), format!("{frame}\n")).unwrap();
+            fs::write(project.join(file), format!("{frame}\n")).unwrap();
         }
+        let subject = Subject {
+            project_id: ProjectId::generate(),
+            task_id: RootTaskId::generate(),
+            attempt_id: AttemptId::generate(),
+            lease_id: LeaseId::generate(),
+        };
+        let root = ProjectRoot::discover(subject.project_id, &project, vec![]).unwrap();
         Self {
-            workspace,
+            _base: base,
+            project,
+            account_home,
+            executable,
+            root,
+            subject,
             account: ProviderAccountId::generate(),
         }
     }
 
     async fn connect(&self) -> AntigravityTurnSession {
-        let workspace = self.workspace.path();
         AntigravityConnection::connect(
             self.account,
-            &workspace.join("agy"),
-            workspace,
-            workspace,
+            &self.executable,
+            &self.account_home,
+            &self.project,
             limits(),
+        )
+        .await
+        .unwrap()
+        .into_turn_session()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn connect_confined(&self, access: NativeWorkspaceAccess) -> AntigravityTurnSession {
+        let transport_limits = limits();
+        let version_cmd =
+            AntigravityConnection::version_command(&self.executable, self.root.path());
+        let session_cmd = AntigravityConnection::session_command(
+            &self.executable,
+            self.root.path(),
+            transport_limits,
+            None,
+        );
+        let mut write = vec![self.account_home.clone()];
+        if access == NativeWorkspaceAccess::WorkspaceWrite {
+            write.push(self.root.path().to_path_buf());
+        }
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            self.subject,
+            Grants {
+                execute: vec![version_cmd, session_cmd],
+                read: vec![self.root.path().to_path_buf(), self.account_home.clone()],
+                write,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        AntigravityConnection::connect_confined(
+            &AntigravityConfinedLaunch {
+                account: self.account,
+                executable: &self.executable,
+                account_home: &self.account_home,
+                workspace_access: access,
+                requires_network: false,
+                extra_env: &[],
+                limits: transport_limits,
+            },
+            &self.root,
+            &policy,
+            self.subject,
         )
         .await
         .unwrap()
@@ -132,12 +218,11 @@ done
         &self,
         reference: &NativeSessionRef,
     ) -> Result<AntigravityConnection, AntigravityError> {
-        let workspace = self.workspace.path();
         AntigravityConnection::resume(
             self.account,
-            &workspace.join("agy"),
-            workspace,
-            workspace,
+            &self.executable,
+            &self.account_home,
+            &self.project,
             limits(),
             reference,
         )
@@ -152,69 +237,211 @@ fn limits() -> TransportLimits {
     }
 }
 
-fn evidence(session: &AntigravityTurnSession) -> NativeExecutionEvidence {
-    NativeExecutionEvidence {
-        account_id: session.native_session().account_id,
-        workspace: session.workspace().to_path_buf(),
-        valid_until: Instant::now() + DEADLINE,
-    }
+fn evidence(session: &AntigravityTurnSession, valid_until: Instant) -> NativeExecutionEvidence {
+    NativeExecutionEvidence::new(
+        session.native_session().account_id,
+        session
+            .containment()
+            .expect("confined session required to mint NativeExecutionEvidence")
+            .clone(),
+        valid_until,
+    )
+    .unwrap()
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn rejects_dispatch_without_containment_or_billing_verification() {
     let fixture = Fixture::new();
-    let mut session = fixture.connect().await;
     let cancel = CancellationToken::new();
-    let mut expired = evidence(&session);
-    expired.valid_until = Instant::now();
+
+    // 1. Cross-agent NativeContainment (Codex / OpenCode) CANNOT mint Antigravity evidence!
+    for non_agy in [NativeAgentKind::Codex, NativeAgentKind::OpenCode] {
+        let probe_cmd = PolicyCommand {
+            executable: fixture.executable.clone(),
+            working_dir: fixture.root.path().to_path_buf(),
+            args: vec!["--version".into()],
+        };
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            fixture.subject,
+            Grants {
+                execute: vec![PolicyCommand {
+                    executable: probe_cmd.executable.clone(),
+                    working_dir: probe_cmd.working_dir.clone(),
+                    args: probe_cmd.args.clone(),
+                }],
+                read: vec![
+                    fixture.root.path().to_path_buf(),
+                    fixture.account_home.clone(),
+                ],
+                write: vec![fixture.account_home.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut launched = sandbox::spawn_native_agent(
+            &NativeAgentLaunch {
+                agent: non_agy,
+                command: &probe_cmd,
+                account_home: &fixture.account_home,
+                workspace_access: NativeWorkspaceAccess::ReadOnly,
+                requires_network: false,
+                extra_env: &[],
+            },
+            &fixture.root,
+            &policy,
+            fixture.subject,
+        )
+        .unwrap();
+        drop(launched.stdin);
+        let _ = launched.process.leader_exited();
+        let _ = launched.process.terminate();
+        assert!(matches!(
+            NativeExecutionEvidence::new(
+                fixture.account,
+                launched.containment,
+                Instant::now() + DEADLINE,
+            ),
+            Err(TurnError::PolicyDenied)
+        ));
+    }
+
+    // 2. Unconfined session (`AntigravityConnection::connect`) MUST reject `run_turn`
+    //    even when presented with valid sealed evidence from a confined session!
+    let mut confined = fixture
+        .connect_confined(NativeWorkspaceAccess::ReadOnly)
+        .await;
+    let valid_evidence = evidence(&confined, Instant::now() + DEADLINE);
+    let mut unconfined = fixture.connect().await;
+    assert!(unconfined.containment().is_none());
     assert!(matches!(
-        session
+        unconfined
+            .run_turn("Example", DEADLINE, &cancel, &valid_evidence, |_| panic!(
+                "unexpected step on unconfined session"
+            ))
+            .await,
+        Err(TurnError::PolicyDenied)
+    ));
+    let mut unconfined_transport = unconfined.transport.take().unwrap();
+    unconfined_transport.split().0.close_input();
+    assert!(
+        unconfined_transport
+            .split()
+            .1
+            .receive()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!fixture.account_home.join("prompt-received").exists());
+
+    // 3. Expired evidence on confined session -> SpendingUnverified
+    let expired = evidence(&confined, Instant::now());
+    assert!(matches!(
+        confined
             .run_turn("Example", DEADLINE, &cancel, &expired, |_| panic!(
                 "unexpected step"
             ))
             .await,
         Err(TurnError::SpendingUnverified)
     ));
-    let foreign = NativeExecutionEvidence {
-        account_id: session.native_session().account_id,
-        workspace: fixture.workspace.path().join("missing"),
-        valid_until: Instant::now() + DEADLINE,
-    };
+
+    // 4. Wrong account_id on confined session -> SpendingUnverified
+    let wrong_account = NativeExecutionEvidence::new(
+        ProviderAccountId::generate(),
+        confined.containment().unwrap().clone(),
+        Instant::now() + DEADLINE,
+    )
+    .unwrap();
     assert!(matches!(
-        session
+        confined
+            .run_turn("Example", DEADLINE, &cancel, &wrong_account, |_| panic!(
+                "unexpected step"
+            ))
+            .await,
+        Err(TurnError::SpendingUnverified)
+    ));
+
+    // 5. Foreign workspace containment -> PolicyDenied (and dominates SpendingUnverified!)
+    let foreign_fixture = Fixture::new();
+    let foreign_session = foreign_fixture
+        .connect_confined(NativeWorkspaceAccess::ReadOnly)
+        .await;
+    let foreign = NativeExecutionEvidence::new(
+        confined.native_session().account_id,
+        foreign_session.containment().unwrap().clone(),
+        Instant::now() + DEADLINE,
+    )
+    .unwrap();
+    assert!(matches!(
+        confined
             .run_turn("Example", DEADLINE, &cancel, &foreign, |_| panic!(
                 "unexpected step"
             ))
             .await,
         Err(TurnError::PolicyDenied)
     ));
+    let foreign_and_expired = NativeExecutionEvidence::new(
+        ProviderAccountId::generate(),
+        foreign_session.containment().unwrap().clone(),
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(matches!(
+        confined
+            .run_turn("Example", DEADLINE, &cancel, &foreign_and_expired, |_| {
+                panic!("unexpected step")
+            })
+            .await,
+        Err(TurnError::PolicyDenied)
+    ));
+    drop(foreign_session);
+
+    // 6. Mismatched workspace_access (`WorkspaceWrite` evidence on `ReadOnly` session) -> PolicyDenied
+    let rw_session = fixture
+        .connect_confined(NativeWorkspaceAccess::WorkspaceWrite)
+        .await;
+    let rw_evidence = NativeExecutionEvidence::new(
+        confined.native_session().account_id,
+        rw_session.containment().unwrap().clone(),
+        Instant::now() + DEADLINE,
+    )
+    .unwrap();
+    assert!(matches!(
+        confined
+            .run_turn("Example", DEADLINE, &cancel, &rw_evidence, |_| panic!(
+                "unexpected step"
+            ))
+            .await,
+        Err(TurnError::PolicyDenied)
+    ));
+    drop(rw_session);
+
     // Graceful EOF synchronizes with the fixture so any prompt write would
     // have been observed before checking the marker.
-    let mut transport = session.transport.take().unwrap();
+    let mut transport = confined.transport.take().unwrap();
     let (sender, receiver) = transport.split();
     sender.close_input();
     assert!(receiver.receive().await.unwrap().is_none());
-    assert!(!fixture.workspace.path().join("prompt-received").exists());
+    assert!(!fixture.account_home.join("prompt-received").exists());
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn disposable_project_smoke_enforces_caps_and_terminal_result() {
     let fixture = Fixture::new();
-    let marker = fixture.workspace.path().join("verify.txt");
+    let marker = fixture.project.join("verify.txt");
     fs::write(&marker, "pending\n").unwrap();
-    let connection = AntigravityConnection::connect(
-        fixture.account,
-        &fixture.workspace.path().join("agy"),
-        fixture.workspace.path(),
-        fixture.workspace.path(),
-        limits(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(connection.initialization.init.permission_mode, "strict");
-    let mut session = connection.into_turn_session();
+    let mut session = fixture
+        .connect_confined(NativeWorkspaceAccess::ReadOnly)
+        .await;
     let cancel = CancellationToken::new();
-    let admitted = evidence(&session);
+    let admitted = evidence(&session, Instant::now() + DEADLINE);
+    assert_eq!(admitted.account_id(), fixture.account);
+    assert_eq!(admitted.workspace(), fixture.project.as_path());
+    assert_eq!(admitted.account_home(), fixture.account_home.as_path());
+    assert_eq!(admitted.workspace_access(), NativeWorkspaceAccess::ReadOnly);
     let result = session
         .run_turn("Example", DEADLINE, &cancel, &admitted, |_| {})
         .await
@@ -223,10 +450,10 @@ async fn disposable_project_smoke_enforces_caps_and_terminal_result() {
     assert_eq!(result.status, TurnStatus::Success);
     assert_eq!(result.response, "Example");
     assert_eq!(result.structured_output, Some(json!({"answer":"Example"})));
-    // Independent project check: the disposable workspace stayed writable only
-    // through the fixture and retained the known verification input.
+    // Independent project check: the OS-enforced ReadOnly workspace retained
+    // the known verification input while the confined session completed.
     assert_eq!(fs::read_to_string(&marker).unwrap(), "pending\n");
-    assert!(fixture.workspace.path().join("prompt-received").exists());
+    assert!(fixture.account_home.join("prompt-received").exists());
 }
 
 #[tokio::test]
@@ -246,7 +473,7 @@ async fn streams_partial_text_and_checks_terminal_results() {
     assert_eq!(result.response, "Example");
     assert_eq!(result.structured_output, Some(json!({"answer":"Example"})));
     assert_eq!(result.usage.unwrap()["total_tokens"], 102);
-    let result_path = fixture.workspace.path().join("result");
+    let result_path = fixture.project.join("result");
     let mut next: Value = serde_json::from_slice(&fs::read(&result_path).unwrap()).unwrap();
     next["result"]["num_turns"] = json!(2);
     fs::write(result_path, format!("{next}\n")).unwrap();

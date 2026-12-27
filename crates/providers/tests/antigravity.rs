@@ -190,7 +190,19 @@ async fn installed_antigravity_requires_handoff_for_missing_conversation() {
 #[tokio::test]
 #[ignore = "opt-in Antigravity disposable turn; set ARMA_AGY_SMOKE=1 plus authorized CLI home"]
 async fn installed_antigravity_disposable_project_smoke() {
-    use arma_providers::antigravity::{NativeExecutionEvidence, TurnStatus};
+    use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId};
+    use arma_providers::antigravity::{
+        AntigravityConfinedLaunch, NativeExecutionEvidence, TurnStatus,
+    };
+    use arma_runtime::{
+        paths::ProjectRoot,
+        permissions::{
+            DataClass, Grants, NetworkAccess, NetworkOperation, NetworkProtocol, PermissionPolicy,
+            Subject,
+        },
+        sandbox::NativeWorkspaceAccess,
+    };
+    use std::num::{NonZeroU16, NonZeroU32};
     use tokio::time::Instant;
     use tokio_util::sync::CancellationToken;
 
@@ -202,30 +214,86 @@ async fn installed_antigravity_disposable_project_smoke() {
     let executable = std::env::var_os("ARMA_AGY_BIN").expect("absolute agy executable");
     let home = std::env::var_os("ARMA_AGY_ACCOUNT_HOME").expect("Antigravity account home");
     let workspace = tempfile::tempdir().unwrap();
-    fs::write(workspace.path().join("verify.txt"), "pending\n").unwrap();
+    let workspace_path = workspace.path().canonicalize().unwrap();
+    fs::create_dir_all(workspace_path.join(".git")).unwrap();
+    fs::write(workspace_path.join("verify.txt"), "pending\n").unwrap();
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, &workspace_path, vec![]).unwrap();
     let account = ProviderAccountId::generate();
-    let connection = AntigravityConnection::connect(
-        account,
-        Path::new(&executable),
-        Path::new(&home),
-        workspace.path(),
-        TransportLimits {
-            timeout: Duration::from_secs(90),
-            ..limits()
+    let home_path = Path::new(&home).canonicalize().unwrap();
+    let exe_path = Path::new(&executable);
+    let smoke_limits = TransportLimits {
+        timeout: Duration::from_secs(90),
+        ..limits()
+    };
+    let https_port = NonZeroU16::new(443).unwrap();
+    let allowed_hosts = std::env::var("ARMA_AGY_ALLOWED_HOSTS").unwrap_or_else(|_| {
+        "cloudcode-pa.googleapis.com,daily-cloudcode-pa.googleapis.com,oauth2.googleapis.com,antigravity.google".into()
+    });
+    let network: Vec<NetworkAccess> = allowed_hosts
+        .split(',')
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(|host| NetworkAccess {
+            protocol: NetworkProtocol::Https,
+            host: host.into(),
+            port: https_port,
+            operation: NetworkOperation::Send,
+            data: DataClass::ProjectPrivate,
+        })
+        .collect();
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![
+                AntigravityConnection::version_command(exe_path, root.path()),
+                AntigravityConnection::session_command(exe_path, root.path(), smoke_limits, None),
+            ],
+            read: vec![root.path().to_path_buf(), home_path.clone()],
+            write: vec![home_path.clone()],
+            network,
+            ..Default::default()
         },
+    )
+    .unwrap();
+    let connection = AntigravityConnection::connect_confined(
+        &AntigravityConfinedLaunch {
+            account,
+            executable: exe_path,
+            account_home: &home_path,
+            workspace_access: NativeWorkspaceAccess::ReadOnly,
+            requires_network: true,
+            extra_env: &[],
+            limits: smoke_limits,
+        },
+        &root,
+        &policy,
+        subject,
     )
     .await
     .unwrap();
     assert_eq!(connection.initialization.init.permission_mode, "strict");
     let conversation = connection.initialization.conversation_id.clone();
     let mut session = connection.into_turn_session();
-    let evidence = NativeExecutionEvidence {
-        account_id: account,
-        workspace: session.workspace().to_path_buf(),
-        // Live admission still requires independently verified no-overage.
-        // This opt-in smoke is blocked unless the operator has attested that.
-        valid_until: Instant::now() + Duration::from_secs(90),
-    };
+    let containment = session
+        .containment()
+        .expect("confined session must carry runtime NativeContainment")
+        .clone();
+    // Live admission still requires independently verified no-overage.
+    // This opt-in smoke is blocked unless the operator has attested that.
+    let evidence = NativeExecutionEvidence::new(
+        account,
+        containment,
+        Instant::now() + Duration::from_secs(90),
+    )
+    .unwrap();
     let claim = s06::SmokeClaim::acquire("antigravity");
     let result = session
         .run_turn(
@@ -241,7 +309,7 @@ async fn installed_antigravity_disposable_project_smoke() {
     assert_eq!(result.status, TurnStatus::Success);
     assert_eq!(result.response.trim(), "arma-antigravity-ok");
     assert_eq!(
-        fs::read_to_string(workspace.path().join("verify.txt")).unwrap(),
+        fs::read_to_string(workspace_path.join("verify.txt")).unwrap(),
         "pending\n"
     );
     claim.verify();
@@ -436,4 +504,225 @@ fi
         AntigravityConnection::connect_confined(&bad_launch, &root, &policy, subject).await,
         Err(AntigravityError::Sandbox(_))
     ));
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn confined_antigravity_run_turn_enforces_sealed_evidence_and_blocks_laundering() {
+    use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId};
+    use arma_providers::antigravity::{
+        AntigravityConfinedLaunch, NativeExecutionEvidence, TurnError, TurnStatus,
+    };
+    use arma_runtime::{
+        paths::ProjectRoot,
+        permissions::{Grants, PermissionPolicy, Subject},
+        sandbox::NativeWorkspaceAccess,
+    };
+    use std::num::NonZeroU32;
+    use tokio::time::Instant;
+    use tokio_util::sync::CancellationToken;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let project = base.join("project");
+    let account_home = base.join("agy_home");
+    let bin_dir = base.join("bin");
+    for dir in [
+        project.join(".git"),
+        project.join(".arma"),
+        account_home.clone(),
+        bin_dir.clone(),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+    }
+    fs::set_permissions(&account_home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(project.join("allowed.txt"), b"turn-workspace\n").unwrap();
+    fs::write(project.join(".env"), b"AGY_TURN_SECRET=1\n").unwrap();
+    fs::write(project.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(project.join(".arma/journal"), b"private\n").unwrap();
+    let outside = base.join("outside_turn_secret");
+    fs::write(&outside, b"OUTSIDE_TURN_SECRET\n").unwrap();
+
+    let fake_agy = bin_dir.join("agy");
+    fs::write(
+        &fake_agy,
+        format!(
+            r#"#!/bin/sh
+set -e
+if [ "$1" = "--version" ]; then
+    printf '1.5.22\n'
+    exit 0
+fi
+conv="conv-turn-1"
+if [ "${{10}}" = "--conversation" ] && [ -n "${{11}}" ]; then
+    conv="${{11}}"
+fi
+printf '{{"event":"init","conversation_id":"%s","init":{{"cwd":"%s","tools":["read_file"],"permission_mode":"strict"}}}}\n' "$conv" "$PWD"
+turn=0
+while IFS= read -r prompt; do
+    turn=$((turn + 1))
+    printf '%s\n' "$prompt" >> "$HOME/dispatched_prompts.log"
+    # Verify OS containment holds during live turn execution!
+    [ "$(cat allowed.txt)" = "turn-workspace" ] || exit 21
+    for forbidden in .env .git/HEAD .arma/journal "{outside}"; do
+        if cat "$forbidden" >/dev/null 2>&1; then exit 22; fi
+        if (printf pwned > "$forbidden") 2>/dev/null; then exit 23; fi
+    done
+    if (printf pwned > allowed.txt) 2>/dev/null; then exit 24; fi
+    printf '{{"event":"step_update","step_update":{{"conversation_id":"%s","step_index":%d,"state":"ACTIVE","step_type":"agent_response","text_delta":"confined-"}}}}\n' "$conv" "$turn"
+    printf '{{"event":"result","result":{{"conversation_id":"%s","status":"SUCCESS","response":"confined-turn-ok","num_turns":%d}}}}\n' "$conv" "$turn"
+done
+"#,
+            outside = outside.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, &project, vec![]).unwrap();
+    let account = ProviderAccountId::generate();
+    let transport_limits = limits();
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            execute: vec![
+                AntigravityConnection::version_command(&fake_agy, root.path()),
+                AntigravityConnection::session_command(
+                    &fake_agy,
+                    root.path(),
+                    transport_limits,
+                    None,
+                ),
+                AntigravityConnection::session_command(
+                    &fake_agy,
+                    root.path(),
+                    transport_limits,
+                    Some("conv-turn-1"),
+                ),
+            ],
+            read: vec![root.path().to_path_buf(), account_home.clone()],
+            write: vec![account_home.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let launch = AntigravityConfinedLaunch {
+        account,
+        executable: &fake_agy,
+        account_home: &account_home,
+        workspace_access: NativeWorkspaceAccess::ReadOnly,
+        requires_network: false,
+        extra_env: &[],
+        limits: transport_limits,
+    };
+
+    // 1. Confined session + sealed NativeExecutionEvidence::new executes turn inside OS sandbox
+    let connection = AntigravityConnection::connect_confined(&launch, &root, &policy, subject)
+        .await
+        .unwrap();
+    let native_ref = connection.native_session().clone();
+    let mut session = connection.into_turn_session();
+    let containment = session.containment().unwrap().clone();
+    let evidence = NativeExecutionEvidence::new(
+        account,
+        containment,
+        Instant::now() + Duration::from_secs(30),
+    )
+    .unwrap();
+
+    // 2. Laundering valid sealed evidence onto an UNCONFINED session MUST fail closed!
+    let unconfined_conn = AntigravityConnection::connect(
+        account,
+        &fake_agy,
+        &account_home,
+        &project,
+        transport_limits,
+    )
+    .await
+    .unwrap();
+    let mut unconfined_session = unconfined_conn.into_turn_session();
+    assert!(matches!(
+        unconfined_session
+            .run_turn(
+                "must-never-dispatch",
+                Duration::from_secs(5),
+                &CancellationToken::new(),
+                &evidence,
+                |_| panic!("unconfined session must never emit step"),
+            )
+            .await,
+        Err(TurnError::PolicyDenied)
+    ));
+    drop(unconfined_session);
+    assert!(!account_home.join("dispatched_prompts.log").exists());
+
+    // 3. Dispatch turn on the genuinely confined session succeeds!
+    let mut deltas = String::new();
+    let result = session
+        .run_turn(
+            "run-confined-check",
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            &evidence,
+            |step| {
+                if let Some(delta) = step.text_delta {
+                    deltas.push_str(&delta);
+                }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(deltas, "confined-");
+    assert_eq!(result.status, TurnStatus::Success);
+    assert_eq!(result.response, "confined-turn-ok");
+    assert_eq!(result.num_turns, 1);
+    drop(session);
+
+    // 4. Resume confined and run a turn with freshly minted sealed evidence
+    let resumed_conn =
+        AntigravityConnection::resume_confined(&launch, &root, &policy, subject, &native_ref)
+            .await
+            .unwrap();
+    let mut resumed_session = resumed_conn.into_turn_session();
+    let resumed_evidence = NativeExecutionEvidence::new(
+        account,
+        resumed_session.containment().unwrap().clone(),
+        Instant::now() + Duration::from_secs(30),
+    )
+    .unwrap();
+    let resumed_result = resumed_session
+        .run_turn(
+            "run-resumed-confined-check",
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            &resumed_evidence,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed_result.status, TurnStatus::Success);
+    assert_eq!(resumed_result.response, "confined-turn-ok");
+    drop(resumed_session);
+
+    let logged = fs::read_to_string(account_home.join("dispatched_prompts.log")).unwrap();
+    assert!(!logged.contains("must-never-dispatch"));
+    assert!(logged.contains("run-confined-check"));
+    assert!(logged.contains("run-resumed-confined-check"));
+    assert_eq!(
+        fs::read(project.join("allowed.txt")).unwrap(),
+        b"turn-workspace\n"
+    );
+    assert_eq!(
+        fs::read(project.join(".env")).unwrap(),
+        b"AGY_TURN_SECRET=1\n"
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"OUTSIDE_TURN_SECRET\n");
 }

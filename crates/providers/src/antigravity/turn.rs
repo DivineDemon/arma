@@ -10,6 +10,7 @@ use arma_domain::{
     PromptMessageRole, PromptWireKind, Provenance, ProviderAccountId, TokenizerRef, UtcTimestamp,
     artifact_for_bytes,
 };
+use arma_runtime::sandbox::{self, NativeAgentKind, NativeContainment, NativeWorkspaceAccess};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -44,26 +45,101 @@ pub enum TurnError {
     Uncertain,
 }
 
-/// Trusted coordinator attestation for one disposable Antigravity workspace.
+/// Trusted coordinator attestation for one confined Antigravity workspace.
 /// Init settings and `/usage` cannot establish containment or no-overage.
+///
+/// Fields are private so callers cannot forge containment without a
+/// runtime-minted [`NativeContainment`] proof from Arma's verified OS sandbox:
+///
+/// ```compile_fail,E0451
+/// use arma_domain::ProviderAccountId;
+/// use arma_providers::antigravity::NativeExecutionEvidence;
+/// use arma_runtime::sandbox::NativeContainment;
+/// use tokio::time::Instant;
+///
+/// fn cannot_forge(containment: NativeContainment) -> NativeExecutionEvidence {
+///     NativeExecutionEvidence {
+///         account_id: ProviderAccountId::generate(),
+///         containment,
+///         valid_until: Instant::now(),
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeExecutionEvidence {
-    pub account_id: ProviderAccountId,
-    pub workspace: PathBuf,
+    account_id: ProviderAccountId,
+    containment: NativeContainment,
     /// Expiry of the independent containment and no-overage observation.
-    pub valid_until: Instant,
+    valid_until: Instant,
 }
 
 impl NativeExecutionEvidence {
+    /// Mint a sealed turn-dispatch attestation from a runtime-minted
+    /// Antigravity [`NativeContainment`] proof and an independent account
+    /// no-overage observation window (`valid_until`).
+    pub fn new(
+        account_id: ProviderAccountId,
+        containment: NativeContainment,
+        valid_until: Instant,
+    ) -> Result<Self, TurnError> {
+        sandbox::require_native_execution().map_err(|_| TurnError::PolicyDenied)?;
+        containment
+            .verify(
+                NativeAgentKind::Antigravity,
+                containment.workspace(),
+                containment.account_home(),
+                containment.workspace_access(),
+            )
+            .map_err(|_| TurnError::PolicyDenied)?;
+        Ok(Self {
+            account_id,
+            containment,
+            valid_until,
+        })
+    }
+
+    pub fn account_id(&self) -> ProviderAccountId {
+        self.account_id
+    }
+
+    pub fn workspace(&self) -> &Path {
+        self.containment.workspace()
+    }
+
+    pub fn account_home(&self) -> &Path {
+        self.containment.account_home()
+    }
+
+    pub fn workspace_access(&self) -> NativeWorkspaceAccess {
+        self.containment.workspace_access()
+    }
+
+    pub fn containment(&self) -> &NativeContainment {
+        &self.containment
+    }
+
+    pub fn valid_until(&self) -> Instant {
+        self.valid_until
+    }
+
     pub(super) fn verify(
         &self,
         account: ProviderAccountId,
-        workspace: &Path,
+        session_containment: &NativeContainment,
     ) -> Result<(), TurnError> {
+        self.containment
+            .verify(
+                NativeAgentKind::Antigravity,
+                session_containment.workspace(),
+                session_containment.account_home(),
+                session_containment.workspace_access(),
+            )
+            .map_err(|_| TurnError::PolicyDenied)?;
+        if &self.containment != session_containment {
+            return Err(TurnError::PolicyDenied);
+        }
         if self.account_id != account || Instant::now() >= self.valid_until {
             return Err(TurnError::SpendingUnverified);
-        }
-        if self.workspace != workspace {
-            return Err(TurnError::PolicyDenied);
         }
         Ok(())
     }
@@ -127,8 +203,9 @@ enum Event {
 pub struct AntigravityTurnSession {
     native: NativeSessionRef,
     workspace: PathBuf,
+    account_home: PathBuf,
     transport: Option<ProcessTransport>,
-    containment: Option<arma_runtime::sandbox::NativeContainment>,
+    containment: Option<NativeContainment>,
     last_completed_turn: u64,
 }
 
@@ -136,12 +213,14 @@ impl AntigravityTurnSession {
     pub(super) fn new(
         native: NativeSessionRef,
         workspace: PathBuf,
+        account_home: PathBuf,
         transport: ProcessTransport,
-        containment: Option<arma_runtime::sandbox::NativeContainment>,
+        containment: Option<NativeContainment>,
     ) -> Self {
         Self {
             native,
             workspace,
+            account_home,
             transport: Some(transport),
             containment,
             last_completed_turn: 0,
@@ -156,14 +235,20 @@ impl AntigravityTurnSession {
         &self.workspace
     }
 
-    pub fn containment(&self) -> Option<&arma_runtime::sandbox::NativeContainment> {
+    pub fn account_home(&self) -> &Path {
+        &self.account_home
+    }
+
+    pub fn containment(&self) -> Option<&NativeContainment> {
         self.containment.as_ref()
     }
 
     /// Submit one prompt and call `on_step` for each correlated step as it
-    /// arrives. The caller owns dispatch authorization, budget, and redaction.
-    /// Keep the callback nonblocking so deadlines and cancellation can be observed.
-    /// Dropping the future during I/O abandons the attachment.
+    /// arrives. Requires a verified OS native-containment backend, a confined
+    /// session attachment, and a matching sealed [`NativeExecutionEvidence`]
+    /// before any prompt byte is written. Keep the callback nonblocking so
+    /// deadlines and cancellation can be observed. Dropping the future during
+    /// I/O abandons the attachment.
     pub async fn run_turn(
         &mut self,
         prompt: &str,
@@ -172,7 +257,17 @@ impl AntigravityTurnSession {
         evidence: &NativeExecutionEvidence,
         on_step: impl FnMut(StepUpdate),
     ) -> Result<TurnResult, TurnError> {
-        evidence.verify(self.native.account_id, &self.workspace)?;
+        sandbox::require_native_execution().map_err(|_| TurnError::PolicyDenied)?;
+        let session_containment = self.containment.as_ref().ok_or(TurnError::PolicyDenied)?;
+        session_containment
+            .verify(
+                NativeAgentKind::Antigravity,
+                &self.workspace,
+                &self.account_home,
+                session_containment.workspace_access(),
+            )
+            .map_err(|_| TurnError::PolicyDenied)?;
+        evidence.verify(self.native.account_id, session_containment)?;
         self.run_authorized_turn(prompt, deadline, cancellation, on_step)
             .await
     }
