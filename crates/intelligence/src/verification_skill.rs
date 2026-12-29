@@ -9,12 +9,19 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    num::NonZeroU32,
+    path::{Component, Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use arma_domain::{Sha256Digest, digest_payload};
+use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId, Sha256Digest, digest_payload};
+use arma_runtime::{
+    paths::ProjectRoot,
+    permissions::{Command as RuntimeCommand, Grants, PermissionPolicy, Subject},
+    sandbox::{self, Route, Scope},
+    subprocess::{Cancellation, Limits, Outcome},
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -41,6 +48,10 @@ const STAGING_DIR: &str = ".arma/pstack/verify-staging";
 const DRAFTS_DIR: &str = ".arma/pstack/verify-drafts";
 const PROJECT_SKILLS: &str = ".cursor/skills";
 const EVAL_REPORT: &str = "evaluation.json";
+/// Wall-clock ceiling for one sandboxed helper script.
+const SANDBOX_HELPER_TIMEOUT: Duration = Duration::from_secs(5);
+/// Captured stdout/stderr bytes per sandboxed helper invocation.
+const SANDBOX_IO_LIMIT: usize = 8 * 1024;
 
 /// User-facing surface the verification skill drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +277,7 @@ pub fn evaluate_verification_skill(
     feature_id: &str,
     isolation_root: &Path,
 ) -> Result<EvaluationReport, VerificationSkillError> {
+    validate_path_segment(feature_id)?;
     let skill_name = skill_dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -382,6 +394,7 @@ pub fn promote_verification_skill(
     skill_dir: &Path,
     report: &EvaluationReport,
 ) -> Result<PromotionOutcome, VerificationSkillError> {
+    validate_path_segment(&report.skill_name)?;
     if report.status != EvaluationStatus::Passed {
         return Ok(PromotionOutcome {
             promoted: false,
@@ -443,6 +456,43 @@ pub fn generate_evaluate_and_maybe_promote(
     Ok((generated, report, promotion))
 }
 
+/// A safe path segment is a single path component: non-empty, without
+/// separators, traversal components, NUL, or line breaks.
+fn validate_path_segment(value: &str) -> Result<(), VerificationSkillError> {
+    let safe = !value.is_empty()
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains('\0')
+        && !value.contains('\n')
+        && !value.contains('\r')
+        && value != "."
+        && value != "..";
+    if !safe {
+        return Err(VerificationSkillError::InvalidSpec(format!(
+            "invalid path segment `{value}`"
+        )));
+    }
+    Ok(())
+}
+
+/// A relative path without `..` components (helper `relative_path` values).
+fn validate_relative_path(value: &str) -> Result<(), VerificationSkillError> {
+    if value.is_empty() || value.contains('\\') || Path::new(value).is_absolute() {
+        return Err(VerificationSkillError::InvalidSpec(format!(
+            "invalid relative path `{value}`"
+        )));
+    }
+    if Path::new(value)
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(VerificationSkillError::InvalidSpec(format!(
+            "invalid relative path `{value}`"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_interview(interview: &VerificationInterview) -> Result<(), VerificationSkillError> {
     if interview.skill_slug.trim().is_empty() {
         return Err(VerificationSkillError::InvalidSpec(
@@ -454,12 +504,14 @@ fn validate_interview(interview: &VerificationInterview) -> Result<(), Verificat
             "skill_slug must be a single path segment".into(),
         ));
     }
+    validate_path_segment(&interview.skill_slug)?;
     if interview.features.is_empty() {
         return Err(VerificationSkillError::InvalidSpec(
             "at least one feature is required".into(),
         ));
     }
     for feature in &interview.features {
+        validate_path_segment(&feature.id)?;
         if feature.id.trim().is_empty() || feature.evaluate_command.trim().is_empty() {
             return Err(VerificationSkillError::InvalidSpec(format!(
                 "feature `{}` needs id and evaluate_command",
@@ -471,6 +523,9 @@ fn validate_interview(interview: &VerificationInterview) -> Result<(), Verificat
         return Err(VerificationSkillError::InvalidSpec(
             "helpers must include launch/doctor/drive/cleanup scripts".into(),
         ));
+    }
+    for helper in &interview.helpers {
+        validate_relative_path(&helper.relative_path)?;
     }
     let names: BTreeMap<_, _> = interview
         .helpers
@@ -541,13 +596,19 @@ fn render_skill_md(interview: &VerificationInterview, name: &str) -> String {
         .map(|helper| format!("- `{}` — {}", helper.relative_path, helper.invocation))
         .collect::<Vec<_>>()
         .join("\n");
+    // Front matter values are escaped so user-controlled newlines/CR cannot
+    // break out of the quoted scalar and inject top-level YAML keys.
+    let front_name = escape_yaml_scalar(name);
+    let front_description = format!("\"{}\"", escape_yaml_scalar(&interview.description));
+    let front_app = escape_yaml_scalar(&interview.app_name);
+    let triggers = format!("/{front_name}, verify {front_app}, acceptance");
     format!(
         r#"---
-name: {name}
-description: {description}
+name: {front_name}
+description: {front_description}
 verification: behavioral
 roles: verification
-triggers: /{name}, verify {app}, acceptance
+triggers: {triggers}
 ---
 
 # {name}
@@ -599,7 +660,9 @@ Kill only what this run started. Remove scratch state. Never delete evidence und
 After generation, run Launch → Doctor → Drive one feature → confirm evidence survives Cleanup before treating this skill as deliverable. Use `/maintain-verification-skill` to keep the map honest.
 "#,
         name = name,
-        description = escape_yaml(&interview.description),
+        front_name = front_name,
+        front_description = front_description,
+        triggers = triggers,
         app = interview.app_name,
         surface = interview.surface.as_str(),
         launch = interview.launch_command,
@@ -746,13 +809,7 @@ fn run_helper(
     env_pairs: &[(String, String)],
     cwd: &Path,
 ) -> PhaseResult {
-    let phase = match name {
-        "launch" => EvaluationPhase::Launch,
-        "doctor" => EvaluationPhase::Doctor,
-        "drive" => EvaluationPhase::Drive,
-        "cleanup" => EvaluationPhase::Cleanup,
-        _ => EvaluationPhase::Drive,
-    };
+    let phase = helper_phase(name);
     let script = scripts.join(name);
     if !script.is_file() {
         return PhaseResult {
@@ -761,6 +818,11 @@ fn run_helper(
             detail: format!("missing helper script {}", script.display()),
             exit_code: None,
         };
+    }
+    // Route helper execution through the OS sandbox when a sandbox workspace
+    // can be built; otherwise fall back to direct execution.
+    if let Some(result) = run_helper_in_sandbox(scripts, name, args, env_pairs, cwd) {
+        return result;
     }
     let mut command = Command::new(&script);
     command.args(args).current_dir(cwd);
@@ -795,6 +857,205 @@ fn run_helper(
             exit_code: None,
         },
     }
+}
+
+fn helper_phase(name: &str) -> EvaluationPhase {
+    match name {
+        "launch" => EvaluationPhase::Launch,
+        "doctor" => EvaluationPhase::Doctor,
+        "drive" => EvaluationPhase::Drive,
+        "cleanup" => EvaluationPhase::Cleanup,
+        _ => EvaluationPhase::Drive,
+    }
+}
+
+/// Run one helper script through `arma_runtime::sandbox` with a timeout.
+///
+/// Returns `None` when the host cannot provide a sandbox workspace (for
+/// example when the isolation paths are not inside the workspace), in which
+/// case callers fall back to direct execution.
+fn run_helper_in_sandbox(
+    scripts: &Path,
+    name: &str,
+    args: &[String],
+    env_pairs: &[(String, String)],
+    cwd: &Path,
+) -> Option<PhaseResult> {
+    let skill_dir = scripts.parent()?;
+    // The sandbox confines file access to its workspace, so the isolation
+    // root and every path the helper needs must live inside that workspace.
+    let workspace = sandbox_workspace_path()?;
+    if !cwd.starts_with(&workspace) {
+        return None;
+    }
+    for (_, value) in env_pairs {
+        let path = Path::new(value);
+        if !path.is_absolute() || !path.starts_with(&workspace) {
+            return None;
+        }
+    }
+    create_sandbox_workspace(skill_dir, &workspace)?;
+    let phase = helper_phase(name);
+    let result = run_helper_in_sandbox_workspace(&workspace, name, args, env_pairs, phase);
+    let _ = fs::remove_dir_all(&workspace);
+    result
+}
+
+/// Run the helper script inside the prepared sandbox workspace.
+fn run_helper_in_sandbox_workspace(
+    workspace: &Path,
+    name: &str,
+    args: &[String],
+    env_pairs: &[(String, String)],
+    phase: EvaluationPhase,
+) -> Option<PhaseResult> {
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = match ProjectRoot::discover(subject.project_id, workspace, Vec::new()) {
+        Ok(root) => root,
+        Err(_) => return None,
+    };
+    let bash = Path::new("/bin/bash")
+        .canonicalize()
+        .or_else(|_| Path::new("/usr/bin/bash").canonicalize())
+        .ok()?;
+    let script_path = workspace.join("skill").join(SCRIPTS_DIR).join(name);
+    // bash -c prelude: export the isolation environment, then run the helper
+    // script through bash (the sandbox only admits native tool executables).
+    let mut prelude = String::new();
+    for (key, value) in env_pairs {
+        prelude.push_str(&format!(
+            "export {}={}; ",
+            shell_quote(key),
+            shell_quote(value)
+        ));
+    }
+    prelude.push_str("exec bash --noprofile --norc ");
+    prelude.push_str(&shell_quote(&script_path.to_string_lossy()));
+    for arg in args {
+        prelude.push(' ');
+        prelude.push_str(&shell_quote(arg));
+    }
+    let make_command = || RuntimeCommand {
+        executable: bash.clone(),
+        working_dir: root.path().to_path_buf(),
+        args: vec![
+            "--noprofile".into(),
+            "--norc".into(),
+            "-c".into(),
+            prelude.clone(),
+        ],
+    };
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            read: vec![root.path().join("skill")],
+            execute: vec![make_command()],
+            ..Grants::default()
+        },
+    )
+    .ok()?;
+    let scope = Scope {
+        route: Route::LocalShell,
+        read: vec![PathBuf::from("skill")],
+        write: Vec::new(),
+        requires_network: false,
+    };
+    let limits = Limits {
+        timeout: SANDBOX_HELPER_TIMEOUT,
+        stdout_bytes: SANDBOX_IO_LIMIT,
+        stderr_bytes: SANDBOX_IO_LIMIT,
+    };
+    let cancel = Cancellation::default();
+    let evidence = match sandbox::run(
+        &make_command(),
+        &scope,
+        &root,
+        &policy,
+        subject,
+        limits,
+        &cancel,
+    ) {
+        Ok(evidence) => evidence,
+        Err(_) => return None,
+    };
+    let stdout = String::from_utf8_lossy(evidence.stdout.content()).into_owned();
+    let stderr = String::from_utf8_lossy(evidence.stderr.content()).into_owned();
+    if evidence.outcome == Outcome::TimedOut {
+        return Some(PhaseResult {
+            phase,
+            status: EvaluationStatus::Failed,
+            detail: format!(
+                "timed out after {}s; stdout={}; stderr={}",
+                SANDBOX_HELPER_TIMEOUT.as_secs(),
+                trim_log(&stdout),
+                trim_log(&stderr)
+            ),
+            exit_code: None,
+        });
+    }
+    let code = evidence
+        .exit
+        .as_ref()
+        .and_then(|exit| exit.code)
+        .unwrap_or(-1);
+    let status = if code == 0 {
+        EvaluationStatus::Passed
+    } else {
+        EvaluationStatus::Failed
+    };
+    let detail = format!(
+        "exit={code}; stdout={}; stderr={}",
+        trim_log(&stdout),
+        trim_log(&stderr)
+    );
+    Some(PhaseResult {
+        phase,
+        status,
+        detail,
+        exit_code: Some(code),
+    })
+}
+
+/// The path a sandbox workspace is created at.
+fn sandbox_workspace_path() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!(".arma-verify-sandbox-{}", unique_run_id())))
+}
+
+/// Create a sandbox workspace at `workspace` with a `.git` marker and a copy
+/// of the skill tree under `skill/`.
+fn create_sandbox_workspace(skill_dir: &Path, workspace: &Path) -> Option<()> {
+    if fs::create_dir(workspace).is_err() {
+        return None;
+    }
+    if fs::create_dir(workspace.join(".git")).is_err() {
+        let _ = fs::remove_dir_all(workspace);
+        return None;
+    }
+    if crate::skills::copy_tree_no_symlinks(skill_dir, &workspace.join("skill")).is_err() {
+        let _ = fs::remove_dir_all(workspace);
+        return None;
+    }
+    Some(())
+}
+
+/// Quote a value for a POSIX shell command line.
+fn shell_quote(value: &str) -> String {
+    let mut quoted = String::from("'");
+    for character in value.chars() {
+        if character == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 fn isolation_env(isolation_root: &Path, run_id: &str) -> Vec<(String, String)> {
@@ -858,14 +1119,33 @@ fn unique_run_id() -> String {
         .unwrap_or_else(|_| "0".into())
 }
 
-fn escape_yaml(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+/// Escape a front matter scalar value: backslashes, double quotes, newlines,
+/// and carriage returns become YAML-safe escapes so the value cannot break
+/// out of its scalar and inject a top-level YAML key.
+fn escape_yaml_scalar(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 fn trim_log(value: &str) -> String {
     let flat = value.replace('\n', "\\n");
     if flat.len() > 240 {
-        format!("{}…", &flat[..240])
+        // Truncate on a UTF-8 character boundary so multibyte content cannot
+        // panic on a slice index.
+        let mut end = 240;
+        while end > 0 && !flat.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &flat[..end])
     } else {
         flat
     }
@@ -897,4 +1177,31 @@ pub fn verification_candidates_from_discovered(
             skill.scope == SkillScope::Project && skill.metadata.name.starts_with("verify-")
         })
         .collect()
+}
+
+#[cfg(test)]
+mod trim_log_tests {
+    use super::trim_log;
+
+    #[test]
+    fn trim_log_truncates_long_ascii_output_at_240_bytes() {
+        let value = "a".repeat(300);
+        let trimmed = trim_log(&value);
+        assert_eq!(trimmed, format!("{}…", "a".repeat(240)));
+    }
+
+    #[test]
+    fn trim_log_does_not_panic_on_multibyte_utf8_over_240_bytes() {
+        // 119 two-byte characters (238 bytes) followed by one three-byte
+        // character: the 240-byte cut lands inside the last character.
+        let value = format!("{}\u{65e5}", "é".repeat(119));
+        assert!(value.len() > 240);
+        let trimmed = trim_log(&value);
+        assert!(trimmed.ends_with('…'));
+        // 238 bytes of `é` plus the three-byte ellipsis.
+        assert_eq!(trimmed.len(), 238 + '…'.len_utf8());
+        let body = &trimmed[..trimmed.len() - '…'.len_utf8()];
+        assert!(body.chars().all(|character| character == 'é'));
+        assert_eq!(body.len(), 238);
+    }
 }

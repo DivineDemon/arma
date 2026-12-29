@@ -4,9 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use arma_intelligence::{
-    DiscreteModel, FormalEvalStatus, FormalTool, FormalVerificationInterview, HostToolStatus,
-    InvariantKind, ModelTransition, SkillRoots, ToolAvailability, check_discrete_model,
-    discover_formal_verification_skills, discover_skills, formal_skill_complete,
+    DiscreteModel, FormalEvalStatus, FormalEvaluationReport, FormalTool,
+    FormalVerificationInterview, HostToolStatus, InvariantKind, ModelTransition, SkillRoots,
+    ToolAvailability, check_discrete_model, discover_formal_verification_skills, discover_skills,
+    evaluate_formal_verification_skill, formal_skill_complete,
     generate_evaluate_and_maybe_promote_formal, generate_formal_verification_skill,
     probe_formal_tools, promote_formal_verification_skill, select_formal_tool,
 };
@@ -207,4 +208,103 @@ fn unavailable_tool_yields_unresolved_evidence_not_promotion() {
     let evidence = read(report.evidence_path.as_ref().unwrap());
     assert!(evidence.contains("unresolved"));
     assert!(evidence.contains("lean4"));
+}
+
+fn front_matter_block(md: &str) -> String {
+    let rest = md
+        .strip_prefix("---\n")
+        .expect("SKILL.md must start with a front matter delimiter");
+    let (block, _) = rest
+        .split_once("\n---\n")
+        .expect("SKILL.md must close the front matter");
+    block.to_owned()
+}
+
+#[test]
+fn interview_with_newline_in_area_or_description_does_not_inject_yaml_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let mut interview = interview_state_machine();
+    interview.area = "lease mutex\ninjected: true".into();
+    interview.description = "Formally verify the lease mutex.\ninjected: true".into();
+
+    let generated = generate_formal_verification_skill(&project, &interview).unwrap();
+    let md = read(&generated.skill_file);
+    let block = front_matter_block(&md);
+
+    for line in block.lines() {
+        let key = line.split(':').next().unwrap_or_default();
+        assert!(
+            matches!(
+                key,
+                "name" | "description" | "verification" | "roles" | "triggers"
+            ),
+            "front matter must not contain an injected top-level YAML key: {line:?}"
+        );
+    }
+    assert_eq!(
+        block.lines().count(),
+        5,
+        "expected exactly the five front matter keys"
+    );
+    assert!(
+        block.lines().any(
+            |line| line == "description: \"Formally verify the lease mutex.\\ninjected: true\""
+        )
+    );
+    assert!(block.lines().any(
+        |line| line.starts_with("triggers: ") && line.contains("lease mutex\\ninjected: true")
+    ));
+}
+
+#[test]
+fn promote_rejects_unsafe_skill_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let skill_dir = project.join(".cursor/skills/formal-verify-mutex");
+    fs::create_dir_all(&skill_dir).unwrap();
+    let report = FormalEvaluationReport {
+        skill_name: "../evil".into(),
+        status: FormalEvalStatus::Passed,
+        tool: FormalTool::HarnessModelChecker,
+        property: "Mutex is never double-held.".into(),
+        states_explored: 3,
+        counterexample: None,
+        broken_variant_caught: true,
+        unresolved_requirement: None,
+        alternative_proof: None,
+        evidence_path: None,
+        retained_draft: None,
+        promoted: false,
+    };
+    let result = promote_formal_verification_skill(&project, &skill_dir, &report);
+    assert!(result.is_err());
+}
+
+#[test]
+fn generate_rejects_unsafe_skill_slug() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let mut interview = interview_state_machine();
+    interview.skill_slug = "../evil".into();
+    let result = generate_formal_verification_skill(&project, &interview);
+    assert!(result.is_err());
+}
+
+#[test]
+fn evaluate_rejects_skill_dir_without_file_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let model = mutex_model();
+    let probes = probe_formal_tools(&HostToolStatus::default());
+    let selection = select_formal_tool(InvariantKind::StateMachineSafety, None, &probes);
+    let isolation = temp.path().join("iso");
+    let result = evaluate_formal_verification_skill(
+        &project,
+        Path::new(".."),
+        &selection,
+        &model,
+        &isolation,
+    );
+    assert!(result.is_err());
 }

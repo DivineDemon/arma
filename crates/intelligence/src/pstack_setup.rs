@@ -107,7 +107,9 @@ pub struct SetupRequest<'a> {
     pub project_root: &'a Path,
     pub harness_policies: &'a [RolePolicy],
     pub pstack_pin: &'a str,
-    /// Directory of managed skill folders (`<name>/SKILL.md`) to install when absent.
+    /// Directory of managed skill folders (`<name>/SKILL.md`) to install when
+    /// absent. Skill folders nested below the source are discovered too, but
+    /// their relative names must be safe path segments.
     pub managed_skills_source: Option<&'a Path>,
     /// Names treated as upstream PStack content (never overwritten).
     pub pstack_skill_names: BTreeSet<String>,
@@ -123,6 +125,8 @@ pub enum SetupError {
     InvalidOverride(String),
     #[error("managed skills source is not a directory: {0}")]
     InvalidManagedSource(String),
+    #[error("invalid managed skill name: {0}")]
+    InvalidManagedSkillName(String),
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -282,6 +286,7 @@ pub fn setup_pstack_project(request: &SetupRequest<'_>) -> Result<SetupReport, S
             ));
         }
         for managed in list_managed_skills(source)? {
+            ensure_safe_skill_name(&managed.name)?;
             let dest = skills_dir.join(&managed.name);
             if dest.exists() {
                 actions.push(SetupAction::SkippedExistingManaged {
@@ -428,27 +433,65 @@ struct ManagedSkill {
 
 fn list_managed_skills(source: &Path) -> Result<Vec<ManagedSkill>, SetupError> {
     let mut skills = Vec::new();
-    let entries = fs::read_dir(source).map_err(|err| SetupError::Io {
-        path: source.display().to_string(),
+    collect_managed_skill_dirs(source, Path::new(""), &mut skills)?;
+    skills.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(skills)
+}
+
+/// Collect managed skill directories anywhere below `source`.
+///
+/// Skill names are relative to `source` (components joined with `/`), so a
+/// skill nested at `<source>/evil/name` gets the name `evil/name`; the
+/// caller rejects such names because they are not safe path segments.
+fn collect_managed_skill_dirs(
+    dir: &Path,
+    rel_prefix: &Path,
+    skills: &mut Vec<ManagedSkill>,
+) -> Result<(), SetupError> {
+    let entries = fs::read_dir(dir).map_err(|err| SetupError::Io {
+        path: dir.display().to_string(),
         message: err.to_string(),
     })?;
     for entry in entries {
         let entry = entry.map_err(|err| SetupError::Io {
-            path: source.display().to_string(),
+            path: dir.display().to_string(),
             message: err.to_string(),
         })?;
+        // Do not follow symlinks: they could point outside the managed source
+        // and create cycles or traversal.
+        let file_type = entry.file_type().map_err(|err| SetupError::Io {
+            path: dir.display().to_string(),
+            message: err.to_string(),
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
+        let child_rel = rel_prefix.join(entry.file_name());
+        if path.join("SKILL.md").is_file() {
+            skills.push(ManagedSkill {
+                name: child_rel.to_string_lossy().into_owned(),
+                path: path.clone(),
+            });
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !path.join("SKILL.md").is_file() {
-            continue;
-        }
-        skills.push(ManagedSkill { name, path });
+        collect_managed_skill_dirs(&path, &child_rel, skills)?;
     }
-    skills.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(skills)
+    Ok(())
+}
+
+/// `managed.name` is joined into the project skills directory, so it must be
+/// a single path segment: non-empty and free of separators, `.` and `..`.
+fn ensure_safe_skill_name(name: &str) -> Result<(), SetupError> {
+    let safe = !name.is_empty()
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+        && name != "."
+        && name != "..";
+    if !safe {
+        return Err(SetupError::InvalidManagedSkillName(name.to_owned()));
+    }
+    Ok(())
 }
 
 fn copy_skill_dir(source: &Path, dest: &Path) -> Result<(), SetupError> {
@@ -562,5 +605,21 @@ mod tests {
             Some("xhigh")
         );
         assert!(feature.preferred_route.is_some());
+    }
+
+    #[test]
+    fn managed_skill_name_must_be_a_safe_path_segment() {
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(
+                matches!(
+                    ensure_safe_skill_name(bad),
+                    Err(SetupError::InvalidManagedSkillName(_))
+                ),
+                "`{bad}` must be rejected"
+            );
+        }
+        for good in ["setup-pstack", "my-workflow"] {
+            assert!(ensure_safe_skill_name(good).is_ok());
+        }
     }
 }

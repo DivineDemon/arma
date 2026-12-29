@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use arma_intelligence::{
-    EvaluationStatus, SkillRoots, VerificationFeature, VerificationHelper, VerificationInterview,
-    VerificationSurface, discover_skills, discover_verification_skills,
+    EvaluationReport, EvaluationStatus, SkillRoots, VerificationFeature, VerificationHelper,
+    VerificationInterview, VerificationSurface, discover_skills, discover_verification_skills,
     evaluate_verification_skill, feature_map_sections_present, generate_evaluate_and_maybe_promote,
     generate_verification_skill, promote_verification_skill, verification_skill_complete,
 };
@@ -286,4 +286,71 @@ fn failed_evaluation_is_retained_and_not_promoted() {
             .iter()
             .any(|phase| phase.status == EvaluationStatus::Failed)
     );
+}
+
+#[test]
+fn rejects_feature_id_with_traversal() {
+    let mut interview = interview();
+    interview.features[0].id = "../evil".into();
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    assert!(generate_verification_skill(&project, &interview).is_err());
+}
+
+#[test]
+fn rejects_feature_id_with_path_separator() {
+    let mut interview = interview();
+    interview.features[0].id = "a/b".into();
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    assert!(generate_verification_skill(&project, &interview).is_err());
+}
+
+#[test]
+fn rejects_helper_relative_path_with_traversal() {
+    let mut interview = interview();
+    interview.helpers[0].relative_path = "../../evil".into();
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    assert!(generate_verification_skill(&project, &interview).is_err());
+}
+
+#[test]
+fn description_with_newline_cannot_inject_top_level_yaml_key() {
+    let mut interview = interview();
+    interview.description = "Safe line\ninject: true\r\nanother line".into();
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let generated = generate_verification_skill(&project, &interview).unwrap();
+    let body = read(&generated.skill_file);
+    let start = body.find("---\n").expect("front matter delimiter");
+    let rest = &body[start..];
+    let end = rest.find("\n---\n").expect("front matter close");
+    let front = &rest[..end + 1];
+    for line in front.lines() {
+        assert!(
+            !line.starts_with("inject:"),
+            "description newline injected top-level YAML key: {line}"
+        );
+    }
+    assert!(front.contains("description: \"Safe line\\ninject: true\\r\\nanother line\""));
+}
+
+#[test]
+fn promote_rejects_unsafe_skill_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let report = EvaluationReport {
+        skill_name: "../evil".into(),
+        feature_id: "create-note".into(),
+        isolation_root: temp.path().join("iso"),
+        status: EvaluationStatus::Passed,
+        phases: Vec::new(),
+        evidence_path: None,
+        evidence_survived_cleanup: true,
+        retained_draft: None,
+        promoted: false,
+    };
+    let skill_dir = project.join(".arma/pstack/verify-staging/verify-notes");
+    assert!(promote_verification_skill(&project, &skill_dir, &report).is_err());
 }

@@ -7,7 +7,7 @@ use arma_domain::{
     ModelId, ModelRoute, ProviderAccountId, ProviderId, ReasoningEffort, Role, RolePolicy,
 };
 use arma_intelligence::{
-    BudgetTier, SetupAction, SetupRequest, SkillOrigin, default_pstack_skill_names,
+    BudgetTier, SetupAction, SetupError, SetupRequest, SkillOrigin, default_pstack_skill_names,
     setup_pstack_project,
 };
 
@@ -145,6 +145,40 @@ fn fresh_repo_onboards_twice_idempotently() {
         action,
         SetupAction::SkippedExistingManaged { name } if name == "setup-pstack"
     )));
+}
+
+#[test]
+fn managed_skill_dir_with_slash_in_name_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("proj");
+    fs::create_dir_all(&project).unwrap();
+    let managed = temp.path().join("managed");
+    // A skill dir nested at `<managed>/evil/name` gets the managed name
+    // `evil/name`, which is not a safe path segment.
+    fs::create_dir_all(managed.join("evil").join("name")).unwrap();
+    fs::write(
+        managed.join("evil").join("name").join("SKILL.md"),
+        "---\nname: evil/name\n---\n",
+    )
+    .unwrap();
+
+    let policies = harness_policies();
+    let request = SetupRequest {
+        project_root: &project,
+        harness_policies: &policies,
+        pstack_pin: "0.15.51",
+        managed_skills_source: Some(&managed),
+        pstack_skill_names: default_pstack_skill_names(),
+    };
+
+    match setup_pstack_project(&request) {
+        Err(SetupError::InvalidManagedSkillName(name)) => assert_eq!(name, "evil/name"),
+        other => panic!("expected invalid managed skill name, got {other:?}"),
+    }
+    assert!(
+        !project.join(".cursor/skills/evil").exists(),
+        "managed skill traversal must not create directories under the skills dir"
+    );
 }
 
 #[test]

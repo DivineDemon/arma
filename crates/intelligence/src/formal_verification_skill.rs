@@ -377,7 +377,8 @@ pub fn generate_formal_verification_skill(
     validate_interview(interview)?;
     let probes = probe_formal_tools(&interview.host_tools);
     let selection = select_formal_tool(interview.kind, interview.prefer, &probes);
-    let name = format!("formal-verify-{}", interview.skill_slug);
+    let name = formal_skill_name(&interview.skill_slug);
+    validate_path_segment(&name)?;
     let staging = project_root.join(STAGING_DIR).join(&name);
     if staging.exists() {
         fs::remove_dir_all(&staging).map_err(io_err)?;
@@ -409,8 +410,14 @@ pub fn evaluate_formal_verification_skill(
     let skill_name = skill_dir
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("formal-verify-unknown")
+        .ok_or_else(|| {
+            FormalVerificationError::InvalidSpec(format!(
+                "skill directory `{}` has no file name",
+                skill_dir.display()
+            ))
+        })?
         .to_owned();
+    validate_path_segment(&skill_name)?;
     let evidence_dir = isolation_root.join("evidence");
     fs::create_dir_all(&evidence_dir).map_err(io_err)?;
 
@@ -610,6 +617,7 @@ pub fn promote_formal_verification_skill(
     skill_dir: &Path,
     report: &FormalEvaluationReport,
 ) -> Result<FormalPromotionOutcome, FormalVerificationError> {
+    validate_path_segment(&report.skill_name)?;
     if report.status != FormalEvalStatus::Passed {
         return Ok(FormalPromotionOutcome {
             promoted: false,
@@ -779,6 +787,29 @@ fn probe_external(tool: FormalTool, host_enabled: bool, bins: &[&str]) -> ToolPr
     }
 }
 
+fn formal_skill_name(skill_slug: &str) -> String {
+    format!("formal-verify-{skill_slug}")
+}
+
+/// A safe path segment is a single path component: non-empty, without
+/// separators, traversal components, NUL, or line breaks.
+fn validate_path_segment(value: &str) -> Result<(), FormalVerificationError> {
+    let safe = !value.is_empty()
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains('\0')
+        && !value.contains('\n')
+        && !value.contains('\r')
+        && value != "."
+        && value != "..";
+    if !safe {
+        return Err(FormalVerificationError::InvalidSpec(format!(
+            "invalid path segment `{value}`"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_interview(
     interview: &FormalVerificationInterview,
 ) -> Result<(), FormalVerificationError> {
@@ -790,6 +821,7 @@ fn validate_interview(
             "skill_slug must be a single non-empty path segment".into(),
         ));
     }
+    validate_path_segment(&interview.skill_slug)?;
     validate_model(&interview.model)
 }
 
@@ -836,7 +868,7 @@ fn write_formal_skill_tree(
     fs::create_dir_all(skill_dir.join(MODEL_DIR)).map_err(io_err)?;
     fs::create_dir_all(skill_dir.join(SCRIPTS_DIR)).map_err(io_err)?;
 
-    let name = format!("formal-verify-{}", interview.skill_slug);
+    let name = formal_skill_name(&interview.skill_slug);
     fs::write(
         skill_dir.join(SKILL_FILE),
         render_formal_skill_md(interview, &name, selection),
@@ -888,13 +920,19 @@ fn render_formal_skill_md(
     } else {
         "Not a TLA+ model; `/statechart` is optional."
     };
+    // Front matter values are escaped so user-controlled newlines/CR cannot
+    // break out of the scalar and inject a top-level YAML key.
+    let front_name = escape_yaml(name);
+    let front_description = format!("\"{}\"", escape_yaml(&interview.description));
+    let front_area = escape_yaml(&interview.area);
+    let triggers = format!("/{front_name}, formal verify {front_area}, prove invariant");
     format!(
         r#"---
-name: {name}
-description: {description}
+name: {front_name}
+description: {front_description}
 verification: formal
 roles: verification
-triggers: /{name}, formal verify {area}, prove invariant
+triggers: {triggers}
 ---
 
 # {name}
@@ -945,7 +983,9 @@ Last confirmed sync commit: `{sync}`
 Move the sync commit forward only after confirming the verification still describes the covered code at the new commit. Use `/maintain-formal-verification-skill` after intentional changes that skip recheck.
 "#,
         name = name,
-        description = escape_yaml(&interview.description),
+        front_name = front_name,
+        front_description = front_description,
+        triggers = triggers,
         area = interview.area,
         property = interview.model.property,
         harm = interview.model.harm,
@@ -979,6 +1019,7 @@ fn retain_formal_draft(
     skill_name: &str,
     label: &str,
 ) -> Result<PathBuf, FormalVerificationError> {
+    validate_path_segment(skill_name)?;
     let draft = project_root
         .join(DRAFTS_DIR)
         .join(format!("{skill_name}-{label}-{}", unique_run_id()));
@@ -1009,8 +1050,21 @@ fn unique_run_id() -> String {
         .unwrap_or_else(|_| "0".into())
 }
 
+/// Escape a front matter scalar value: backslashes, double quotes, newlines,
+/// and carriage returns become YAML-safe escapes so the value cannot break
+/// out of its scalar and inject a top-level YAML key.
 fn escape_yaml(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 fn io_err(error: impl ToString) -> FormalVerificationError {
