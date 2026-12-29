@@ -651,12 +651,30 @@ fn staging_as_project(
     }
     fs::create_dir_all(skills.parent().unwrap_or(&wrapper)).map_err(io_err)?;
     copy_tree(staging_dir, &skills)?;
+    let _ = fs::remove_file(skills.join(DIFF_FILE));
+    let _ = fs::remove_file(skills.join(REGRESSION_FILE));
     Ok(wrapper)
 }
 
 fn skill_digest(skill_dir: &Path) -> Result<Sha256Digest, SkillLifecycleError> {
-    let bytes = fs::read(skill_dir.join(SKILL_FILE)).map_err(io_err)?;
-    Ok(digest_payload(&bytes))
+    // Exclude lifecycle automation artifacts if present inside a staging/revision dir.
+    let diff_path = skill_dir.join(DIFF_FILE);
+    let reg_path = skill_dir.join(REGRESSION_FILE);
+    if diff_path.exists() || reg_path.exists() {
+        let tmp = skill_dir.with_file_name(format!(".hash-{}", unique_id()));
+        if tmp.exists() {
+            fs::remove_dir_all(&tmp).map_err(io_err)?;
+        }
+        copy_tree(skill_dir, &tmp)?;
+        let _ = fs::remove_file(tmp.join(DIFF_FILE));
+        let _ = fs::remove_file(tmp.join(REGRESSION_FILE));
+        let res = crate::skills::hash_skill_tree(&tmp)
+            .map_err(|err| SkillLifecycleError::Invalid(format!("hash skill tree: {err:?}")));
+        let _ = fs::remove_dir_all(&tmp);
+        return res;
+    }
+    crate::skills::hash_skill_tree(skill_dir)
+        .map_err(|err| SkillLifecycleError::Invalid(format!("hash skill tree: {err:?}")))
 }
 
 fn collect_relative_files(

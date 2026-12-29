@@ -4,10 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arma_domain::digest_payload;
 use arma_intelligence::{
     DiffKind, RegressionStatus, SkillOverrides, SkillRoots, SkillTrustPolicy, SkillTrustState,
-    discover_skills, install_or_update_skill, load_skill_pins, rollback_skill,
+    discover_skills, hash_skill_tree, install_or_update_skill, load_skill_pins, rollback_skill,
     save_skill_overrides, stage_skill,
 };
 
@@ -19,7 +18,7 @@ fn fixtures() -> PathBuf {
 }
 
 fn digest_skill(dir: &Path) -> arma_domain::Sha256Digest {
-    digest_payload(&fs::read(dir.join("SKILL.md")).unwrap())
+    hash_skill_tree(dir).unwrap()
 }
 
 fn read(path: &Path) -> String {

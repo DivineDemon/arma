@@ -1,22 +1,26 @@
 //! Trust evaluation for discovered skills.
 //!
 //! Discovery only indexes metadata. This module decides whether a skill may be
-//! activated: pinned digests, optional signature artifacts, license allowlists,
-//! and quarantine for executable or permission-claiming content. It never
-//! returns grants or credential material.
+//! activated: pinned full-tree digests, verified signature and `SHA256SUMS`
+//! manifests, license allowlists, symlink rejection, and quarantine for
+//! executable or permission-claiming content. It never returns grants or
+//! credential material.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
+    ffi::OsStr,
+    path::{Component, Path, PathBuf},
 };
 
 use arma_domain::{EvidenceSource, Provenance, Sha256Digest, UtcTimestamp, digest_payload};
 use serde::{Deserialize, Serialize};
 
-use crate::skills::{DiscoveredSkill, SkillDiscovery, SkillScope};
+use crate::skills::{
+    DiscoveredSkill, RelativeFileCheck, SafeReadError, SkillDiscovery, SkillPackage, SkillProblem,
+    SkillScope, check_relative_file_no_symlink, inspect_skill_tree, read_regular_file_no_symlink,
+};
 
-/// Expected content digest for a named skill.
+/// Expected full-tree content digest for a named skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillPin {
     pub name: String,
@@ -84,6 +88,7 @@ pub enum TrustDenial {
     CredentialReference,
     UnreadableContent,
     DigestChangedOnDisk,
+    SymlinkNotAllowed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +118,8 @@ const SIGNATURE_CANDIDATES: &[&str] = &[
     "signatures/SHA256SUMS",
     ".cursor-plugin/SHA256SUMS",
 ];
+const MAX_SIGNATURE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SUMS_TARGET_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Evaluate discovered skills against pins and content policy.
 ///
@@ -174,33 +181,40 @@ fn evaluate_one(
     let mut reasons = Vec::new();
     let retained_binding = policy.prior_bindings.get(&skill.metadata.name).copied();
 
+    let tree_files = match inspect_content(skill) {
+        Ok((findings, files)) => {
+            for reason in findings {
+                push_unique(&mut reasons, reason);
+            }
+            Some(files)
+        }
+        Err(reason) => {
+            push_unique(&mut reasons, reason);
+            None
+        }
+    };
+
     if let Some(package) = &skill.package {
         match package.license.as_deref() {
-            None => reasons.push(TrustDenial::MissingLicense),
+            None => push_unique(&mut reasons, TrustDenial::MissingLicense),
             Some(license) if !policy.allowed_licenses.contains(license) => {
-                reasons.push(TrustDenial::DisallowedLicense);
+                push_unique(&mut reasons, TrustDenial::DisallowedLicense);
             }
             Some(_) => {}
         }
-        match signature_status(&package.package_root, &package.name, policy) {
-            SignatureStatus::Absent => {}
-            SignatureStatus::PresentUnpinned => reasons.push(TrustDenial::SignatureRequired),
-            SignatureStatus::PinnedMatch => {}
-            SignatureStatus::PinnedMismatch => reasons.push(TrustDenial::SignatureMismatch),
+        for denial in verify_package_signatures(package, skill, tree_files.as_ref(), policy) {
+            push_unique(&mut reasons, denial);
         }
     }
 
     let pin = find_pin(skill, policy);
     match pin {
-        None if skill.scripts_present => reasons.push(TrustDenial::UnpinnedExecutable),
-        None => reasons.push(TrustDenial::MissingPin),
-        Some(expected) if expected != skill.digest => reasons.push(TrustDenial::DigestMismatch),
+        None if skill.scripts_present => push_unique(&mut reasons, TrustDenial::UnpinnedExecutable),
+        None => push_unique(&mut reasons, TrustDenial::MissingPin),
+        Some(expected) if expected != skill.digest => {
+            push_unique(&mut reasons, TrustDenial::DigestMismatch);
+        }
         Some(_) => {}
-    }
-
-    match inspect_content(skill) {
-        Ok(findings) => reasons.extend(findings),
-        Err(reason) => reasons.push(reason),
     }
 
     let state = trust_state(&reasons, retained_binding.is_some());
@@ -213,6 +227,12 @@ fn evaluate_one(
         reasons,
         retained_binding,
         scripts_present: skill.scripts_present,
+    }
+}
+
+fn push_unique(reasons: &mut Vec<TrustDenial>, denial: TrustDenial) {
+    if !reasons.contains(&denial) {
+        reasons.push(denial);
     }
 }
 
@@ -230,6 +250,8 @@ fn trust_state(reasons: &[TrustDenial], has_prior_binding: bool) -> SkillTrustSt
                     | TrustDenial::CredentialReference
                     | TrustDenial::SignatureRequired
                     | TrustDenial::SignatureMismatch
+                    | TrustDenial::DigestChangedOnDisk
+                    | TrustDenial::SymlinkNotAllowed
             )
         });
     if quarantine {
@@ -255,56 +277,291 @@ fn find_pin(skill: &DiscoveredSkill, policy: &SkillTrustPolicy) -> Option<Sha256
         .map(|pin| pin.digest)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SignatureStatus {
-    Absent,
-    PresentUnpinned,
-    PinnedMatch,
-    PinnedMismatch,
+fn verify_package_signatures(
+    package: &SkillPackage,
+    skill: &DiscoveredSkill,
+    skill_files: Option<&BTreeSet<String>>,
+    policy: &SkillTrustPolicy,
+) -> Vec<TrustDenial> {
+    let mut denials = Vec::new();
+    let package_pins: Vec<&SignaturePin> = policy
+        .signature_pins
+        .iter()
+        .filter(|pin| pin.package == package.name)
+        .collect();
+
+    let mut pinned_rel_paths = BTreeSet::new();
+    for pin in &package_pins {
+        if let Some(normalized) = normalize_relative_path(&pin.relative_artifact) {
+            pinned_rel_paths.insert(normalized);
+        }
+    }
+
+    // 1. Every signature/checksum candidate present on disk must be a real file
+    //    (never a symlink) and must have a matching SignaturePin.
+    for candidate in SIGNATURE_CANDIDATES {
+        match check_relative_file_no_symlink(&package.package_root, Path::new(candidate)) {
+            RelativeFileCheck::Absent => {}
+            RelativeFileCheck::Symlink => {
+                push_unique(&mut denials, TrustDenial::SymlinkNotAllowed);
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+            }
+            RelativeFileCheck::NotRegularFile => {
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+            }
+            RelativeFileCheck::RealFile(_) => {
+                if let Some(norm) = normalize_relative_path(candidate)
+                    && !pinned_rel_paths.contains(&norm)
+                {
+                    push_unique(&mut denials, TrustDenial::SignatureRequired);
+                }
+            }
+        }
+    }
+
+    // 2. Every configured SignaturePin for this package MUST exist on disk (deleting
+    //    a pinned SHA256SUMS/signature fails closed!), match its pinned digest, and
+    //    for SHA256SUMS manifests, verify every listed file digest + complete coverage.
+    for pin in package_pins {
+        let Some(norm_artifact) = normalize_relative_path(&pin.relative_artifact) else {
+            push_unique(&mut denials, TrustDenial::SignatureMismatch);
+            continue;
+        };
+        let checked_path = match check_relative_file_no_symlink(
+            &package.package_root,
+            Path::new(&norm_artifact),
+        ) {
+            RelativeFileCheck::Absent => {
+                // Deleting a pinned SHA256SUMS or detached signature MUST fail closed.
+                push_unique(&mut denials, TrustDenial::SignatureRequired);
+                continue;
+            }
+            RelativeFileCheck::Symlink => {
+                push_unique(&mut denials, TrustDenial::SymlinkNotAllowed);
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                continue;
+            }
+            RelativeFileCheck::NotRegularFile => {
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                continue;
+            }
+            RelativeFileCheck::RealFile(path) => path,
+        };
+
+        let bytes = match read_regular_file_no_symlink(&checked_path, MAX_SIGNATURE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(SafeReadError::Symlink) => {
+                push_unique(&mut denials, TrustDenial::SymlinkNotAllowed);
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                continue;
+            }
+            Err(_) => {
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                continue;
+            }
+        };
+
+        if digest_payload(&bytes) != pin.digest {
+            push_unique(&mut denials, TrustDenial::SignatureMismatch);
+            continue;
+        }
+
+        if Path::new(&norm_artifact).file_name() == Some(OsStr::new("SHA256SUMS")) {
+            for denial in verify_sha256sums_manifest(package, skill, skill_files, &bytes) {
+                push_unique(&mut denials, denial);
+            }
+        }
+    }
+
+    denials
 }
 
-fn signature_status(
-    package_root: &Path,
-    package: &str,
-    policy: &SkillTrustPolicy,
-) -> SignatureStatus {
-    let Some(relative) = SIGNATURE_CANDIDATES
-        .iter()
-        .copied()
-        .find(|relative| package_root.join(relative).is_file())
-    else {
-        return SignatureStatus::Absent;
+fn verify_sha256sums_manifest(
+    package: &SkillPackage,
+    skill: &DiscoveredSkill,
+    skill_files: Option<&BTreeSet<String>>,
+    manifest_bytes: &[u8],
+) -> Vec<TrustDenial> {
+    let mut denials = Vec::new();
+    let Some(entries) = parse_sha256sums(manifest_bytes) else {
+        return vec![TrustDenial::SignatureMismatch];
     };
-    let artifact = package_root.join(relative);
-    let Ok(bytes) = fs::read(&artifact) else {
-        return SignatureStatus::PresentUnpinned;
-    };
-    let digest = digest_payload(&bytes);
-    match policy.signature_pins.iter().find(|pin| {
-        pin.package == package && Path::new(&pin.relative_artifact) == Path::new(relative)
-    }) {
-        None => SignatureStatus::PresentUnpinned,
-        Some(pin) if pin.digest == digest => SignatureStatus::PinnedMatch,
-        Some(_) => SignatureStatus::PinnedMismatch,
+
+    for (rel_path, expected_digest) in &entries {
+        let checked_path =
+            match check_relative_file_no_symlink(&package.package_root, Path::new(rel_path)) {
+                RelativeFileCheck::RealFile(path) => path,
+                RelativeFileCheck::Symlink => {
+                    push_unique(&mut denials, TrustDenial::SymlinkNotAllowed);
+                    push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                    continue;
+                }
+                RelativeFileCheck::Absent | RelativeFileCheck::NotRegularFile => {
+                    push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                    continue;
+                }
+            };
+        let bytes = match read_regular_file_no_symlink(&checked_path, MAX_SUMS_TARGET_BYTES) {
+            Ok(bytes) => bytes,
+            Err(SafeReadError::Symlink) => {
+                push_unique(&mut denials, TrustDenial::SymlinkNotAllowed);
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                continue;
+            }
+            Err(_) => {
+                push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                continue;
+            }
+        };
+        if digest_payload(&bytes) != *expected_digest {
+            push_unique(&mut denials, TrustDenial::SignatureMismatch);
+        }
+    }
+
+    // Coverage check: SHA256SUMS must cover the package manifest and every file in skill_dir.
+    let manifest_rel = package
+        .manifest_path
+        .strip_prefix(&package.package_root)
+        .ok()
+        .and_then(|p| p.to_str())
+        .and_then(normalize_relative_path);
+    match manifest_rel {
+        Some(rel) if entries.contains_key(&rel) => {}
+        _ => push_unique(&mut denials, TrustDenial::SignatureMismatch),
+    }
+
+    let skill_prefix = skill
+        .skill_dir
+        .strip_prefix(&package.package_root)
+        .ok()
+        .and_then(|p| p.to_str())
+        .and_then(normalize_relative_path);
+    match (skill_prefix, skill_files) {
+        (Some(prefix), Some(files)) if !files.is_empty() => {
+            for rel_in_skill in files {
+                let full_rel = format!("{prefix}/{rel_in_skill}");
+                if !entries.contains_key(&full_rel) {
+                    push_unique(&mut denials, TrustDenial::SignatureMismatch);
+                }
+            }
+        }
+        _ => push_unique(&mut denials, TrustDenial::SignatureMismatch),
+    }
+
+    denials
+}
+
+fn parse_sha256sums(bytes: &[u8]) -> Option<BTreeMap<String, Sha256Digest>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut entries = BTreeMap::new();
+    for raw_line in text.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() < 67 {
+            return None;
+        }
+        let (hex_part, rest) = line.split_at(64);
+        let digest = parse_hex_sha256(hex_part)?;
+        let path_part = rest
+            .strip_prefix("  ")
+            .or_else(|| rest.strip_prefix(" *"))?;
+        let normalized = normalize_relative_path(path_part)?;
+        if entries.insert(normalized, digest).is_some() {
+            // Reject duplicate path entries in SHA256SUMS.
+            return None;
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    Some(entries)
+}
+
+fn parse_hex_sha256(hex: &str) -> Option<Sha256Digest> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in bytes.chunks_exact(2).enumerate() {
+        let hi = decode_hex_nibble(chunk[0])?;
+        let lo = decode_hex_nibble(chunk[1])?;
+        out[idx] = (hi << 4) | lo;
+    }
+    Some(Sha256Digest(out))
+}
+
+const fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
-fn inspect_content(skill: &DiscoveredSkill) -> Result<Vec<TrustDenial>, TrustDenial> {
-    let bytes = fs::read(&skill.skill_file).map_err(|_| TrustDenial::UnreadableContent)?;
-    if digest_payload(&bytes) != skill.digest {
+fn normalize_relative_path(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
+        return None;
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                let s = part.to_str()?;
+                if s.is_empty() {
+                    return None;
+                }
+                parts.push(s);
+            }
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn inspect_content(
+    skill: &DiscoveredSkill,
+) -> Result<(Vec<TrustDenial>, BTreeSet<String>), TrustDenial> {
+    let snapshot = inspect_skill_tree(&skill.skill_dir).map_err(|err| match err {
+        SkillProblem::SymlinkNotAllowed => TrustDenial::SymlinkNotAllowed,
+        _ => TrustDenial::UnreadableContent,
+    })?;
+    if snapshot.tree_digest != skill.digest || snapshot.skill_file_digest != skill.skill_file_digest
+    {
         return Err(TrustDenial::DigestChangedOnDisk);
     }
-    let text = std::str::from_utf8(&bytes).map_err(|_| TrustDenial::UnreadableContent)?;
-    let lower = text.to_ascii_lowercase();
-    let mut findings = Vec::new();
 
-    if claims_permissions(&lower) {
-        findings.push(TrustDenial::UnsafePermissionClaim);
+    let skill_md = snapshot
+        .files
+        .get("SKILL.md")
+        .ok_or(TrustDenial::UnreadableContent)?;
+    let _ = std::str::from_utf8(skill_md).map_err(|_| TrustDenial::UnreadableContent)?;
+
+    let mut findings = Vec::new();
+    let mut file_names = BTreeSet::new();
+    for (rel_path, bytes) in &snapshot.files {
+        file_names.insert(rel_path.clone());
+        let text = String::from_utf8_lossy(bytes);
+        let lower = text.to_ascii_lowercase();
+        if claims_permissions(&lower) {
+            push_unique(&mut findings, TrustDenial::UnsafePermissionClaim);
+        }
+        if references_credentials(&lower) {
+            push_unique(&mut findings, TrustDenial::CredentialReference);
+        }
     }
-    if references_credentials(&lower) {
-        findings.push(TrustDenial::CredentialReference);
-    }
-    Ok(findings)
+    Ok((findings, file_names))
 }
 
 fn claims_permissions(lower: &str) -> bool {
@@ -374,5 +631,21 @@ mod tests {
         ));
         assert!(!claims_permissions("document the network model"));
         assert!(!references_credentials("describe api design"));
+    }
+
+    #[test]
+    fn sha256sums_parser_rejects_malformed_duplicate_and_traversal_entries() {
+        let hex = "90d714d6be5a971ad7e524959eb7ab2b66554053c5b441097d301bb825db54b7";
+        assert!(parse_sha256sums(b"").is_none());
+        assert!(parse_sha256sums(b"not-a-valid-line\n").is_none());
+        assert!(parse_sha256sums(format!("{hex}  ../escape.txt\n").as_bytes()).is_none());
+        assert!(parse_sha256sums(format!("{hex}  /etc/passwd\n").as_bytes()).is_none());
+        assert!(
+            parse_sha256sums(format!("{hex}  plugin.json\n{hex}  ./plugin.json\n").as_bytes())
+                .is_none()
+        );
+        let parsed = parse_sha256sums(format!("{hex} *./plugin.json\n").as_bytes()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed.contains_key("plugin.json"));
     }
 }

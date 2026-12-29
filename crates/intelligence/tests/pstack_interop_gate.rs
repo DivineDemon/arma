@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use arma_domain::{
     ModelId, ModelRoute, ProviderAccountId, ProviderId, ReasoningEffort, Role, RolePolicy,
-    RootTaskId, StrategyKind, digest_payload,
+    RootTaskId, StrategyKind,
 };
 use arma_intelligence::{
     BudgetTier, CandidateQuery, DelegateContext, EvaluationStatus, FakeWorkflowAdapter,
@@ -591,8 +591,8 @@ fn prove_upstream_update_rollback(project: &Path) {
     let broken_src = fixture("tests/fixtures/skills/lifecycle/broken-v2");
     let broken = project.join(".arma/hostile/broken-v2");
     copy_tree(&broken_src, &broken);
-    let v1_digest = digest_payload(&fs::read(v1.join("SKILL.md")).unwrap());
-    let v2_digest = digest_payload(&fs::read(v2.join("SKILL.md")).unwrap());
+    let v1_digest = arma_intelligence::hash_skill_tree(&v1).unwrap();
+    let v2_digest = arma_intelligence::hash_skill_tree(&v2).unwrap();
 
     let (_staged, installed) = install_or_update_skill(
         project,

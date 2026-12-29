@@ -158,3 +158,35 @@ fn rejects_a_missing_configured_root() {
     };
     assert!(discover_skills(&roots).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinked_project_and_global_roots() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let real_skills = temp.path().join("real-skills");
+    fs::create_dir_all(real_skills.join("demo")).unwrap();
+    fs::write(
+        real_skills.join("demo/SKILL.md"),
+        "---\nname: demo\ndescription: Demo.\n---\n\nBody.\n",
+    )
+    .unwrap();
+
+    // Symlinked global root must fail closed with InvalidRoot.
+    let sym_global = temp.path().join("sym-global");
+    symlink(&real_skills, &sym_global).unwrap();
+    let global_roots = SkillRoots {
+        sources: vec![SkillSource {
+            scope: SkillScope::Global,
+            root: sym_global,
+        }],
+    };
+    assert!(discover_skills(&global_roots).is_err());
+
+    // Symlinked .cursor/skills inside a project root must fail closed with InvalidRoot.
+    let project = temp.path().join("project");
+    fs::create_dir_all(project.join(".cursor")).unwrap();
+    symlink(&real_skills, project.join(".cursor/skills")).unwrap();
+    assert!(discover_skills(&SkillRoots::from_parts(Some(project), None, None)).is_err());
+}
