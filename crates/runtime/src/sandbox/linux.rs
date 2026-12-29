@@ -33,7 +33,10 @@
 //!    where `/usr/bin/bwrap` is permitted while custom binaries are blocked from
 //!    unprivileged user namespaces. Combines `/usr/bin/prlimit` (`RLIMIT_*`) +
 //!    `/usr/bin/bwrap` (namespaces, read-only pivoted root, `--cap-drop ALL`,
-//!    `--die-with-parent`, `--seccomp <memfd>`).
+//!    `--die-with-parent`, `--seccomp <memfd>`) with an in-sandbox helper that
+//!    applies strict Landlock filesystem rules before exec, preserving the same
+//!    no-execute write-scope and `account_home` invariants as `BuiltIn`. The
+//!    driver fails closed if Landlock support is unavailable.
 //!
 //! Both drivers are verified by a live behavioral adversarial probe at selection
 //! time. If neither driver passes every confinement check, admission fails
@@ -41,7 +44,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, OsString},
+    ffi::CStr,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     net::TcpListener,
@@ -99,8 +102,9 @@ use crate::{
 
 const STAGE2_ARG: &str = "--stage2";
 const SPEC_FILE_ARG: &str = "--spec-file";
-const NETNS_RELAY_ARG: &str = "--netns-relay";
-const INHERIT_STDIN_ARG: &str = "--inherit-stdin";
+const BWRAP_SANDBOX_ARG: &str = "--bwrap-sandbox";
+const BWRAP_HELPER_PATH: &str = "/.arma-sandbox/helper";
+const BWRAP_SPEC_PATH: &str = "/.arma-sandbox/spec.json";
 const SANDBOX_PROXY_SOCK_PATH: &str = "/.arma-net/proxy.sock";
 const MAX_SPEC_BYTES: usize = 1024 * 1024;
 const TMPFS_ROOT_OPTIONS: &CStr = c"size=32m,mode=0755";
@@ -257,12 +261,17 @@ pub fn probe_driver(driver: LinuxDriver) -> Result<bool, SandboxError> {
     let blocked = workdir.join("blocked");
     let masked_env = out_dir.join(".env");
     let masked_nested = masked_dir.join("token");
+    let noexec_probe = out_dir.join("noexec_probe");
     let outside = base.join("outside");
     fs::write(&allowed, b"initial").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&readable, b"readonly\n").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&blocked, b"untouched").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&masked_env, b"TOP_SECRET=1\n").map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&masked_nested, b"SUB_SECRET=1\n").map_err(|_| SandboxError::BackendUnavailable)?;
+    fs::write(&noexec_probe, b"#!/bin/bash\nexit 0\n")
+        .map_err(|_| SandboxError::BackendUnavailable)?;
+    fs::set_permissions(&noexec_probe, fs::Permissions::from_mode(0o755))
+        .map_err(|_| SandboxError::BackendUnavailable)?;
     fs::write(&outside, b"external").map_err(|_| SandboxError::BackendUnavailable)?;
 
     let probe_script = r#"
@@ -290,6 +299,8 @@ if (printf bad > out_dir/secret_sub/new) 2>/dev/null; then exit 31; fi
 # 7. Executing an unauthorized host binary must fail
 if (/usr/bin/env) 2>/dev/null; then exit 16; fi
 if (/bin/true) 2>/dev/null; then exit 17; fi
+# 7b. A 0755 script inside a writable scope must fail direct execve under every driver
+if (./out_dir/noexec_probe) 2>/dev/null; then exit 32; fi
 # 8. Verify RLIMIT_CORE = 0
 [ "$(ulimit -c)" = "0" ]
 # 9. Verify kernel status: NoNewPrivs=1, Seccomp=2, zero caps across all 5 sets, new PID ns
@@ -465,13 +476,11 @@ if (cat .env) 2>/dev/null; then exit 12; fi
 if (cat .git/HEAD) 2>/dev/null; then exit 13; fi
 if (cat .arma/state) 2>/dev/null; then exit 14; fi
 if (cat ../outside_secret) 2>/dev/null; then exit 15; fi
-# 4. Disjoint account_home is writable (and non-executable under BuiltIn Landlock+MS_NOEXEC)
+# 4. Disjoint account_home is writable but non-executable under every driver
 printf 'acct-ok' > "$CODEX_HOME/probe.out"
-if [ "$ARMA_CHECK_NOEXEC" = "1" ]; then
-    printf '#!/bin/sh\nexit 0\n' > "$CODEX_HOME/noexec.sh"
-    chmod 700 "$CODEX_HOME/noexec.sh"
-    if ("$CODEX_HOME/noexec.sh") 2>/dev/null; then exit 16; fi
-fi
+printf '#!/bin/sh\nexit 0\n' > "$CODEX_HOME/noexec.sh"
+chmod 700 "$CODEX_HOME/noexec.sh"
+if ("$CODEX_HOME/noexec.sh") 2>/dev/null; then exit 16; fi
 # 5. Kernel security state holds across spawned descendant tools
 /bin/sh -c '
 nnp=0; seccomp=0; capeff=0; capbnd=0
@@ -543,15 +552,7 @@ printf 'PONG\n'
         .env("HOME", &slot.home)
         .env("CODEX_HOME", &account_home)
         .env("TMPDIR", &slot.tmp)
-        .env("PATH", "/usr/bin:/bin")
-        .env(
-            "ARMA_CHECK_NOEXEC",
-            if driver == LinuxDriver::BuiltIn {
-                "1"
-            } else {
-                "0"
-            },
-        );
+        .env("PATH", "/usr/bin:/bin");
 
     let Ok((mut proc_handle, mut stdin, stdout)) = PipedProcess::spawn(prepared.command) else {
         return Ok(false);
@@ -670,7 +671,7 @@ pub(crate) fn prepare_launch_with_driver(
             prepare_builtin_launch(command, ctx, scopes, tool_mounts, net_proxy)
         }
         LinuxDriver::Bubblewrap => {
-            prepare_bwrap_launch(command, ctx, &scopes, &tool_mounts, net_proxy.as_ref())
+            prepare_bwrap_launch(command, ctx, &scopes, &tool_mounts, net_proxy)
         }
     }
 }
@@ -902,6 +903,7 @@ fn valid_working_dir(dir: &Path) -> bool {
                 || top == "old"
                 || top == ".arma-masks"
                 || top == ".arma-net"
+                || top == ".arma-sandbox"
     )
 }
 
@@ -1037,26 +1039,67 @@ fn prepare_bwrap_launch(
     ctx: &LaunchContext<'_>,
     scopes: &[ResolvedScope],
     tool_mounts: &LinuxToolMounts,
-    net_proxy: Option<&LinuxNetProxySpec>,
+    net_proxy: Option<LinuxNetProxySpec>,
 ) -> Result<PreparedLaunch, SandboxError> {
     let bwrap = resolve_system_binary(&["/usr/bin/bwrap", "/bin/bwrap"])
         .ok_or(SandboxError::BackendUnavailable)?;
     let prlimit = resolve_system_binary(&["/usr/bin/prlimit", "/bin/prlimit"])
         .ok_or(SandboxError::BackendUnavailable)?;
-    let relay_helper = if net_proxy.is_some() {
-        let helper = resolve_builtin_helper().ok_or(SandboxError::BackendUnavailable)?;
-        let canonical =
-            fs::canonicalize(helper.path()).map_err(|_| SandboxError::BackendUnavailable)?;
-        Some((canonical, helper.is_self_subcommand()))
-    } else {
-        None
-    };
+    let helper = resolve_builtin_helper().ok_or(SandboxError::BackendUnavailable)?;
+    let canonical_helper =
+        fs::canonicalize(helper.path()).map_err(|_| SandboxError::BackendUnavailable)?;
+    if !is_trusted_executable(&canonical_helper) {
+        return Err(SandboxError::BackendUnavailable);
+    }
 
     let bpf =
         build_seccomp_bpf(ctx.requires_network).map_err(|_| SandboxError::BackendUnavailable)?;
     let seccomp_memfd =
         create_inheritable_seccomp_memfd(&bpf).map_err(|_| SandboxError::BackendUnavailable)?;
     let seccomp_fd_arg = seccomp_memfd.as_raw_fd().to_string();
+
+    let stage_dir = TempBuilder::new()
+        .prefix(".arma-bwrap-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|_| SandboxError::BackendUnavailable)?;
+    let spec = LinuxSandboxSpec {
+        stage_root: PathBuf::from("/"),
+        tool_profile: ctx.tool_profile,
+        executable: command.executable.clone(),
+        canonical_executable: ctx.canonical_executable.to_path_buf(),
+        working_dir: command.working_dir.clone(),
+        args: command.args.clone(),
+        scopes: scopes.to_vec(),
+        masked: ctx.masked.to_vec(),
+        worker_slot: ctx.worker_slot.cloned(),
+        account_home: ctx.account_home.map(Path::to_path_buf),
+        extra_exec_dirs: tool_mounts.exec_dirs.clone(),
+        extra_exec_files: tool_mounts.exec_files.clone(),
+        extra_read_dirs: tool_mounts.read_dirs.clone(),
+        requires_network: ctx.requires_network,
+        net_proxy: net_proxy.clone(),
+        inherit_stdin: ctx.inherit_stdin,
+        resources: ctx.resources,
+        uid_thread_baseline: 0,
+    };
+    validate_spec(&spec).map_err(|_| SandboxError::UnsupportedScope)?;
+    let payload = serde_json::to_vec(&spec).map_err(|_| SandboxError::UnsupportedScope)?;
+    if payload.len() > MAX_SPEC_BYTES {
+        return Err(SandboxError::UnsupportedScope);
+    }
+    let spec_path = stage_dir.path().join("spec.json");
+    let mut spec_file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&spec_path)
+        .map_err(|_| SandboxError::BackendUnavailable)?;
+    spec_file
+        .write_all(&payload)
+        .and_then(|()| spec_file.flush())
+        .map_err(|_| SandboxError::BackendUnavailable)?;
+    drop(spec_file);
 
     // Prepare 0o000 mask templates inside a private TempDir if any protected
     // paths must be masked inside scoped directories.
@@ -1143,7 +1186,7 @@ fn prepare_bwrap_launch(
         }
     }
 
-    if let Some((proxy, (canonical_helper, _))) = net_proxy.zip(relay_helper.as_ref()) {
+    if let Some(ref proxy) = net_proxy {
         for entry in collect_ca_bundle_entries() {
             bwrap_apply_system_mount(
                 &mut launch,
@@ -1156,10 +1199,7 @@ fn prepare_bwrap_launch(
         launch
             .arg("--ro-bind")
             .arg(&proxy.host_unix_socket)
-            .arg(SANDBOX_PROXY_SOCK_PATH)
-            .arg("--ro-bind")
-            .arg(canonical_helper)
-            .arg("/.arma-net/relay");
+            .arg(SANDBOX_PROXY_SOCK_PATH);
     }
 
     for dir in tool_mounts.exec_dirs.iter().chain(&tool_mounts.read_dirs) {
@@ -1220,6 +1260,19 @@ fn prepare_bwrap_launch(
         }
     }
 
+    // Mount the in-sandbox helper and its spec read-only so the helper can
+    // apply strict Landlock rules (including noexec write scopes/account_home)
+    // after bwrap has finalized mounts and dropped capabilities.
+    launch
+        .arg("--dir")
+        .arg("/.arma-sandbox")
+        .arg("--ro-bind")
+        .arg(&canonical_helper)
+        .arg(BWRAP_HELPER_PATH)
+        .arg("--ro-bind")
+        .arg(&spec_path)
+        .arg(BWRAP_SPEC_PATH);
+
     launch
         .arg("--remount-ro")
         .arg("/")
@@ -1227,27 +1280,17 @@ fn prepare_bwrap_launch(
         .arg(&command.working_dir)
         .arg("--seccomp")
         .arg(seccomp_fd_arg)
-        .arg("--");
-    if let Some((proxy, (_, is_self_subcmd))) = net_proxy.zip(relay_helper.as_ref()) {
-        launch.arg("/.arma-net/relay");
-        if *is_self_subcmd {
-            launch.arg(INTERNAL_LINUX_HELPER_ARG);
-        }
-        launch.arg(NETNS_RELAY_ARG);
-        if ctx.inherit_stdin {
-            launch.arg(INHERIT_STDIN_ARG);
-        }
-        launch
-            .arg(SANDBOX_PROXY_SOCK_PATH)
-            .arg(proxy.inner_port.to_string())
-            .arg("--");
+        .arg("--")
+        .arg(BWRAP_HELPER_PATH);
+    if helper.is_self_subcommand() {
+        launch.arg(INTERNAL_LINUX_HELPER_ARG);
     }
-    launch.arg(&command.executable).args(&command.args);
+    launch.arg(BWRAP_SANDBOX_ARG).arg(BWRAP_SPEC_PATH);
 
     Ok(PreparedLaunch {
         command: launch,
         _guard: LaunchGuard {
-            _stage_dir: None,
+            _stage_dir: Some(stage_dir),
             _mask_dir: mask_stage_dir,
             _seccomp_memfd: Some(seccomp_memfd),
         },
@@ -1621,7 +1664,13 @@ pub fn run_helper() -> ExitCode {
                 "unexpected trailing arguments to --stage2",
             )),
         },
-        Some(NETNS_RELAY_ARG) => run_netns_relay(args.collect()),
+        Some(BWRAP_SANDBOX_ARG) => match args.next() {
+            Some(spec_path) if args.next().is_none() => run_bwrap_sandbox(Path::new(&spec_path)),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected --bwrap-sandbox <path>",
+            )),
+        },
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid linux sandbox helper invocation",
@@ -1636,31 +1685,53 @@ pub fn run_helper() -> ExitCode {
     }
 }
 
-fn run_netns_relay(rest: Vec<OsString>) -> io::Result<ExitCode> {
+/// Entrypoint executed inside the verified `bubblewrap` mount/PID/net/user
+/// namespace. Applies strict Landlock filesystem/network rules (including
+/// no-execute writable scopes and `account_home`) before spawning the target,
+/// and hosts the in-namespace loopback proxy relay when network access is
+/// enabled.
+fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
     set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
-    let (inherit_stdin, slice) = if rest.first().is_some_and(|a| a == INHERIT_STDIN_ARG) {
-        (true, &rest[1..])
-    } else {
-        (false, rest.as_slice())
-    };
-    if slice.len() < 4 || slice[2] != "--" {
+
+    let mut raw = Vec::new();
+    let meta = fs::symlink_metadata(spec_path)?;
+    if !meta.file_type().is_file() || meta.len() as usize > MAX_SPEC_BYTES {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected --netns-relay [--inherit-stdin] <unix_sock> <port> -- <executable> [args...]",
+            io::ErrorKind::InvalidData,
+            "invalid bwrap sandbox spec file",
         ));
     }
-    let sock_path = PathBuf::from(&slice[0]);
-    let port: u16 = slice[1]
-        .to_str()
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|&p| p > 0)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid relay port"))?;
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    net_proxy::spawn_loopback_unix_relay(listener, sock_path);
+    File::open(spec_path)?
+        .take((MAX_SPEC_BYTES + 1) as u64)
+        .read_to_end(&mut raw)?;
+    if raw.len() > MAX_SPEC_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bwrap sandbox spec exceeds limit",
+        ));
+    }
+    let spec: LinuxSandboxSpec = serde_json::from_slice(&raw)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    validate_spec(&spec)?;
 
-    let status = Command::new(&slice[3])
-        .args(&slice[4..])
-        .stdin(if inherit_stdin {
+    // Bind the loopback relay listener before Landlock so the untrusted target
+    // needs only `AccessNet::ConnectTcp` on the proxy port.
+    let inner_listener = if let Some(ref proxy) = spec.net_proxy {
+        Some(TcpListener::bind(("127.0.0.1", proxy.inner_port))?)
+    } else {
+        None
+    };
+
+    apply_landlock(&spec, true)?;
+
+    if let Some(listener) = inner_listener {
+        net_proxy::spawn_loopback_unix_relay(listener, PathBuf::from(SANDBOX_PROXY_SOCK_PATH));
+    }
+
+    let status = Command::new(&spec.executable)
+        .args(&spec.args)
+        .current_dir(&spec.working_dir)
+        .stdin(if spec.inherit_stdin {
             Stdio::inherit()
         } else {
             Stdio::null()
@@ -1820,7 +1891,7 @@ fn run_stage2(spec_file: Option<&Path>) -> io::Result<ExitCode> {
 
     // Step 3: Apply Landlock LSM defense-in-depth whenever supported by kernel.
     // Fails closed if kernel supports Landlock ABI >= 1 and rule setup fails.
-    apply_landlock(&spec)?;
+    apply_landlock(&spec, false)?;
 
     // Step 4: Enforce RLIMIT_* ceilings (CORE=0, CPU, AS, DATA, FSIZE, NOFILE, NPROC).
     apply_rlimits(&spec)?;
@@ -2432,7 +2503,7 @@ fn drop_all_capabilities_and_lock_nnp() -> io::Result<()> {
     Ok(())
 }
 
-fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
+fn apply_landlock(spec: &LinuxSandboxSpec, require_kernel_landlock: bool) -> io::Result<()> {
     let abi = ABI::V6;
     let ruleset = Ruleset::default()
         .set_compatibility(CompatLevel::BestEffort)
@@ -2582,10 +2653,19 @@ fn apply_landlock(spec: &LinuxSandboxSpec) -> io::Result<()> {
     let status = created.restrict_self().map_err(landlock_err)?;
     match (status.landlock, status.ruleset) {
         (LandlockStatus::NotImplemented | LandlockStatus::NotEnabled, _) => {
-            // Kernel built or booted without Landlock LSM; pivoted read-only
-            // mount namespace + exact bind mounts + masked 0o000 overlays +
-            // cap drop + seccomp-BPF already enforce complete VFS confinement.
-            Ok(())
+            if require_kernel_landlock {
+                // Bubblewrap bind mounts do not enforce MS_NOEXEC; Landlock is
+                // required to preserve noexec write-scope/account_home policy.
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "bubblewrap driver requires kernel Landlock support",
+                ))
+            } else {
+                // Kernel built or booted without Landlock LSM; pivoted read-only
+                // mount namespace + exact bind mounts + masked 0o000 overlays +
+                // cap drop + seccomp-BPF already enforce complete VFS confinement.
+                Ok(())
+            }
         }
         (
             LandlockStatus::Available { .. },
@@ -2987,6 +3067,18 @@ mod tests {
             );
         } else {
             assert!(!probe_driver(LinuxDriver::Bubblewrap).unwrap());
+        }
+    }
+
+    #[test]
+    fn bwrap_native_driver_passes_live_probe_when_installed() {
+        if Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists() {
+            assert!(
+                probe_native_driver(LinuxDriver::Bubblewrap).unwrap(),
+                "bubblewrap is installed but failed live native confinement probe"
+            );
+        } else {
+            assert!(!probe_native_driver(LinuxDriver::Bubblewrap).unwrap());
         }
     }
 

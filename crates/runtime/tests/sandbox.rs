@@ -241,7 +241,8 @@ mod linux_gauntlet {
         assert!(probe_driver(driver).unwrap());
 
         // Even a 0755 script inside writable scope must be blocked from direct
-        // execve() by MS_NOEXEC (and Landlock omitting Execute) under BuiltIn.
+        // execve() by MS_NOEXEC under BuiltIn and Landlock Execute omission
+        // under both drivers.
         let exec_target = fixture.root.path().join("out");
         fs::write(&exec_target, b"#!/bin/bash\nexit 0\n").unwrap();
         fs::set_permissions(
@@ -258,23 +259,18 @@ mod linux_gauntlet {
             write: vec!["out".into()],
             requires_network: false,
         };
-        let noexec_check = if driver == LinuxDriver::BuiltIn {
-            "if (./out) 2>/dev/null; then exit 19; fi\n"
-        } else {
-            ""
-        };
-        let script = format!(
-            "set -e\n\
-             read -r line < input\n\
-             [ \"$line\" = \"original\" ]\n\
-             {noexec_check}\
-             printf 'merged-write' > out\n\
-             if (printf 'bad' > input) 2>/dev/null; then exit 20; fi\n\
-             if (printf 'bad' >> input) 2>/dev/null; then exit 21; fi\n\
-             if (printf 'bad' > created-file) 2>/dev/null; then exit 22; fi\n\
-             exit 0\n"
-        );
-        let proof = fixture.launch(&script, overlapping_scope).unwrap();
+        let script = r#"
+set -e
+read -r line < input
+[ "$line" = "original" ]
+if (./out) 2>/dev/null; then exit 19; fi
+printf 'merged-write' > out
+if (printf 'bad' > input) 2>/dev/null; then exit 20; fi
+if (printf 'bad' >> input) 2>/dev/null; then exit 21; fi
+if (printf 'bad' > created-file) 2>/dev/null; then exit 22; fi
+exit 0
+"#;
+        let proof = fixture.launch(script, overlapping_scope).unwrap();
         assert_eq!(
             proof.exit.unwrap().code,
             Some(0),
@@ -699,6 +695,10 @@ exit 0
             (
                 "arma_net_workdir",
                 make_spec(false, &outside, Path::new("/.arma-net/x")),
+            ),
+            (
+                "arma_sandbox_workdir",
+                make_spec(false, &outside, Path::new("/.arma-sandbox/x")),
             ),
         ];
 
@@ -2255,7 +2255,6 @@ acct_dir="$3"
 sibling_acct="$4"
 outside="$5"
 bin_sibling="$6"
-check_noexec="$7"
 
 IFS= read -r req
 [ "$req" = '{"ping":1}' ]
@@ -2285,14 +2284,12 @@ if rm -f .env .git/HEAD .arma/journal secrets/token.txt 2>/dev/null; then
     if [ ! -e .env ]; then exit 28; fi
 fi
 
-# Account home is readable and writable (and non-executable on BuiltIn)
+# Account home is readable and writable (and non-executable on every driver)
 [ "$(cat "$acct_dir/cred.json")" = "acct-a-cred" ] || exit 29
 printf 'state-%s' "$mode" > "$acct_dir/session-$mode.txt"
-if [ "$check_noexec" = "1" ]; then
-    printf '#!/bin/sh\nexit 0\n' > "$acct_dir/drop.sh"
-    chmod 700 "$acct_dir/drop.sh"
-    if "$acct_dir/drop.sh" 2>/dev/null; then exit 30; fi
-fi
+printf '#!/bin/sh\nexit 0\n' > "$acct_dir/drop.sh"
+chmod 700 "$acct_dir/drop.sh"
+if "$acct_dir/drop.sh" 2>/dev/null; then exit 30; fi
 
 # Workspace write posture check
 if [ "$mode" = "ro" ]; then
@@ -2345,15 +2342,6 @@ printf '{"pong":"%s"}\n' "$mode"
         let drivers: Vec<Option<()>> = vec![None];
 
         for driver in drivers {
-            #[cfg(target_os = "linux")]
-            let check_noexec = if driver == Some(LinuxDriver::BuiltIn) {
-                "1"
-            } else {
-                "0"
-            };
-            #[cfg(not(target_os = "linux"))]
-            let check_noexec = "1";
-
             for (agent, acct_var) in [
                 (NativeAgentKind::Codex, "CODEX_HOME"),
                 (NativeAgentKind::OpenCode, "HOME"),
@@ -2382,7 +2370,6 @@ printf '{"pong":"%s"}\n' "$mode"
                             fx.account_b.to_string_lossy().into_owned(),
                             fx.outside_secret.to_string_lossy().into_owned(),
                             fx.bin_sibling_secret.to_string_lossy().into_owned(),
-                            check_noexec.into(),
                         ],
                     };
                     let policy = fx.policy_for(
