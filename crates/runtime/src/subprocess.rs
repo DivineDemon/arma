@@ -118,7 +118,7 @@ pub enum SupervisorError {
     Cleanup(#[source] io::Error),
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(crate) fn supervise(
     launch: Command,
     directory: &std::path::Path,

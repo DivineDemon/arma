@@ -165,14 +165,16 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
 (deny syscall-unix (syscall-number SYS_setsid SYS_setpgid))\n\
 (allow file-read* file-write-data (literal \"/dev/null\") (literal \"/dev/zero\"))\n\
 (allow file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/dtracehelper\"))\n\
-(allow file-read-metadata (literal \"/dev\") (literal \"/private\") (literal \"/private/var\") (literal \"/private/tmp\") (literal \"/tmp\") (literal \"/var\"))\n",
+(allow file-read-metadata (literal \"/dev\") (literal \"/private\") (literal \"/private/var\") (literal \"/private/tmp\") (literal \"/tmp\") (literal \"/var\"))\n\
+(allow file-read-metadata (literal \"/var/select\") (literal \"/var/select/developer_dir\") (literal \"/private/var/select\") (literal \"/private/var/select/developer_dir\"))\n",
     );
-    if active_proxy_port.is_some() {
-        profile.push_str(
-            "(allow file-read-metadata (literal \"/etc\") (literal \"/etc/ssl\") (literal \"/private/etc\") (literal \"/private/etc/ssl\"))\n\
+    // Public TLS configuration/CA bundles are read-only and required by
+    // toolchains (e.g. Cargo/libcurl initializes OpenSSL even with --offline);
+    // `/private/etc/ssl/private` is explicitly denied below.
+    profile.push_str(
+        "(allow file-read-metadata (literal \"/etc\") (literal \"/etc/ssl\") (literal \"/private/etc\") (literal \"/private/etc/ssl\"))\n\
 (allow file-read* (subpath \"/private/etc/ssl/certs\") (literal \"/private/etc/ssl/cert.pem\") (literal \"/private/etc/ssl/openssl.cnf\") (literal \"/System/Library/Keychains/SystemRootCertificates.keychain\"))\n",
-        );
-    }
+    );
 
     // Working directory traversal metadata.
     let cwd_lit = sbpl_string_literal(&plan.working_dir)?;
@@ -181,6 +183,10 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
         "(allow file-read-metadata (literal {cwd_lit}) (path-ancestors {cwd_lit}))"
     )
     .expect("String write");
+    // `getcwd(3)` on modern Darwin performs both a metadata and data read on
+    // the working directory itself; without the latter, real tools (e.g.
+    // Cargo) fail immediately with EPERM. This does not grant recursive read.
+    writeln!(profile, "(allow file-read-data (literal {cwd_lit}))").expect("String write");
 
     // Primary authorized executable (requested path + canonical target).
     let mut exec_literals = BTreeSet::new();
@@ -562,6 +568,12 @@ pub(crate) fn build_seatbelt_plan(
                     extra_exec_files.push(p.to_path_buf());
                 }
             }
+            // Apple's `/usr/bin/git` tool shim resolves via libxcselect and
+            // loads `libxcrun.dylib` from the CommandLineTools developer dir.
+            let clt = Path::new("/Library/Developer/CommandLineTools");
+            if clt.is_dir() {
+                extra_read.push(clt.to_path_buf());
+            }
         }
         ToolProfile::Python3 => {
             if let Some(prefix) = ctx
@@ -594,6 +606,12 @@ pub(crate) fn build_seatbelt_plan(
                 if p.is_file() {
                     extra_exec_files.push(p.to_path_buf());
                 }
+            }
+            // Apple's `/usr/bin/python3` tool shim resolves via libxcselect
+            // and loads `libxcrun.dylib` from the developer directory.
+            let clt = Path::new("/Library/Developer/CommandLineTools");
+            if clt.is_dir() {
+                extra_read.push(clt.to_path_buf());
             }
         }
         ToolProfile::CargoToolchain => {
@@ -956,14 +974,25 @@ pub(crate) fn apply_posix_rlimits(
     ];
     for (resource, desired) in pairs {
         let clamped = clamp_rlimit(resource, desired);
-        setrlimit(
+        if let Err(error) = setrlimit(
             resource,
             Rlimit {
                 current: Some(clamped),
                 maximum: Some(clamped),
             },
-        )
-        .map_err(io::Error::from)?;
+        ) {
+            // Modern macOS rejects finite RLIMIT_AS / RLIMIT_DATA with EINVAL
+            // (the kernel exposes them as unlimited and unsupported). Keep the
+            // other hard ceilings and the Seatbelt profile fail-closed; only
+            // these two kernel-unsupported resources may be skipped there.
+            #[cfg(target_os = "macos")]
+            if error == rustix::io::Errno::INVAL
+                && matches!(resource, Resource::Data | Resource::As)
+            {
+                continue;
+            }
+            return Err(io::Error::from(error));
+        }
     }
     Ok(())
 }
@@ -1276,17 +1305,17 @@ printf 'PONG\n'
         .env("TMPDIR", &slot.tmp)
         .env("PATH", "/usr/bin:/bin");
 
-    let (mut proc_handle, mut stdin, mut stdout) = PipedProcess::spawn(prepared.command)?;
+    let (mut proc_handle, mut stdin, stdout) = PipedProcess::spawn(prepared.command)?;
     stdin.write_all(b"PING\n")?;
     stdin.flush()?;
     drop(stdin);
     let mut out = Vec::new();
     stdout.take(256).read_to_end(&mut out)?;
-    let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while std::time::Instant::now() < wait_deadline {
         match proc_handle.leader_exited() {
             Ok(true) | Err(_) => break,
-            Ok(false) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(false) => std::thread::sleep(std::time::Duration::from_millis(5)),
         }
     }
     let exit = proc_handle.terminate()?;

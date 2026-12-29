@@ -172,11 +172,24 @@ impl EgressPolicy {
         })
     }
 
-    fn explicit_loopback_ip_granted(&self, ip: IpAddr, port: NonZeroU16) -> bool {
+    fn explicit_loopback_ip_granted(
+        &self,
+        ip: IpAddr,
+        port: NonZeroU16,
+        request: UpstreamRequestKind,
+    ) -> bool {
         let canonical = ip.to_string();
         self.grants.iter().any(|g| {
             g.host == canonical
                 && g.port == port
+                && match request {
+                    UpstreamRequestKind::Http(operation) => {
+                        g.protocol == NetworkProtocol::Http && g.operation == operation
+                    }
+                    UpstreamRequestKind::Connect => {
+                        matches!(g.protocol, NetworkProtocol::Https | NetworkProtocol::Ssh)
+                    }
+                }
                 && grant_usable_for_scope(g, self.has_project_files)
         })
     }
@@ -185,6 +198,7 @@ impl EgressPolicy {
         &self,
         canonical_host: &str,
         port: NonZeroU16,
+        request: UpstreamRequestKind,
     ) -> Result<SocketAddr, ProxyDenial> {
         let port_u16 = port.get();
         let host_is_explicit_ip = canonical_host.parse::<IpAddr>().is_ok();
@@ -204,7 +218,13 @@ impl EgressPolicy {
         // containing both a public IP and `127.0.0.1` / `169.254.169.254`
         // fails closed against DNS-rebinding SSRF.
         for addr in &addrs {
-            self.validate_resolved_addr(*addr, port, host_is_explicit_ip, host_is_localhost)?;
+            self.validate_resolved_addr(
+                *addr,
+                port,
+                host_is_explicit_ip,
+                host_is_localhost,
+                request,
+            )?;
         }
         Ok(addrs[0])
     }
@@ -215,6 +235,7 @@ impl EgressPolicy {
         port: NonZeroU16,
         host_is_explicit_ip: bool,
         host_is_localhost: bool,
+        request: UpstreamRequestKind,
     ) -> Result<(), ProxyDenial> {
         let normalized_ip = normalize_ip(addr.ip());
 
@@ -235,13 +256,19 @@ impl EgressPolicy {
         if normalized_ip.is_loopback()
             && !host_is_explicit_ip
             && !host_is_localhost
-            && !self.explicit_loopback_ip_granted(normalized_ip, port)
+            && !self.explicit_loopback_ip_granted(normalized_ip, port, request)
         {
             return Err(ProxyDenial::Forbidden);
         }
 
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum UpstreamRequestKind {
+    Http(NetworkOperation),
+    Connect,
 }
 
 fn normalize_ip(ip: IpAddr) -> IpAddr {
@@ -584,7 +611,8 @@ fn process_single_request<S: ProxyClientStream>(
         if !policy.allows_connect(&host, port) {
             return Err(ProxyDenial::Forbidden);
         }
-        let upstream_addr = policy.resolve_safe_upstream(&host, port)?;
+        let upstream_addr =
+            policy.resolve_safe_upstream(&host, port, UpstreamRequestKind::Connect)?;
         let upstream = TcpStream::connect_timeout(&upstream_addr, CONNECT_TIMEOUT)
             .map_err(|_| ProxyDenial::UpstreamFailed)?;
         client
@@ -653,7 +681,8 @@ fn process_single_request<S: ProxyClientStream>(
         Vec::new()
     };
 
-    let upstream_addr = policy.resolve_safe_upstream(&host, port)?;
+    let upstream_addr =
+        policy.resolve_safe_upstream(&host, port, UpstreamRequestKind::Http(required_op))?;
     let mut upstream = TcpStream::connect_timeout(&upstream_addr, CONNECT_TIMEOUT)
         .map_err(|_| ProxyDenial::UpstreamFailed)?;
     upstream
@@ -883,8 +912,9 @@ fn is_http_token_byte(b: u8) -> bool {
 }
 
 fn strip_http_scheme(target: &str) -> Option<&str> {
-    if target.len() >= 7 && target[..7].eq_ignore_ascii_case("http://") {
-        Some(&target[7..])
+    let bytes = target.as_bytes();
+    if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
+        target.get(7..)
     } else {
         None
     }
@@ -1255,6 +1285,12 @@ mod tests {
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
+                    // Signal end of response, then drain any unread request bytes
+                    // so closing a socket with buffered input does not emit TCP RST
+                    // and truncate the response on macOS/BSD.
+                    let _ = conn.shutdown(Shutdown::Write);
+                    let mut drain = [0u8; 512];
+                    while conn.read(&mut drain).unwrap_or(0) > 0 {}
                 }
             }
         });
@@ -1408,7 +1444,7 @@ mod tests {
             .as_bytes(),
         );
         assert!(post_ok.starts_with("HTTP/1.1 200 OK"), "got: {post_ok}");
-        assert!(post_ok.ends_with("posted-ok"));
+        assert!(post_ok.ends_with("posted-ok"), "got: {post_ok:?}");
         drop(proxy_priv);
         let _ = server.join();
     }
@@ -1483,6 +1519,111 @@ mod tests {
             );
         }
         drop(proxy);
+    }
+
+    #[test]
+    fn rejects_non_ascii_request_target_without_panicking() {
+        let proxy = EgressProxy::start_tcp(Vec::new(), false).unwrap();
+        let response = send_raw_proxy_request(
+            proxy.client_proxy_port(),
+            "GET http:/\u{e9} HTTP/1.1\r\nHost: example.test\r\n\r\n".as_bytes(),
+        );
+        assert!(
+            response.starts_with("HTTP/1.1 400 Bad Request"),
+            "got: {response}"
+        );
+    }
+
+    #[test]
+    fn loopback_alias_requires_matching_protocol_and_operation() {
+        let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let upstream_port = upstream.local_addr().unwrap().port();
+        let upstream_server = thread::spawn(move || {
+            let (mut conn, _) = upstream.accept().unwrap();
+            let mut req = [0u8; 2048];
+            let _ = conn.read(&mut req);
+            let _ = conn
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let policy = EgressPolicy::new(
+            vec![
+                https_grant(
+                    "mismatch-tls.example",
+                    upstream_port,
+                    NetworkOperation::Fetch,
+                    DataClass::Public,
+                ),
+                http_grant(
+                    "mismatch-http.example",
+                    upstream_port,
+                    NetworkOperation::Send,
+                    DataClass::ProjectPrivate,
+                ),
+                http_grant(
+                    "allowed-loopback.example",
+                    upstream_port,
+                    NetworkOperation::Fetch,
+                    DataClass::Public,
+                ),
+                http_grant(
+                    "127.0.0.1",
+                    upstream_port,
+                    NetworkOperation::Fetch,
+                    DataClass::Public,
+                ),
+            ],
+            true,
+            Some(addr.port()),
+        )
+        .with_resolver(move |host, port| match host {
+            "mismatch-tls.example" | "mismatch-http.example" | "allowed-loopback.example" => {
+                Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)])
+            }
+            _ => Err(io::Error::new(io::ErrorKind::NotFound, "unknown")),
+        });
+
+        let proxy =
+            EgressProxy::start_tcp_with_listener_and_policy(listener, addr, policy).unwrap();
+        let proxy_port = proxy.client_proxy_port();
+
+        // Https CONNECT must not borrow an Http Fetch loopback grant.
+        let connect = send_raw_proxy_request(
+            proxy_port,
+            format!(
+                "CONNECT mismatch-tls.example:{upstream_port} HTTP/1.1\r\nHost: mismatch-tls.example:{upstream_port}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        assert!(
+            connect.starts_with("HTTP/1.1 403 Forbidden"),
+            "got: {connect}"
+        );
+
+        // Http Send must not borrow an Http Fetch loopback grant.
+        let post = send_raw_proxy_request(
+            proxy_port,
+            format!(
+                "POST http://mismatch-http.example:{upstream_port}/upload HTTP/1.1\r\nHost: mismatch-http.example:{upstream_port}\r\nContent-Length: 4\r\n\r\ndata"
+            )
+            .as_bytes(),
+        );
+        assert!(post.starts_with("HTTP/1.1 403 Forbidden"), "got: {post}");
+
+        // A matching Http Fetch loopback grant still authorizes the alias.
+        let get = send_raw_proxy_request(
+            proxy_port,
+            format!(
+                "GET http://allowed-loopback.example:{upstream_port}/ HTTP/1.1\r\nHost: allowed-loopback.example:{upstream_port}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        assert!(get.starts_with("HTTP/1.1 200 OK"), "got: {get}");
+        assert!(get.ends_with("ok"));
+        drop(proxy);
+        upstream_server.join().unwrap();
     }
 
     #[test]

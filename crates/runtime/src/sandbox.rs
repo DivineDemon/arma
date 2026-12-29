@@ -403,6 +403,7 @@ pub(crate) struct LaunchContext<'a> {
     pub(crate) account_home: Option<&'a Path>,
     pub(crate) requires_network: bool,
     pub(crate) net_proxy: Option<&'a NetProxyBinding>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) inherit_stdin: bool,
     pub(crate) resources: ResourceLimits,
 }

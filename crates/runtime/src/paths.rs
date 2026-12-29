@@ -736,16 +736,21 @@ fn probe_confined_open_flags(
     use std::os::unix::fs::symlink;
 
     let probe_dir = tempfile::tempdir().map_err(|_| PathError::Unsupported)?;
-    let real_dir = probe_dir.path().join("real");
+    // Canonicalize first: on macOS `tempfile` returns paths under `/var`,
+    // which is itself a symlink to `/private/var` and would be rejected by
+    // `O_NOFOLLOW_ANY` before the behavioral probe can run.
+    let probe_root = probe_dir
+        .path()
+        .canonicalize()
+        .map_err(|_| PathError::Unsupported)?;
+    let real_dir = probe_root.join("real");
     fs::create_dir(&real_dir).map_err(|_| PathError::Unsupported)?;
     let leaf = real_dir.join("leaf");
     fs::write(&leaf, b"probe").map_err(|_| PathError::Unsupported)?;
-    symlink("real", probe_dir.path().join("intermediate_link"))
-        .map_err(|_| PathError::Unsupported)?;
-    symlink("real/leaf", probe_dir.path().join("trailing_link"))
-        .map_err(|_| PathError::Unsupported)?;
+    symlink("real", probe_root.join("intermediate_link")).map_err(|_| PathError::Unsupported)?;
+    symlink("real/leaf", probe_root.join("trailing_link")).map_err(|_| PathError::Unsupported)?;
 
-    let root_fd = platform::open_directory(probe_dir.path())?;
+    let root_fd = platform::open_directory(&probe_root)?;
     open_fn(
         &root_fd,
         Path::new("real/leaf"),

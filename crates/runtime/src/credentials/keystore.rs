@@ -18,7 +18,9 @@ use chacha20::{
     rand_core::{Rng, SeedableRng},
 };
 use sha2::{Digest, Sha256};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+#[cfg(target_os = "linux")]
+use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::{
     CredentialError, CredentialReference, CredentialStore, KeyringFailure, MAX_SECRET_BYTES,
@@ -101,6 +103,7 @@ impl EncryptedFileKeystore {
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn open_default() -> Result<Self, CredentialError> {
         let dir = default_keystore_dir().ok_or(CredentialError::Keystore(KeystoreFailure::Io {
             operation: "resolve_default_dir",
@@ -109,6 +112,7 @@ impl EncryptedFileKeystore {
         Self::open(dir)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn open_default_existing() -> Result<Option<Self>, CredentialError> {
         let Some(dir) = default_keystore_dir() else {
             return Ok(None);
@@ -520,6 +524,7 @@ fn wait_with_deadline(
     }
 }
 
+#[cfg(target_os = "linux")]
 fn default_keystore_dir() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("ARMA_KEYSTORE_DIR")
         && !explicit.is_empty()

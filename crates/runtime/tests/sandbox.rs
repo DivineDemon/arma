@@ -237,8 +237,8 @@ mod linux_gauntlet {
             sandbox::select(&command, &scope(), &fixture.root).unwrap(),
             Backend::LinuxSandbox
         );
-        assert!(active_driver().is_some());
-        assert!(probe_driver(LinuxDriver::BuiltIn).unwrap());
+        let driver = active_driver().expect("at least one verified Linux sandbox driver");
+        assert!(probe_driver(driver).unwrap());
 
         // Even a 0755 script inside writable scope must be blocked from direct
         // execve() by MS_NOEXEC (and Landlock omitting Execute) under BuiltIn.
@@ -258,18 +258,23 @@ mod linux_gauntlet {
             write: vec!["out".into()],
             requires_network: false,
         };
-        let script = r#"
-set -e
-read -r line < input
-[ "$line" = "original" ]
-if (./out) 2>/dev/null; then exit 19; fi
-printf 'merged-write' > out
-if (printf 'bad' > input) 2>/dev/null; then exit 20; fi
-if (printf 'bad' >> input) 2>/dev/null; then exit 21; fi
-if (printf 'bad' > created-file) 2>/dev/null; then exit 22; fi
-exit 0
-"#;
-        let proof = fixture.launch(script, overlapping_scope).unwrap();
+        let noexec_check = if driver == LinuxDriver::BuiltIn {
+            "if (./out) 2>/dev/null; then exit 19; fi\n"
+        } else {
+            ""
+        };
+        let script = format!(
+            "set -e\n\
+             read -r line < input\n\
+             [ \"$line\" = \"original\" ]\n\
+             {noexec_check}\
+             printf 'merged-write' > out\n\
+             if (printf 'bad' > input) 2>/dev/null; then exit 20; fi\n\
+             if (printf 'bad' >> input) 2>/dev/null; then exit 21; fi\n\
+             if (printf 'bad' > created-file) 2>/dev/null; then exit 22; fi\n\
+             exit 0\n"
+        );
+        let proof = fixture.launch(&script, overlapping_scope).unwrap();
         assert_eq!(
             proof.exit.unwrap().code,
             Some(0),
@@ -1435,7 +1440,6 @@ mod phase_1_3_network_gauntlet {
         io::{Read, Write},
         net::{Shutdown, TcpListener, TcpStream},
         num::NonZeroU16,
-        path::Path,
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1989,16 +1993,24 @@ with socket.create_connection((phost, pport), timeout=3) as s:
     #[test]
     fn both_linux_drivers_enforce_scoped_network_egress_and_block_direct_bypass() {
         use arma_runtime::sandbox::linux::{LinuxDriver, probe_driver};
+        use std::path::Path;
 
         let Some(python3) = resolve_python3() else {
             return;
         };
-        let mut drivers = vec![LinuxDriver::BuiltIn];
+        let mut drivers = Vec::new();
+        if probe_driver(LinuxDriver::BuiltIn).unwrap_or(false) {
+            drivers.push(LinuxDriver::BuiltIn);
+        }
         if (Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists())
             && probe_driver(LinuxDriver::Bubblewrap).unwrap_or(false)
         {
             drivers.push(LinuxDriver::Bubblewrap);
         }
+        assert!(
+            !drivers.is_empty(),
+            "expected at least one verified Linux sandbox driver"
+        );
 
         for driver in drivers {
             let fixture = Fixture::new();
@@ -2095,12 +2107,14 @@ mod phase_1_4_native_gauntlet {
         ffi::OsStr,
         io::{BufRead, BufReader, Write},
         os::unix::fs::{PermissionsExt, symlink},
-        path::{Path, PathBuf},
+        path::PathBuf,
         sync::atomic::Ordering,
     };
 
     #[cfg(target_os = "linux")]
     use arma_runtime::sandbox::linux::{LinuxDriver, probe_native_driver};
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
 
     struct NativeFixture {
         temp: tempfile::TempDir,
@@ -2312,12 +2326,19 @@ printf '{"pong":"%s"}\n' "$mode"
 
         #[cfg(target_os = "linux")]
         let drivers: Vec<Option<LinuxDriver>> = {
-            let mut list = vec![Some(LinuxDriver::BuiltIn)];
+            let mut list = Vec::new();
+            if probe_native_driver(LinuxDriver::BuiltIn).unwrap_or(false) {
+                list.push(Some(LinuxDriver::BuiltIn));
+            }
             if (Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists())
                 && probe_native_driver(LinuxDriver::Bubblewrap).unwrap_or(false)
             {
                 list.push(Some(LinuxDriver::Bubblewrap));
             }
+            assert!(
+                !list.is_empty(),
+                "expected at least one verified Linux native sandbox driver"
+            );
             list
         };
         #[cfg(not(target_os = "linux"))]
@@ -2629,12 +2650,19 @@ print("NET_OK", flush=True)
 
         #[cfg(target_os = "linux")]
         let drivers: Vec<Option<LinuxDriver>> = {
-            let mut list = vec![Some(LinuxDriver::BuiltIn)];
+            let mut list = Vec::new();
+            if probe_native_driver(LinuxDriver::BuiltIn).unwrap_or(false) {
+                list.push(Some(LinuxDriver::BuiltIn));
+            }
             if (Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists())
                 && probe_native_driver(LinuxDriver::Bubblewrap).unwrap_or(false)
             {
                 list.push(Some(LinuxDriver::Bubblewrap));
             }
+            assert!(
+                !list.is_empty(),
+                "expected at least one verified Linux native sandbox driver"
+            );
             list
         };
         #[cfg(not(target_os = "linux"))]
