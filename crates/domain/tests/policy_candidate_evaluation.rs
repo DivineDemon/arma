@@ -292,8 +292,8 @@ fn negative_interaction_detected_for_combination() {
     let interaction = report
         .negative_interactions
         .iter()
-        .find(|interaction| interaction.candidate_id == "context_retrieval+skill_routing")
-        .expect("the pair is a negative interaction");
+        .find(|interaction| interaction.candidate_id == "skill_routing+strategy")
+        .expect("the pair costs more than its largest member");
     assert_eq!(
         interaction.reason,
         PolicyNegativeInteractionReason::TokenWorseThanBestIsolated
@@ -302,10 +302,10 @@ fn negative_interaction_detected_for_combination() {
         .ablation
         .combined_vs_sum_of_parts
         .iter()
-        .find(|comparison| comparison.candidate_id == "context_retrieval+skill_routing")
+        .find(|comparison| comparison.candidate_id == "skill_routing+strategy")
         .expect("the pair has a sum-of-parts comparison");
-    assert_eq!(comparison.sum_of_parts_tokens, 30);
-    assert_eq!(comparison.combined_tokens, 20);
+    assert_eq!(comparison.sum_of_parts_tokens, 40);
+    assert_eq!(comparison.combined_tokens, 30);
     assert!(comparison.matches_sum_of_parts);
 }
 
@@ -549,7 +549,15 @@ fn blank_id_is_rejected() {
     assert!(matches!(error, PolicyCandidateEvaluationError::BlankId(_)));
     let mut candidates = standard_candidates();
     candidates[0].id = String::new();
-    let error = evaluate_policy_candidates(&make_request(vec![], candidates)).unwrap_err();
+    let tasks = vec![task(
+        "t1",
+        PolicyTaskSplit::Tuning,
+        &["req.a"],
+        &["req.a"],
+        TaskOutcome::Pass,
+        10,
+    )];
+    let error = evaluate_policy_candidates(&make_request(tasks, candidates)).unwrap_err();
     assert!(matches!(error, PolicyCandidateEvaluationError::BlankId(_)));
 }
 
@@ -651,12 +659,7 @@ fn combination_id_collision_is_rejected() {
         10,
     )];
     let mut candidates = standard_candidates();
-    candidates.push(candidate(
-        "context_retrieval+skill_routing",
-        PolicyCandidateKind::Transform {
-            kind: PolicyTransform::Strategy,
-        },
-    ));
+    candidates[1].id = "context_retrieval+skill_routing".to_string();
     let error = evaluate_policy_candidates(&make_request(tasks, candidates)).unwrap_err();
     assert!(matches!(
         error,
