@@ -34,6 +34,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@d92bbbb03544f480ed5c7ba4b54020e4ed2c4f65 # 1.89.0
         with:
           components: rustfmt, clippy
+      - name: Ensure Xcode Command Line Tools are selected (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo mkdir -p /var/db
+          if [ -d /Library/Developer/CommandLineTools ]; then
+            sudo ln -sfn /Library/Developer/CommandLineTools /var/db/xcode_select_link
+          fi
       - uses: taiki-e/install-action@v2
         with:
           # 0.20.2 is the newest release shipping prebuilt binaries for all
