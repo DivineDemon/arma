@@ -14,7 +14,10 @@ jobs:
       matrix:
         # Pin Intel macOS: the arm64 `macos-latest` pool is capacity-constrained
         # and jobs can sit queued until GitHub cancels them.
-        os: [ubuntu-latest, macos-15-intel]
+        # macos-26-intel is required for the macOS path-confinement probes
+        # (O_NOFOLLOW_ANY / O_RESOLVE_BENEATH are only available on newer
+        # macOS kernels).
+        os: [ubuntu-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
