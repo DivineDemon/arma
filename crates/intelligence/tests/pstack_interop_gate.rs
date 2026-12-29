@@ -15,9 +15,9 @@ use arma_domain::{
 use arma_intelligence::{
     BudgetTier, CandidateQuery, DelegateContext, EvaluationStatus, FakeWorkflowAdapter,
     FilesystemBodyLoader, PlanPrimitive, PlaybookId, PrincipleSelectionRequest, ResolveBudget,
-    RoleBudgetEntry, SetupAction, SetupRequest, SkillMetadataIndex, SkillRoots, SkillTrustPolicy,
-    SkillTrustState, TrustDenial, WorkflowPlan, compile_workflow_plan, default_pstack_skill_names,
-    discover_skills, evaluate_skill_trust, evaluate_verification_skill,
+    RoleBudgetEntry, SetupAction, SetupRequest, SkillMetadataIndex, SkillPin, SkillRoots,
+    SkillTrustPolicy, SkillTrustState, TrustDenial, WorkflowPlan, compile_workflow_plan,
+    default_pstack_skill_names, discover_skills, evaluate_skill_trust, evaluate_verification_skill,
     execute_workflow_plan_recorded, generate_evaluate_and_maybe_promote,
     generate_verification_skill, inherit_principles_for_delegate, install_or_update_skill,
     load_skill_pins, promote_verification_skill, quarantined_names, resolve_skills, rollback_skill,
@@ -598,7 +598,14 @@ fn prove_upstream_update_rollback(project: &Path) {
         project,
         "demo-skill",
         &v1,
-        &SkillTrustPolicy::default(),
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "demo-skill".into(),
+                package: None,
+                digest: v1_digest,
+            }],
+            ..SkillTrustPolicy::default()
+        },
         1_000,
     )
     .unwrap();
@@ -614,6 +621,11 @@ fn prove_upstream_update_rollback(project: &Path) {
         "demo-skill",
         &broken,
         &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "demo-skill".into(),
+                package: None,
+                digest: v1_digest,
+            }],
             prior_bindings: BTreeMap::from([("demo-skill".to_owned(), v1_digest)]),
             ..SkillTrustPolicy::default()
         },
@@ -642,6 +654,11 @@ fn prove_upstream_update_rollback(project: &Path) {
         "demo-skill",
         &v2,
         &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "demo-skill".into(),
+                package: None,
+                digest: v2_digest,
+            }],
             prior_bindings: BTreeMap::from([("demo-skill".to_owned(), v1_digest)]),
             ..SkillTrustPolicy::default()
         },

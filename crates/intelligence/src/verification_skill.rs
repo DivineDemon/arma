@@ -847,31 +847,8 @@ fn write_evaluation_report(
 }
 
 fn copy_tree(src: &Path, dest: &Path) -> Result<(), VerificationSkillError> {
-    fs::create_dir_all(dest).map_err(io_err)?;
-    for entry in fs::read_dir(src).map_err(io_err)? {
-        let entry = entry.map_err(io_err)?;
-        let from = entry.path();
-        let to = dest.join(entry.file_name());
-        if from.is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(io_err)?;
-            }
-            fs::copy(&from, &to).map_err(io_err)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = fs::metadata(&from) {
-                    let mode = meta.permissions().mode();
-                    let mut perms = fs::metadata(&to).map_err(io_err)?.permissions();
-                    perms.set_mode(mode);
-                    fs::set_permissions(&to, perms).map_err(io_err)?;
-                }
-            }
-        }
-    }
-    Ok(())
+    crate::skills::copy_tree_no_symlinks(src, dest)
+        .map_err(|error| VerificationSkillError::Io(error.to_string()))
 }
 
 fn unique_run_id() -> String {

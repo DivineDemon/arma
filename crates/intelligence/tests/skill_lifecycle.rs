@@ -1,13 +1,17 @@
-//! P11.13: safe skill install/update/rollback with pins and overrides.
+//! P11.13 + Phase 1.9: safe skill install/update/rollback with explicit operator
+//! pins, preserved package provenance, OS-sandboxed verification, symlink
+//! rejection, rollback revision path/digest validation, and zero leaked temp dirs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use arma_domain::digest_payload;
 use arma_intelligence::{
-    DiffKind, RegressionStatus, SkillOverrides, SkillRoots, SkillTrustPolicy, SkillTrustState,
-    discover_skills, hash_skill_tree, install_or_update_skill, load_skill_pins, rollback_skill,
-    save_skill_overrides, stage_skill,
+    DiffKind, RegressionStatus, SignaturePin, SkillLifecycleError, SkillOverrides, SkillPin,
+    SkillRoots, SkillTrustPolicy, SkillTrustState, TrustDenial, copy_tree_no_symlinks,
+    discover_skills, hash_skill_tree, install_or_update_skill, load_skill_pins,
+    promote_staged_skill, regress_staged_skill, rollback_skill, save_skill_overrides, stage_skill,
 };
 
 fn fixtures() -> PathBuf {
@@ -25,11 +29,34 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap()
 }
 
-fn policy_with_prior(name: &str, digest: arma_domain::Sha256Digest) -> SkillTrustPolicy {
+fn policy_pinning(
+    name: &str,
+    digest: arma_domain::Sha256Digest,
+    prior: Option<arma_domain::Sha256Digest>,
+) -> SkillTrustPolicy {
+    let mut prior_bindings = BTreeMap::new();
+    if let Some(prev) = prior {
+        prior_bindings.insert(name.to_owned(), prev);
+    }
     SkillTrustPolicy {
-        prior_bindings: BTreeMap::from([(name.to_owned(), digest)]),
+        pins: vec![SkillPin {
+            name: name.to_owned(),
+            package: None,
+            digest,
+        }],
+        prior_bindings,
         ..SkillTrustPolicy::default()
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = digest_payload(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest.0 {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 #[test]
@@ -44,7 +71,7 @@ fn installs_clean_skill_with_pin_and_staged_diff() {
         &project,
         "demo-skill",
         &source,
-        &SkillTrustPolicy::default(),
+        &policy_pinning("demo-skill", expected, None),
         1_000,
     )
     .unwrap();
@@ -64,6 +91,116 @@ fn installs_clean_skill_with_pin_and_staged_diff() {
     let pins = load_skill_pins(&project).unwrap();
     assert_eq!(pins.pins["demo-skill"].digest, expected);
     assert!(staged.staging_dir.join("staged.diff.json").is_file());
+
+    // Zero leaked .discover-* or .stage-tmp-* directories under skill-staging.
+    let staging_entries: Vec<String> = fs::read_dir(project.join(".arma/pstack/skill-staging"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !staging_entries
+            .iter()
+            .any(|name| name.starts_with(".discover-") || name.starts_with(".stage-tmp-")),
+        "leaked temp dirs in skill-staging: {staging_entries:?}"
+    );
+}
+
+#[test]
+fn eliminates_self_pinning_bypass_for_unpinned_wrong_pin_and_unpinned_executable_candidates() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+
+    let v1 = fixtures().join("clean-v1");
+    let v2 = fixtures().join("clean-v2");
+    let v1_digest = digest_skill(&v1);
+
+    // 1. Empty trust policy (no operator SkillPin) MUST NOT self-pin or promote!
+    let (_staged, unpinned) = install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v1,
+        &SkillTrustPolicy::default(),
+        10,
+    )
+    .unwrap();
+    assert!(!unpinned.promoted);
+    assert_eq!(unpinned.regression.status, RegressionStatus::Failed);
+    assert_eq!(
+        unpinned.regression.trust_state,
+        Some(SkillTrustState::Denied)
+    );
+    assert!(
+        unpinned
+            .regression
+            .trust_reasons
+            .contains(&TrustDenial::MissingPin)
+    );
+    assert!(!project.join(".cursor/skills/demo-skill").exists());
+
+    // 2. Install v1 cleanly with explicit operator pin.
+    let (_staged, installed) = install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v1,
+        &policy_pinning("demo-skill", v1_digest, None),
+        20,
+    )
+    .unwrap();
+    assert!(installed.promoted);
+
+    // 3. Operator pin still points to v1; presenting v2 MUST fail with DigestMismatch
+    //    (must NOT erase the operator pin and substitute v2's digest!).
+    let (_staged, wrong_pin) = install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v2,
+        &policy_pinning("demo-skill", v1_digest, Some(v1_digest)),
+        30,
+    )
+    .unwrap();
+    assert!(!wrong_pin.promoted);
+    assert_eq!(wrong_pin.active_digest, Some(v1_digest));
+    assert_eq!(
+        wrong_pin.regression.trust_state,
+        Some(SkillTrustState::Quarantined)
+    );
+    assert!(
+        wrong_pin
+            .regression
+            .trust_reasons
+            .contains(&TrustDenial::DigestMismatch)
+    );
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V1"));
+
+    // 4. Unpinned executable skill with a clean SKILL.md MUST fail with UnpinnedExecutable!
+    let exec_src = temp.path().join("exec-clean");
+    fs::create_dir_all(exec_src.join("scripts")).unwrap();
+    fs::write(
+        exec_src.join("SKILL.md"),
+        "---\nname: exec-clean\ndescription: Clean docs with script.\n---\n\nDocs.\n",
+    )
+    .unwrap();
+    fs::write(exec_src.join("scripts/check.sh"), "#!/bin/sh\necho ok\n").unwrap();
+    let (_staged, unpinned_exec) = install_or_update_skill(
+        &project,
+        "exec-clean",
+        &exec_src,
+        &SkillTrustPolicy::default(),
+        40,
+    )
+    .unwrap();
+    assert!(!unpinned_exec.promoted);
+    assert_eq!(
+        unpinned_exec.regression.trust_state,
+        Some(SkillTrustState::Quarantined)
+    );
+    assert!(
+        unpinned_exec
+            .regression
+            .trust_reasons
+            .contains(&TrustDenial::UnpinnedExecutable)
+    );
 }
 
 #[test]
@@ -74,7 +211,14 @@ fn broken_update_fails_promotion_and_keeps_previous_usable() {
 
     let v1 = fixtures().join("clean-v1");
     let v1_digest = digest_skill(&v1);
-    install_or_update_skill(&project, "demo-skill", &v1, &SkillTrustPolicy::default(), 1).unwrap();
+    install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v1,
+        &policy_pinning("demo-skill", v1_digest, None),
+        1,
+    )
+    .unwrap();
 
     let broken = fixtures().join("broken-v2");
     let ran = broken.join("scripts/ran.flag");
@@ -86,7 +230,7 @@ fn broken_update_fails_promotion_and_keeps_previous_usable() {
         &project,
         "demo-skill",
         &broken,
-        &policy_with_prior("demo-skill", v1_digest),
+        &policy_pinning("demo-skill", v1_digest, Some(v1_digest)),
         2,
     )
     .unwrap();
@@ -113,7 +257,188 @@ fn broken_update_fails_promotion_and_keeps_previous_usable() {
 }
 
 #[test]
-fn clean_update_promotes_and_rollback_restores_previous() {
+fn preserves_package_provenance_license_and_sha256sums_during_staging_regression() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+
+    let pkg_root = temp.path().join("vendor-pkg");
+    let skill_dir = pkg_root.join("skills/pkg-skill");
+    fs::create_dir_all(&skill_dir).unwrap();
+    let manifest_bytes =
+        br#"{"name":"vendor-pkg","version":"1.0.0","license":"MIT","skills":"./skills/"}"#;
+    let skill_bytes = b"---\nname: pkg-skill\ndescription: Packaged skill.\n---\n\nSafe body.\n";
+    fs::write(pkg_root.join("plugin.json"), manifest_bytes).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), skill_bytes).unwrap();
+    let sums = format!(
+        "{}  plugin.json\n{}  skills/pkg-skill/SKILL.md\n",
+        sha256_hex(manifest_bytes),
+        sha256_hex(skill_bytes)
+    );
+    fs::write(pkg_root.join("SHA256SUMS"), &sums).unwrap();
+
+    let skill_digest = digest_skill(&skill_dir);
+    let sums_digest = digest_payload(sums.as_bytes());
+
+    // 1. Disallowed license MUST be enforced even when staged via install_or_update_skill!
+    let (_staged, bad_license) = install_or_update_skill(
+        &project,
+        "pkg-skill",
+        &skill_dir,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "pkg-skill".into(),
+                package: Some("vendor-pkg".into()),
+                digest: skill_digest,
+            }],
+            signature_pins: vec![SignaturePin {
+                package: "vendor-pkg".into(),
+                relative_artifact: "SHA256SUMS".into(),
+                digest: sums_digest,
+            }],
+            allowed_licenses: BTreeSet::from(["Apache-2.0".into()]),
+            ..SkillTrustPolicy::default()
+        },
+        10,
+    )
+    .unwrap();
+    assert!(!bad_license.promoted);
+    assert!(
+        bad_license
+            .regression
+            .trust_reasons
+            .contains(&TrustDenial::DisallowedLicense)
+    );
+
+    // 2. Missing signature pin when SHA256SUMS exists MUST fail closed!
+    let (_staged, missing_sig_pin) = install_or_update_skill(
+        &project,
+        "pkg-skill",
+        &skill_dir,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "pkg-skill".into(),
+                package: Some("vendor-pkg".into()),
+                digest: skill_digest,
+            }],
+            allowed_licenses: BTreeSet::from(["MIT".into()]),
+            ..SkillTrustPolicy::default()
+        },
+        11,
+    )
+    .unwrap();
+    assert!(!missing_sig_pin.promoted);
+    assert!(
+        missing_sig_pin
+            .regression
+            .trust_reasons
+            .contains(&TrustDenial::SignatureRequired)
+    );
+
+    // 3. Matching package pin + allowed license + verified SHA256SUMS promotes cleanly!
+    let (staged_ok, ok) = install_or_update_skill(
+        &project,
+        "pkg-skill",
+        &skill_dir,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "pkg-skill".into(),
+                package: Some("vendor-pkg".into()),
+                digest: skill_digest,
+            }],
+            signature_pins: vec![SignaturePin {
+                package: "vendor-pkg".into(),
+                relative_artifact: "SHA256SUMS".into(),
+                digest: sums_digest,
+            }],
+            allowed_licenses: BTreeSet::from(["MIT".into()]),
+            ..SkillTrustPolicy::default()
+        },
+        12,
+    )
+    .unwrap();
+    assert!(staged_ok.package_root.is_some());
+    assert!(ok.promoted);
+    assert_eq!(ok.active_digest, Some(skill_digest));
+}
+
+#[test]
+fn sandboxed_verification_checks_trusted_scripts_and_blocks_syntax_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+
+    // 1. Trusted pinned skill with valid shell script passes real OS-sandboxed verification.
+    let valid_exec = temp.path().join("valid-exec");
+    fs::create_dir_all(valid_exec.join("scripts")).unwrap();
+    fs::write(
+        valid_exec.join("SKILL.md"),
+        "---\nname: valid-exec\ndescription: Valid scripted skill.\n---\n\nRun helper.\n",
+    )
+    .unwrap();
+    fs::write(
+        valid_exec.join("scripts/check.sh"),
+        "#!/bin/sh\necho verified\n",
+    )
+    .unwrap();
+    let valid_digest = digest_skill(&valid_exec);
+    let (_staged, ok) = install_or_update_skill(
+        &project,
+        "valid-exec",
+        &valid_exec,
+        &policy_pinning("valid-exec", valid_digest, None),
+        100,
+    )
+    .unwrap();
+    assert!(
+        ok.promoted,
+        "expected valid pinned script to pass sandboxed verify: {:?}",
+        ok.regression
+    );
+    assert!(
+        ok.regression
+            .checks
+            .iter()
+            .any(|c| c.name == "sandboxed_verification" && c.status == RegressionStatus::Passed)
+    );
+
+    // 2. Trusted pinned skill with broken shell syntax fails sandboxed verification!
+    let bad_syntax = temp.path().join("bad-syntax");
+    fs::create_dir_all(bad_syntax.join("scripts")).unwrap();
+    fs::write(
+        bad_syntax.join("SKILL.md"),
+        "---\nname: bad-syntax\ndescription: Broken syntax script.\n---\n\nRun helper.\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_syntax.join("scripts/broken.sh"),
+        "#!/bin/sh\nif [ 1 -eq 1 ]; then\n  echo missing-fi\n",
+    )
+    .unwrap();
+    let bad_digest = digest_skill(&bad_syntax);
+    let (_staged, failed) = install_or_update_skill(
+        &project,
+        "bad-syntax",
+        &bad_syntax,
+        &policy_pinning("bad-syntax", bad_digest, None),
+        101,
+    )
+    .unwrap();
+    assert!(!failed.promoted);
+    assert_eq!(failed.regression.status, RegressionStatus::Failed);
+    assert!(
+        failed
+            .regression
+            .checks
+            .iter()
+            .any(|c| c.name == "sandboxed_verification" && c.status == RegressionStatus::Failed),
+        "expected sandboxed_verification failure: {:?}",
+        failed.regression.checks
+    );
+}
+
+#[test]
+fn clean_update_promotes_and_rollback_validates_revision_paths_and_digests() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     fs::create_dir_all(&project).unwrap();
@@ -123,12 +448,19 @@ fn clean_update_promotes_and_rollback_restores_previous() {
     let v1_digest = digest_skill(&v1);
     let v2_digest = digest_skill(&v2);
 
-    install_or_update_skill(&project, "demo-skill", &v1, &SkillTrustPolicy::default(), 1).unwrap();
+    install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v1,
+        &policy_pinning("demo-skill", v1_digest, None),
+        1,
+    )
+    .unwrap();
     let (_staged, update) = install_or_update_skill(
         &project,
         "demo-skill",
         &v2,
-        &policy_with_prior("demo-skill", v1_digest),
+        &policy_pinning("demo-skill", v2_digest, Some(v1_digest)),
         2,
     )
     .unwrap();
@@ -136,10 +468,77 @@ fn clean_update_promotes_and_rollback_restores_previous() {
     assert_eq!(update.active_digest, Some(v2_digest));
     assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V2"));
 
-    let rolled = rollback_skill(&project, "demo-skill", 3).unwrap();
+    let pins_path = project.join(".arma/pstack/skill-pins.json");
+    let original_pins_json = read(&pins_path);
+    let pins = load_skill_pins(&project).unwrap();
+    let prev_rev = pins.pins["demo-skill"].previous_revision.clone().unwrap();
+    assert_eq!(pins.pins["demo-skill"].previous_digest, Some(v1_digest));
+
+    // Attack 1: Path traversal in `previous_revision` MUST fail closed!
+    let mut bad_path_pins = pins.clone();
+    bad_path_pins
+        .pins
+        .get_mut("demo-skill")
+        .unwrap()
+        .previous_revision = Some("../../escape".into());
+    fs::write(
+        &pins_path,
+        serde_json::to_string_pretty(&bad_path_pins).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        rollback_skill(&project, "demo-skill", 3),
+        Err(SkillLifecycleError::Invalid(_))
+    ));
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V2"));
+
+    // Attack 2: Missing `previous_digest` in skill-pins.json MUST fail closed!
+    let mut missing_digest_pins = pins.clone();
+    missing_digest_pins
+        .pins
+        .get_mut("demo-skill")
+        .unwrap()
+        .previous_digest = None;
+    fs::write(
+        &pins_path,
+        serde_json::to_string_pretty(&missing_digest_pins).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        rollback_skill(&project, "demo-skill", 4),
+        Err(SkillLifecycleError::Invalid(_))
+    ));
+    fs::write(&pins_path, &original_pins_json).unwrap();
+
+    // Attack 3: Tampering the archived previous revision on disk MUST fail closed!
+    let prev_skill_md = project
+        .join(".arma/pstack/skill-revisions/demo-skill")
+        .join(&prev_rev)
+        .join("SKILL.md");
+    let orig_prev_md = fs::read(&prev_skill_md).unwrap();
+    fs::write(
+        &prev_skill_md,
+        "---\nname: demo-skill\ndescription: Tampered.\n---\n\nTAMPERED_BODY\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        rollback_skill(&project, "demo-skill", 5),
+        Err(SkillLifecycleError::Invalid(_))
+    ));
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V2"));
+    fs::write(&prev_skill_md, &orig_prev_md).unwrap();
+
+    // Valid rollback restores v1 cleanly and records v2 as the new previous revision + digest!
+    let rolled = rollback_skill(&project, "demo-skill", 6).unwrap();
     assert!(rolled.promoted);
     assert_eq!(rolled.active_digest, Some(v1_digest));
     assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V1"));
+    let post_pins = load_skill_pins(&project).unwrap();
+    assert_eq!(post_pins.pins["demo-skill"].digest, v1_digest);
+    assert_eq!(
+        post_pins.pins["demo-skill"].previous_digest,
+        Some(v2_digest)
+    );
 }
 
 #[test]
@@ -162,11 +561,12 @@ fn automation_preserves_local_overrides() {
     .unwrap();
 
     let before = read(&skill_dir.join("SKILL.md"));
+    let v2 = fixtures().join("clean-v2");
     let (_staged, outcome) = install_or_update_skill(
         &project,
         "my-workflow",
-        &fixtures().join("clean-v2"),
-        &SkillTrustPolicy::default(),
+        &v2,
+        &policy_pinning("my-workflow", digest_skill(&v2), None),
         5,
     )
     .unwrap();
@@ -178,21 +578,28 @@ fn automation_preserves_local_overrides() {
 }
 
 #[test]
-fn stage_records_changed_diff_against_active() {
+fn stage_uses_unique_atomic_ids_blocks_post_regression_toctou_and_rejects_symlinks() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     fs::create_dir_all(&project).unwrap();
+    let v1 = fixtures().join("clean-v1");
+    let v2 = fixtures().join("clean-v2");
     install_or_update_skill(
         &project,
         "demo-skill",
-        &fixtures().join("clean-v1"),
-        &SkillTrustPolicy::default(),
+        &v1,
+        &policy_pinning("demo-skill", digest_skill(&v1), None),
         1,
     )
     .unwrap();
 
-    let staged = stage_skill(&project, "demo-skill", &fixtures().join("clean-v2")).unwrap();
-    let skill_md = staged
+    // Back-to-back stage_skill calls within the same millisecond get distinct revision IDs.
+    let staged_a = stage_skill(&project, "demo-skill", &v2).unwrap();
+    let staged_b = stage_skill(&project, "demo-skill", &v2).unwrap();
+    assert_ne!(staged_a.revision_id, staged_b.revision_id);
+    assert_ne!(staged_a.staging_dir, staged_b.staging_dir);
+
+    let skill_md = staged_a
         .diff
         .files
         .iter()
@@ -216,4 +623,47 @@ fn stage_records_changed_diff_against_active() {
             .unwrap()
             .contains("BODY_V1")
     );
+
+    // Post-regression TOCTOU tamper between regress_staged_skill and promote_staged_skill fails closed!
+    let v2_digest = digest_skill(&v2);
+    let regression = regress_staged_skill(
+        &project,
+        &staged_a,
+        &policy_pinning("demo-skill", v2_digest, Some(digest_skill(&v1))),
+    )
+    .unwrap();
+    assert_eq!(regression.status, RegressionStatus::Passed);
+    fs::write(
+        staged_a.staging_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Swapped after regression.\n---\n\nEVIL\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        promote_staged_skill(&project, &staged_a, &regression, 99),
+        Err(SkillLifecycleError::Invalid(_))
+    ));
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V1"));
+
+    // Unified symlink-rejecting tree copy blocks symlinks in both copy_tree_no_symlinks and stage_skill.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let outside = temp.path().join("outside-secret.txt");
+        fs::write(&outside, "secret-data").unwrap();
+        let poisoned = temp.path().join("poisoned-skill");
+        fs::create_dir_all(&poisoned).unwrap();
+        fs::write(
+            poisoned.join("SKILL.md"),
+            "---\nname: poisoned-skill\ndescription: Has symlink.\n---\n\nBody.\n",
+        )
+        .unwrap();
+        symlink(&outside, poisoned.join("leak.txt")).unwrap();
+
+        assert!(copy_tree_no_symlinks(&poisoned, &temp.path().join("copy-dest")).is_err());
+        assert!(matches!(
+            stage_skill(&project, "poisoned-skill", &poisoned),
+            Err(SkillLifecycleError::Invalid(_))
+        ));
+    }
 }

@@ -246,9 +246,9 @@ pub use skill_trust::{
     trusted_names,
 };
 pub use skills::{
-    DiscoveredSkill, DiscoveryFinding, ManifestProblem, SkillDiscovery, SkillDiscoveryError,
-    SkillMetadata, SkillPackage, SkillProblem, SkillRoots, SkillScope, SkillSource,
-    discover_skills, duplicate_names, hash_skill_tree,
+    DiscoveredSkill, DiscoveryFinding, ManifestProblem, SafeCopyError, SkillDiscovery,
+    SkillDiscoveryError, SkillMetadata, SkillPackage, SkillProblem, SkillRoots, SkillScope,
+    SkillSource, copy_tree_no_symlinks, discover_skills, duplicate_names, hash_skill_tree,
 };
 pub use spend_authorization::{
     DispatchPurpose, SpendAuthDenial, SpendAuthorization, SpendChannel, authorize_dispatch_spend,

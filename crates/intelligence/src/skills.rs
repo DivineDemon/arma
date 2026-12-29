@@ -223,12 +223,160 @@ impl SkillRoots {
     }
 }
 
+/// Error returned by [`copy_tree_no_symlinks`].
+#[derive(Debug, Error)]
+pub enum SafeCopyError {
+    #[error("symlinks are forbidden during tree copy: {0}")]
+    SymlinkNotAllowed(PathBuf),
+    #[error("unsupported non-regular file during tree copy: {0}")]
+    UnsupportedFileType(PathBuf),
+    #[error("tree copy exceeded safety limit at: {0}")]
+    LimitExceeded(PathBuf),
+    #[error("tree copy I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Recursively copy `src` into `dest` while rejecting any symlink (on `src`,
+/// `dest`, or any descendant), rejecting FIFOs/sockets/devices, enforcing
+/// depth/entry/byte ceilings, and stripping special setuid/setgid/sticky bits.
+pub fn copy_tree_no_symlinks(src: &Path, dest: &Path) -> Result<(), SafeCopyError> {
+    copy_tree_no_symlinks_skipping(src, dest, &[])
+}
+
+pub(crate) fn copy_tree_no_symlinks_skipping(
+    src: &Path,
+    dest: &Path,
+    skip_root_files: &[&str],
+) -> Result<(), SafeCopyError> {
+    let src_meta = fs::symlink_metadata(src)?;
+    if src_meta.file_type().is_symlink() {
+        return Err(SafeCopyError::SymlinkNotAllowed(src.to_path_buf()));
+    }
+    if !src_meta.is_dir() {
+        return Err(SafeCopyError::UnsupportedFileType(src.to_path_buf()));
+    }
+    if let Ok(dest_meta) = fs::symlink_metadata(dest) {
+        if dest_meta.file_type().is_symlink() {
+            return Err(SafeCopyError::SymlinkNotAllowed(dest.to_path_buf()));
+        }
+        if !dest_meta.is_dir() {
+            return Err(SafeCopyError::UnsupportedFileType(dest.to_path_buf()));
+        }
+    } else {
+        fs::create_dir_all(dest)?;
+    }
+
+    let mut entry_count: usize = 0;
+    let mut total_bytes: u64 = 0;
+    copy_tree_recursive(
+        src,
+        dest,
+        0,
+        skip_root_files,
+        &mut entry_count,
+        &mut total_bytes,
+    )
+}
+
+fn copy_tree_recursive(
+    src: &Path,
+    dest: &Path,
+    depth: usize,
+    skip_root_files: &[&str],
+    entry_count: &mut usize,
+    total_bytes: &mut u64,
+) -> Result<(), SafeCopyError> {
+    use std::io::Write as _;
+
+    if depth > MAX_TREE_DEPTH {
+        return Err(SafeCopyError::LimitExceeded(src.to_path_buf()));
+    }
+
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        entries.push((entry.file_name(), entry.path()));
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+
+    for (file_name, from) in entries {
+        if depth == 0
+            && let Some(name_str) = file_name.to_str()
+            && skip_root_files.contains(&name_str)
+        {
+            continue;
+        }
+        *entry_count = entry_count.saturating_add(1);
+        if *entry_count > MAX_TREE_ENTRIES {
+            return Err(SafeCopyError::LimitExceeded(from));
+        }
+
+        let meta = fs::symlink_metadata(&from)?;
+        if meta.file_type().is_symlink() {
+            return Err(SafeCopyError::SymlinkNotAllowed(from));
+        }
+        let to = dest.join(&file_name);
+        if let Ok(existing) = fs::symlink_metadata(&to)
+            && existing.file_type().is_symlink()
+        {
+            return Err(SafeCopyError::SymlinkNotAllowed(to));
+        }
+
+        if meta.is_dir() {
+            fs::create_dir_all(&to)?;
+            copy_tree_recursive(&from, &to, depth + 1, &[], entry_count, total_bytes)?;
+        } else if meta.is_file() {
+            let remaining = MAX_TREE_BYTES.saturating_sub(*total_bytes);
+            let bytes =
+                read_regular_file_no_symlink(&from, remaining).map_err(|err| match err {
+                    SafeReadError::Symlink => SafeCopyError::SymlinkNotAllowed(from.clone()),
+                    SafeReadError::NotRegularFile => {
+                        SafeCopyError::UnsupportedFileType(from.clone())
+                    }
+                    SafeReadError::TooLarge => SafeCopyError::LimitExceeded(from.clone()),
+                    SafeReadError::NotFound | SafeReadError::Io => SafeCopyError::Io(
+                        std::io::Error::other(format!("failed to read {}", from.display())),
+                    ),
+                })?;
+            *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if to.exists() {
+                fs::remove_file(&to)?;
+            }
+            let mut out = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)?;
+            out.write_all(&bytes)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Preserve owner/group/other rwx bits only; strip setuid/setgid/sticky.
+                let safe_mode = meta.permissions().mode() & 0o777;
+                out.set_permissions(fs::Permissions::from_mode(safe_mode))?;
+            }
+        } else {
+            return Err(SafeCopyError::UnsupportedFileType(from));
+        }
+    }
+    Ok(())
+}
+
 /// Compute the canonical SHA-256 digest of an entire skill directory tree,
 /// covering every regular file's relative path, executable bit, and bytes
 /// (including `scripts/`), plus every subdirectory path. Fails closed if the
 /// root or any descendant is a symlink or non-regular special file.
 pub fn hash_skill_tree(skill_dir: &Path) -> Result<Sha256Digest, SkillProblem> {
     inspect_skill_tree(skill_dir).map(|snapshot| snapshot.tree_digest)
+}
+
+pub(crate) fn hash_skill_tree_excluding(
+    skill_dir: &Path,
+    skip_root_files: &[&str],
+) -> Result<Sha256Digest, SkillProblem> {
+    inspect_skill_tree_excluding(skill_dir, skip_root_files).map(|snapshot| snapshot.tree_digest)
 }
 
 /// Discover skills under the configured roots without executing skill code.
@@ -403,6 +551,13 @@ fn read_skill(
 }
 
 pub(crate) fn inspect_skill_tree(skill_dir: &Path) -> Result<SkillTreeSnapshot, SkillProblem> {
+    inspect_skill_tree_excluding(skill_dir, &[])
+}
+
+pub(crate) fn inspect_skill_tree_excluding(
+    skill_dir: &Path,
+    skip_root_files: &[&str],
+) -> Result<SkillTreeSnapshot, SkillProblem> {
     let root_meta = fs::symlink_metadata(skill_dir).map_err(|_| SkillProblem::Unreadable)?;
     if root_meta.file_type().is_symlink() {
         return Err(SkillProblem::SymlinkNotAllowed);
@@ -421,6 +576,7 @@ pub(crate) fn inspect_skill_tree(skill_dir: &Path) -> Result<SkillTreeSnapshot, 
         skill_dir,
         "",
         0,
+        skip_root_files,
         &mut entry_count,
         &mut total_bytes,
         &mut dirs,
@@ -470,6 +626,7 @@ fn walk_skill_tree(
     current: &Path,
     prefix: &str,
     depth: usize,
+    skip_root_files: &[&str],
     entry_count: &mut usize,
     total_bytes: &mut u64,
     dirs: &mut BTreeSet<String>,
@@ -488,6 +645,9 @@ fn walk_skill_tree(
             .map_err(|_| SkillProblem::Unreadable)?;
         if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
             return Err(SkillProblem::Unreadable);
+        }
+        if depth == 0 && skip_root_files.contains(&name.as_str()) {
+            continue;
         }
         entries.push((name, item.path()));
     }
@@ -516,6 +676,7 @@ fn walk_skill_tree(
                 &path,
                 &rel,
                 depth + 1,
+                &[],
                 entry_count,
                 total_bytes,
                 dirs,
