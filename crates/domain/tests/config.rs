@@ -112,11 +112,14 @@ fn effort_must_be_offered_by_the_selected_route() {
 
 #[test]
 fn credentials_expand_only_at_the_boundary_and_debug_redacts() {
+    fn assert_zeroize_on_drop<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<arma_domain::Secret>();
+
     let raw = "sentinel-secret";
     let error = from_value::<EnvironmentRef>(json!(raw)).unwrap_err();
     assert!(!error.to_string().contains(raw));
     let reference: EnvironmentRef = from_value(json!("${ARMA_KEY}")).unwrap();
-    let secret = reference
+    let mut secret = reference
         .resolve(|name| {
             assert_eq!(name, "ARMA_KEY");
             Some(raw.into())
@@ -124,10 +127,27 @@ fn credentials_expand_only_at_the_boundary_and_debug_redacts() {
         .unwrap();
     assert_eq!(secret.expose(), raw);
     assert_eq!(format!("{secret:?}"), "[redacted]");
+    zeroize::Zeroize::zeroize(&mut secret);
+    assert!(secret.expose().is_empty());
+
     assert!(matches!(
         reference.resolve(|_| None),
         Err(ConfigError::UnavailableCredential)
     ));
+    assert!(matches!(
+        reference.resolve(|_| Some(String::new())),
+        Err(ConfigError::UnavailableCredential)
+    ));
+    for invalid in ["a", "1234567", "validlen\0bad"] {
+        assert!(
+            matches!(
+                arma_domain::Secret::from_value(invalid.into()),
+                Err(ConfigError::InvalidSecret)
+            ),
+            "expected InvalidSecret for {invalid:?}"
+        );
+    }
+    assert!(arma_domain::Secret::from_value("12345678".into()).is_ok());
 }
 
 #[test]

@@ -1,25 +1,54 @@
 //! Credential handling for trusted coordinator adapters. Worker tool dispatch
 //! uses the existing sandbox path, which admits no credentials.
 
+mod keystore;
+mod redact;
+
 use std::{ffi::OsStr, fs, process::Command};
 
 use arma_domain::{CredentialRefId, ProviderAccount, ProviderAccountId, Secret};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::Zeroize;
 
 use crate::{
     permissions::{self, Denial, Effect, PermissionPolicy, Subject},
     subprocess::{self, Cancellation, Limits, ProcessExitEvidence, SupervisorError},
 };
 
-const MAX_SECRET_BYTES: usize = 4096;
-const REDACTION: &[u8] = b"[redacted]";
+pub use self::{
+    keystore::{EncryptedFileKeystore, FallbackCredentialStore, KeystoreFailure},
+    redact::redact,
+};
+
+pub(crate) const MAX_SECRET_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialReference {
     pub account_id: ProviderAccountId,
     pub id: CredentialRefId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum KeyringFailure {
+    #[error("no matching entry in OS keyring")]
+    NotFound,
+    #[error("OS keyring entry contains non-UTF-8 bytes")]
+    BadEncoding,
+    #[error("OS keyring attribute '{attribute}' exceeds platform limit of {max_chars} chars")]
+    AttributeTooLong {
+        attribute: &'static str,
+        max_chars: u32,
+    },
+    #[error("OS keyring attribute '{attribute}' was rejected as invalid")]
+    InvalidAttribute { attribute: &'static str },
+    #[error("OS keyring entry matched {matches} ambiguous credentials")]
+    Ambiguous { matches: usize },
+    #[error("OS keyring storage access denied or locked: {detail}")]
+    NoStorageAccess { detail: String },
+    #[error("OS keyring platform failure: {detail}")]
+    PlatformFailure { detail: String },
 }
 
 #[derive(Debug, Error)]
@@ -30,6 +59,10 @@ pub enum CredentialError {
     InvalidVariable,
     #[error("credential is unavailable from the OS keyring")]
     Unavailable,
+    #[error(transparent)]
+    Keyring(#[from] KeyringFailure),
+    #[error(transparent)]
+    Keystore(#[from] KeystoreFailure),
     #[error("credential value is invalid")]
     InvalidValue,
     #[error(transparent)]
@@ -65,9 +98,7 @@ fn load(
     store: &(impl CredentialStore + ?Sized),
     reference: CredentialReference,
 ) -> Result<Secret, CredentialError> {
-    let secret = store
-        .load(reference)
-        .map_err(|_| CredentialError::Unavailable)?;
+    let secret = store.load(reference)?;
     validate_secret(&secret)?;
     Ok(secret)
 }
@@ -75,41 +106,219 @@ fn load(
 pub struct OsKeyring;
 
 impl OsKeyring {
-    /// Provision through trusted input. Errors are intentionally stripped of
-    /// backend diagnostics, which can include passwords or undecodable bytes.
+    /// Provision through trusted input. Concrete keyring and fallback diagnostics
+    /// are preserved in sanitized form while secret bytes are never formatted.
     pub fn store(reference: CredentialReference, secret: &Secret) -> Result<(), CredentialError> {
         validate_secret(secret)?;
-        entry(reference)?
-            .set_password(secret.expose())
-            .map_err(|_| CredentialError::Unavailable)
+        let primary_result = entry(reference).and_then(|item| {
+            item.set_password(secret.expose())
+                .map_err(|err| CredentialError::Keyring(classify_keyring_error(err)))
+        });
+        match primary_result {
+            Ok(()) => Ok(()),
+            #[cfg(target_os = "linux")]
+            Err(primary_err) if keystore::allows_headless_fallback(&primary_err) => {
+                if keystore::SecretServiceCli::is_available()
+                    && keystore::SecretServiceCli::store(reference, secret).is_ok()
+                {
+                    return Ok(());
+                }
+                EncryptedFileKeystore::open_default()?.store(reference, secret)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub fn forget(reference: CredentialReference) -> Result<(), CredentialError> {
-        match entry(reference)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(CredentialError::Unavailable),
+        let primary_result = match entry(reference) {
+            Ok(item) => match item.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(err) => Err(CredentialError::Keyring(classify_keyring_error(err))),
+            },
+            Err(err) => Err(err),
+        };
+
+        #[cfg(target_os = "linux")]
+        {
+            let _ = keystore::SecretServiceCli::forget(reference);
+            if let Some(fallback) = EncryptedFileKeystore::open_default_existing()? {
+                fallback.forget(reference)?;
+            }
+            if let Err(err) = primary_result
+                && !keystore::allows_headless_fallback(&err)
+            {
+                return Err(err);
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            primary_result
         }
     }
 }
 
 impl CredentialStore for OsKeyring {
     fn load(&self, reference: CredentialReference) -> Result<Secret, CredentialError> {
-        let value = entry(reference)?
-            .get_password()
-            .map_err(|_| CredentialError::Unavailable)?;
-        let secret = Secret::from_value(value).map_err(|_| CredentialError::InvalidValue)?;
-        validate_secret(&secret)?;
-        Ok(secret)
+        let primary_result = entry(reference).and_then(|item| match item.get_password() {
+            Ok(value) => {
+                let secret =
+                    Secret::from_value(value).map_err(|_| CredentialError::InvalidValue)?;
+                validate_secret(&secret)?;
+                Ok(secret)
+            }
+            Err(err) => Err(CredentialError::Keyring(classify_keyring_error(err))),
+        });
+
+        match primary_result {
+            Ok(secret) => Ok(secret),
+            #[cfg(target_os = "linux")]
+            Err(primary_err) if keystore::allows_headless_fallback(&primary_err) => {
+                if keystore::SecretServiceCli::is_available() {
+                    match keystore::SecretServiceCli::load(reference) {
+                        Ok(secret) => return Ok(secret),
+                        Err(CredentialError::Keyring(KeyringFailure::NotFound)) => {}
+                        Err(CredentialError::Keyring(KeyringFailure::NoStorageAccess {
+                            ..
+                        }))
+                        | Err(CredentialError::Keyring(KeyringFailure::PlatformFailure {
+                            ..
+                        })) => {}
+                        Err(fatal) => return Err(fatal),
+                    }
+                }
+                if let Some(fallback) = EncryptedFileKeystore::open_default_existing()? {
+                    match fallback.load(reference) {
+                        Ok(secret) => return Ok(secret),
+                        Err(CredentialError::Keystore(KeystoreFailure::NotFound)) => {}
+                        Err(fatal) => return Err(fatal),
+                    }
+                }
+                Err(primary_err)
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
 fn entry(reference: CredentialReference) -> Result<keyring::Entry, CredentialError> {
     let account = format!("{}/{}", reference.account_id, reference.id);
-    keyring::Entry::new("dev.arma.credentials", &account).map_err(|_| CredentialError::Unavailable)
+    keyring::Entry::new("dev.arma.credentials", &account)
+        .map_err(|err| CredentialError::Keyring(classify_keyring_error(err)))
 }
 
-fn validate_secret(secret: &Secret) -> Result<(), CredentialError> {
-    if secret.expose().len() > MAX_SECRET_BYTES {
+/// Convert a [`keyring::Error`] into a concrete, sanitized [`KeyringFailure`]
+/// while zeroizing any undecodable password bytes attached to the error.
+pub fn classify_keyring_error(err: keyring::Error) -> KeyringFailure {
+    match err {
+        keyring::Error::NoEntry => KeyringFailure::NotFound,
+        keyring::Error::BadEncoding(mut raw_bytes) => {
+            raw_bytes.zeroize();
+            KeyringFailure::BadEncoding
+        }
+        keyring::Error::TooLong(attr, max_chars) => KeyringFailure::AttributeTooLong {
+            attribute: sanitize_attribute_name(&attr),
+            max_chars,
+        },
+        keyring::Error::Invalid(attr, _reason) => KeyringFailure::InvalidAttribute {
+            attribute: sanitize_attribute_name(&attr),
+        },
+        keyring::Error::Ambiguous(items) => KeyringFailure::Ambiguous {
+            matches: items.len(),
+        },
+        keyring::Error::NoStorageAccess(platform_err) => KeyringFailure::NoStorageAccess {
+            detail: sanitize_platform_error(platform_err.as_ref()),
+        },
+        keyring::Error::PlatformFailure(platform_err) => KeyringFailure::PlatformFailure {
+            detail: sanitize_platform_error(platform_err.as_ref()),
+        },
+        _ => KeyringFailure::PlatformFailure {
+            detail: "unrecognized keyring error variant".into(),
+        },
+    }
+}
+
+fn sanitize_attribute_name(attr: &str) -> &'static str {
+    match attr {
+        "service" => "service",
+        "user" | "username" | "account" => "account",
+        "target" => "target",
+        "password" | "secret" => "secret",
+        _ => "attribute",
+    }
+}
+
+fn sanitize_platform_error(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut cursor: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(current) = cursor {
+        if let Some(io_err) = current.downcast_ref::<std::io::Error>() {
+            return match io_err.raw_os_error() {
+                Some(code) => format!("{:?} (os error {code})", io_err.kind()),
+                None => format!("{:?}", io_err.kind()),
+            };
+        }
+        cursor = current.source();
+    }
+
+    let rendered = err.to_string();
+    const SAFE_KEYUTILS_VARIANTS: &[&str] = &[
+        "AccessDenied",
+        "QuotaExceeded",
+        "BadAddress",
+        "InvalidArguments",
+        "KeyExpired",
+        "KeyRevoked",
+        "KeyRejected",
+        "KeyringDoesNotExist",
+        "KeyDoesNotExist",
+        "OutOfMemory",
+        "InvalidDescription",
+        "InvalidIdentifier",
+        "OperationNotSupported",
+        "WriteError",
+        "PermissionDenied",
+        "MissingFileOrDirectory",
+    ];
+    let trimmed = rendered.trim();
+    if SAFE_KEYUTILS_VARIANTS.contains(&trimmed) {
+        return format!("keyutils::{trimmed}");
+    }
+    if let Some(code_str) = trimmed
+        .strip_prefix("Unknown(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        && let Ok(errno) = code_str.trim().parse::<i32>()
+    {
+        return format!("keyutils::Unknown({errno})");
+    }
+    if let Some(code) = extract_numeric_code(trimmed, "os error ") {
+        return format!("os error {code}");
+    }
+    if let Some(code) = extract_numeric_code(trimmed, "OSStatus ") {
+        return format!("OSStatus {code}");
+    }
+    if let Some(code) = extract_numeric_code(trimmed, "Code: ") {
+        return format!("OSStatus {code}");
+    }
+    "platform secure storage error".into()
+}
+
+fn extract_numeric_code(haystack: &str, prefix: &str) -> Option<i64> {
+    let idx = haystack.find(prefix)?;
+    let tail = &haystack[idx + prefix.len()..];
+    let len = tail
+        .bytes()
+        .enumerate()
+        .take_while(|&(i, b)| b.is_ascii_digit() || (i == 0 && b == b'-'))
+        .count();
+    if len == 0 {
+        return None;
+    }
+    tail[..len].parse::<i64>().ok()
+}
+
+pub(crate) fn validate_secret(secret: &Secret) -> Result<(), CredentialError> {
+    let len = secret.expose().len();
+    if !(Secret::MIN_BYTES..=MAX_SECRET_BYTES).contains(&len) {
         return Err(CredentialError::InvalidValue);
     }
     Ok(())
@@ -179,41 +388,6 @@ fn valid_variable(name: &str) -> bool {
         && SUFFIXES
             .iter()
             .any(|suffix| name.len() > suffix.len() && name.ends_with(suffix))
-}
-
-/// Exact-value redaction for trusted diagnostics and prompt assembly. Apply
-/// to the complete bytes before truncating or adding them to an output sink.
-/// Arbitrary output from credential-bearing children is discarded instead.
-pub fn redact(input: &[u8], secrets: &[&Secret]) -> Vec<u8> {
-    let mut ranges = Vec::new();
-    for secret in secrets {
-        let bytes = secret.expose().as_bytes();
-        for (start, window) in input.windows(bytes.len()).enumerate() {
-            if window == bytes {
-                ranges.push((start, start + bytes.len()));
-            }
-        }
-    }
-    ranges.sort_unstable();
-    let mut redacted = Vec::new();
-    let mut cursor = 0;
-    for (start, end) in ranges {
-        if start >= cursor {
-            redacted.extend_from_slice(&input[cursor..start]);
-            redacted.extend_from_slice(REDACTION);
-        }
-        cursor = cursor.max(end);
-    }
-    redacted.extend_from_slice(&input[cursor..]);
-    // A marker or its neighboring bytes can themselves spell a secret.
-    if secrets.iter().any(|secret| {
-        redacted
-            .windows(secret.expose().len())
-            .any(|window| window == secret.expose().as_bytes())
-    }) {
-        redacted.clear();
-    }
-    redacted
 }
 
 #[cfg(test)]

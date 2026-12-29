@@ -2,6 +2,7 @@ use std::{collections::HashMap, fmt, num::NonZeroU64, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{CredentialRefId, ModelDescriptor, ModelRoute, Role, RoleBudget, RolePolicy};
 
@@ -60,6 +61,11 @@ pub enum ConfigError {
     InvalidEnvironmentRef,
     #[error("the credential environment variable is missing or empty")]
     UnavailableCredential,
+    #[error(
+        "credential secret must be at least {} bytes and contain no NUL bytes",
+        Secret::MIN_BYTES
+    )]
+    InvalidSecret,
 }
 
 impl Config {
@@ -195,9 +201,17 @@ impl EnvironmentRef {
 pub struct Secret(String);
 
 impl Secret {
-    pub fn from_value(value: String) -> Result<Self, ConfigError> {
-        if value.is_empty() || value.contains('\0') {
+    /// Minimum byte length required for credential secrets to prevent
+    /// low-entropy tokens and high-collision substring matches during redaction.
+    pub const MIN_BYTES: usize = 8;
+
+    pub fn from_value(mut value: String) -> Result<Self, ConfigError> {
+        if value.is_empty() {
             return Err(ConfigError::UnavailableCredential);
+        }
+        if value.len() < Self::MIN_BYTES || value.contains('\0') {
+            value.zeroize();
+            return Err(ConfigError::InvalidSecret);
         }
         Ok(Self(value))
     }
@@ -206,6 +220,20 @@ impl Secret {
         &self.0
     }
 }
+
+impl Zeroize for Secret {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for Secret {}
 
 impl fmt::Debug for Secret {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -55,6 +55,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -115,6 +116,9 @@ version = "0.1.0"
 dependencies = [
  "arma-domain",
  "arma-store",
+ "base64",
+ "chacha20",
+ "getrandom 0.4.3",
  "icu_normalizer",
  "ignore",
  "jsonschema",
@@ -131,6 +135,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -284,6 +289,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "rand_core",
+ "zeroize",
 ]
 
 [[package]]
