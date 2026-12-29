@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arma_domain::Sha256Digest;
 
-use crate::skills::{DiscoveredSkill, SkillScope};
+use crate::{
+    skill_trust::{SkillTrustReport, SkillTrustState},
+    skills::{DiscoveredSkill, SkillScope},
+};
 
 /// Coarse token-cost hint declared by a skill or inferred as unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -49,23 +52,62 @@ pub struct CandidateQuery {
     pub require_provider: Option<String>,
     pub exclude_names: BTreeSet<String>,
     pub max_token_cost: Option<TokenCostHint>,
+    /// When false (default), skills with `disable-model-invocation: true` are
+    /// excluded from automatic candidate selection.
+    pub include_model_disabled: bool,
 }
 
 /// In-memory skill metadata cache keyed by skill name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillMetadataIndex {
     entries: BTreeMap<String, SkillIndexEntry>,
+    duplicate_names: BTreeSet<String>,
 }
 
 impl SkillMetadataIndex {
     /// Build an index from discovered skills without reading skill bodies.
+    ///
+    /// Duplicate skill names are rejected fail-closed (removed from `entries`
+    /// and recorded in [`Self::duplicate_names`]) so a later skill root can
+    /// never silently shadow an earlier trusted skill.
     pub fn build(skills: &[DiscoveredSkill]) -> Self {
         let mut entries = BTreeMap::new();
+        let mut duplicate_names = BTreeSet::new();
         for skill in skills {
+            let name = &skill.metadata.name;
+            if duplicate_names.contains(name) {
+                continue;
+            }
+            if entries.contains_key(name) {
+                entries.remove(name);
+                duplicate_names.insert(name.clone());
+                continue;
+            }
             let entry = entry_from_discovered(skill);
             entries.insert(entry.name.clone(), entry);
         }
-        Self { entries }
+        Self {
+            entries,
+            duplicate_names,
+        }
+    }
+
+    /// Build an index containing only non-duplicate skills that are explicitly
+    /// [`SkillTrustState::Trusted`] with a matching active digest in `trust`.
+    pub fn build_trusted(skills: &[DiscoveredSkill], trust: &SkillTrustReport) -> Self {
+        let mut index = Self::build(skills);
+        index.entries.retain(|name, entry| {
+            trust.active_bindings.get(name) == Some(&entry.digest)
+                && trust.decisions.iter().any(|decision| {
+                    decision.name == *name
+                        && decision.state == SkillTrustState::Trusted
+                        && decision.digest == entry.digest
+                })
+                && !trust.decisions.iter().any(|decision| {
+                    decision.name == *name && decision.state != SkillTrustState::Trusted
+                })
+        });
+        index
     }
 
     pub fn len(&self) -> usize {
@@ -84,22 +126,41 @@ impl SkillMetadataIndex {
         self.entries.values()
     }
 
-    /// True when the cached digest still matches the supplied discovery digest.
-    pub fn is_fresh(&self, name: &str, digest: Sha256Digest) -> bool {
-        self.entries
-            .get(name)
-            .is_some_and(|entry| entry.digest == digest)
+    /// Skill names rejected due to duplicate-name shadowing.
+    pub fn duplicate_names(&self) -> &BTreeSet<String> {
+        &self.duplicate_names
     }
 
-    /// Drop entries whose digests no longer match the latest discovery set.
+    /// True when the cached digest still matches the supplied discovery digest.
+    pub fn is_fresh(&self, name: &str, digest: Sha256Digest) -> bool {
+        !self.duplicate_names.contains(name)
+            && self
+                .entries
+                .get(name)
+                .is_some_and(|entry| entry.digest == digest)
+    }
+
+    /// Drop entries whose digests no longer match the latest discovery set or
+    /// that have become shadowed by duplicate skill names.
     ///
-    /// Returns the names that were removed because their content hash changed
-    /// or the skill disappeared.
+    /// Returns the names that were removed because their content hash changed,
+    /// they were shadowed by duplicates, or the skill disappeared.
     pub fn invalidate_stale(&mut self, skills: &[DiscoveredSkill]) -> Vec<String> {
-        let current: BTreeMap<&str, Sha256Digest> = skills
-            .iter()
-            .map(|skill| (skill.metadata.name.as_str(), skill.digest))
-            .collect();
+        let mut current: BTreeMap<&str, Sha256Digest> = BTreeMap::new();
+        let mut duplicates: BTreeSet<String> = BTreeSet::new();
+        for skill in skills {
+            let name = skill.metadata.name.as_str();
+            if duplicates.contains(name) {
+                continue;
+            }
+            if current.contains_key(name) {
+                current.remove(name);
+                duplicates.insert(name.to_owned());
+                continue;
+            }
+            current.insert(name, skill.digest);
+        }
+        self.duplicate_names = duplicates;
         let mut removed = Vec::new();
         self.entries
             .retain(|name, entry| match current.get(name.as_str()) {
@@ -113,11 +174,14 @@ impl SkillMetadataIndex {
         removed
     }
 
-    /// Refresh or insert entries from discovery. Stale names absent from
-    /// `skills` remain removed by [`Self::invalidate_stale`].
+    /// Refresh or insert non-duplicate entries from discovery. Stale or
+    /// duplicated names remain removed by [`Self::invalidate_stale`].
     pub fn reconcile(&mut self, skills: &[DiscoveredSkill]) -> Vec<String> {
         let removed = self.invalidate_stale(skills);
         for skill in skills {
+            if self.duplicate_names.contains(&skill.metadata.name) {
+                continue;
+            }
             if !self.is_fresh(&skill.metadata.name, skill.digest) {
                 let entry = entry_from_discovered(skill);
                 self.entries.insert(entry.name.clone(), entry);
@@ -139,6 +203,9 @@ impl SkillMetadataIndex {
         let needles = tokenize(&query.text);
         let mut scored = Vec::new();
         for entry in self.entries.values() {
+            if entry.disable_model_invocation && !query.include_model_disabled {
+                continue;
+            }
             if query.exclude_names.contains(&entry.name) {
                 continue;
             }

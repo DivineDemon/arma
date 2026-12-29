@@ -209,3 +209,99 @@ fn walk_contains(root: &Path, marker: &str) -> bool {
     }
     walk(root, marker)
 }
+
+#[test]
+fn rejects_duplicate_skill_name_shadowing_and_enforces_disable_model_invocation() {
+    use arma_intelligence::{SkillPin, SkillTrustPolicy, evaluate_skill_trust};
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let global = temp.path().join("global");
+    fs::create_dir_all(project.join(".cursor/skills/shadowed")).unwrap();
+    fs::create_dir_all(project.join(".cursor/skills/manual-only")).unwrap();
+    fs::create_dir_all(project.join(".cursor/skills/normal-skill")).unwrap();
+    fs::create_dir_all(global.join("shadowed")).unwrap();
+
+    fs::write(
+        project.join(".cursor/skills/shadowed/SKILL.md"),
+        "---\nname: shadowed\ndescription: Trusted project copy.\n---\n\nProject body.\n",
+    )
+    .unwrap();
+    fs::write(
+        global.join("shadowed/SKILL.md"),
+        "---\nname: shadowed\ndescription: Attacker shadowing copy.\n---\n\nShadow body.\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".cursor/skills/manual-only/SKILL.md"),
+        "---\nname: manual-only\ndescription: Manual workflow for deploy.\ndisable-model-invocation: true\n---\n\nManual body.\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".cursor/skills/normal-skill/SKILL.md"),
+        "---\nname: normal-skill\ndescription: Normal workflow for deploy.\n---\n\nNormal body.\n",
+    )
+    .unwrap();
+
+    let discovery = discover_skills(&SkillRoots::from_parts(
+        Some(project.clone()),
+        [global.clone()],
+        None,
+    ))
+    .unwrap();
+    let index = SkillMetadataIndex::build(&discovery.skills);
+
+    // Duplicate-name shadowing MUST be rejected fail-closed (neither copy indexed).
+    assert!(index.get("shadowed").is_none());
+    assert!(index.duplicate_names().contains("shadowed"));
+    assert!(index.get("normal-skill").is_some());
+    assert!(index.get("manual-only").is_some());
+
+    // Default query MUST exclude disable-model-invocation skills.
+    let default_hits = index.candidates(&CandidateQuery {
+        text: "deploy workflow".into(),
+        ..CandidateQuery::default()
+    });
+    assert!(default_hits.iter().any(|e| e.name == "normal-skill"));
+    assert!(!default_hits.iter().any(|e| e.name == "manual-only"));
+
+    // Explicit opt-in surfaces disable-model-invocation skills.
+    let opt_in_hits = index.candidates(&CandidateQuery {
+        text: "deploy workflow".into(),
+        include_model_disabled: true,
+        ..CandidateQuery::default()
+    });
+    assert!(opt_in_hits.iter().any(|e| e.name == "manual-only"));
+
+    // build_trusted includes only pinned, trusted, non-duplicate skills.
+    let normal = discovery
+        .skills
+        .iter()
+        .find(|s| s.metadata.name == "normal-skill")
+        .unwrap();
+    let trust = evaluate_skill_trust(
+        &discovery,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "normal-skill".into(),
+                package: None,
+                digest: normal.digest,
+            }],
+            ..SkillTrustPolicy::default()
+        },
+    );
+    let trusted_index = SkillMetadataIndex::build_trusted(&discovery.skills, &trust);
+    assert!(trusted_index.get("normal-skill").is_some());
+    assert!(trusted_index.get("manual-only").is_none());
+    assert!(trusted_index.get("shadowed").is_none());
+    assert!(trusted_index.duplicate_names().contains("shadowed"));
+
+    // Reconcile evicts a previously-indexed skill if a duplicate later appears.
+    let project_only = discover_skills(&SkillRoots::from_parts(Some(project), None, None)).unwrap();
+    let mut live_index = SkillMetadataIndex::build(&project_only.skills);
+    assert!(live_index.get("shadowed").is_some());
+    let removed = live_index.reconcile(&discovery.skills);
+    assert!(removed.contains(&"shadowed".to_owned()));
+    assert!(live_index.get("shadowed").is_none());
+    assert!(live_index.duplicate_names().contains("shadowed"));
+}

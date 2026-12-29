@@ -451,10 +451,27 @@ fn prove_selective_loading(project: &Path) {
         "index selection must not open skill bodies"
     );
 
+    let trust = evaluate_skill_trust(
+        &discovery,
+        &SkillTrustPolicy {
+            pins: discovery
+                .skills
+                .iter()
+                .map(|skill| SkillPin {
+                    name: skill.metadata.name.clone(),
+                    package: skill.package.as_ref().map(|pkg| pkg.name.clone()),
+                    digest: skill.digest,
+                })
+                .collect(),
+            allowed_licenses: BTreeSet::from(["MIT".into()]),
+            ..SkillTrustPolicy::default()
+        },
+    );
     let mut loader = FilesystemBodyLoader::default();
     let resolution = resolve_skills(
         &index,
         &discovery.skills,
+        &trust,
         &CandidateQuery {
             text: "need /architect scaffolding before coding".into(),
             ..CandidateQuery::default()

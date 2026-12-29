@@ -1,17 +1,24 @@
 //! Deterministic skill resolution with an optional capped selection model.
 //!
-//! Ranking uses the metadata index only. Skill bodies are opened solely for
-//! the final selected set. An optional selection model may break ties among
-//! ambiguous index candidates within a call budget; it never receives bodies
-//! for non-candidates and cannot invent skills outside the candidate set.
+//! Ranking uses the metadata index only and strictly requires a
+//! [`SkillTrustReport`]. Untrusted, quarantined, denied, duplicated, or
+//! model-invocation-disabled skills are blocked before selection or body load.
+//! Skill bodies are opened solely for the final selected set, and
+//! [`FilesystemBodyLoader`] re-verifies no-symlink, `SKILL.md` SHA-256, and
+//! full-tree digest integrity on disk to prevent TOCTOU tampering.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arma_domain::Sha256Digest;
+use arma_domain::{Sha256Digest, digest_payload};
 use thiserror::Error;
 
 use crate::skill_index::{CandidateQuery, SkillIndexEntry, SkillMetadataIndex};
-use crate::skills::DiscoveredSkill;
+use crate::skill_trust::{SkillTrustReport, SkillTrustState};
+use crate::skills::{
+    DiscoveredSkill, SafeReadError, hash_skill_tree, read_regular_file_no_symlink,
+};
+
+const MAX_SKILL_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Limits for resolution and optional model assistance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +115,7 @@ pub struct ResolutionEvidence {
     pub ambiguous: bool,
     pub model_calls_used: u32,
     pub rejected_duplicates: Vec<String>,
+    pub rejected_untrusted: Vec<String>,
     pub rejected_unrelated: Vec<String>,
     pub model_rationale: Option<String>,
     /// Names for which a body load was attempted.
@@ -126,16 +134,63 @@ pub enum ResolveError {
     NoCandidates,
     #[error("selected skill `{0}` is missing from discovery")]
     MissingSkill(String),
-    #[error("failed to load skill body for `{name}`")]
+    #[error("skill `{0}` is shadowed by duplicate discovery entries")]
+    DuplicateSkill(String),
+    #[error("skill `{0}` is not trusted by the supplied SkillTrustReport")]
+    UntrustedSkill(String),
+    #[error("skill `{0}` disables model invocation")]
+    ModelInvocationDisabled(String),
+    #[error("skill `{0}` failed on-disk SHA-256 / tree integrity verification")]
+    DigestMismatch(String),
+    #[error("failed to load skill body for `{name}`: {message}")]
     BodyLoad { name: String, message: String },
     #[error("resolve budget forbids loading any skill bodies")]
     ZeroBodyBudget,
 }
 
-/// Resolve skills for a task. Bodies load only for the final selection.
+pub(crate) fn is_skill_trusted(trust: &SkillTrustReport, name: &str, digest: Sha256Digest) -> bool {
+    if trust.active_bindings.get(name) != Some(&digest) {
+        return false;
+    }
+    let mut saw_trusted = false;
+    for decision in &trust.decisions {
+        if decision.name != name {
+            continue;
+        }
+        if decision.state != SkillTrustState::Trusted || decision.digest != digest {
+            return false;
+        }
+        saw_trusted = true;
+    }
+    saw_trusted
+}
+
+pub(crate) fn partition_unique_discovered<'a>(
+    discovered: &'a [DiscoveredSkill],
+    index_duplicates: &BTreeSet<String>,
+) -> (BTreeMap<&'a str, &'a DiscoveredSkill>, BTreeSet<String>) {
+    let mut unique: BTreeMap<&'a str, &'a DiscoveredSkill> = BTreeMap::new();
+    let mut duplicates = index_duplicates.clone();
+    for skill in discovered {
+        let name = skill.metadata.name.as_str();
+        if duplicates.contains(name) {
+            continue;
+        }
+        if unique.contains_key(name) {
+            unique.remove(name);
+            duplicates.insert(name.to_owned());
+            continue;
+        }
+        unique.insert(name, skill);
+    }
+    (unique, duplicates)
+}
+
+/// Resolve trusted skills for a task. Bodies load only for the final selection.
 pub fn resolve_skills(
     index: &SkillMetadataIndex,
     discovered: &[DiscoveredSkill],
+    trust: &SkillTrustReport,
     query: &CandidateQuery,
     budget: &ResolveBudget,
     model: Option<&mut dyn SkillSelectionModel>,
@@ -145,8 +200,55 @@ pub fn resolve_skills(
         return Err(ResolveError::ZeroBodyBudget);
     }
 
-    let scored = index.ranked_candidates(query);
+    let (by_name, duplicates) = partition_unique_discovered(discovered, index.duplicate_names());
+    let raw_scored = index.ranked_candidates(query);
+    if raw_scored.is_empty() {
+        if !duplicates.is_empty() {
+            let query_lower = query.text.to_ascii_lowercase();
+            if let Some(dup) = duplicates
+                .iter()
+                .find(|name| query_lower.contains(&name.to_ascii_lowercase()))
+            {
+                return Err(ResolveError::DuplicateSkill(dup.clone()));
+            }
+        }
+        return Err(ResolveError::NoCandidates);
+    }
+
+    let mut scored = Vec::with_capacity(raw_scored.len());
+    let mut rejected_untrusted = Vec::new();
+    let mut first_duplicate: Option<String> = None;
+
+    for (score, entry) in raw_scored {
+        if duplicates.contains(&entry.name) {
+            if first_duplicate.is_none() {
+                first_duplicate = Some(entry.name.clone());
+            }
+            continue;
+        }
+        let Some(skill) = by_name.get(entry.name.as_str()).copied() else {
+            rejected_untrusted.push(entry.name.clone());
+            continue;
+        };
+        if !query.include_model_disabled
+            && (entry.disable_model_invocation || skill.metadata.disable_model_invocation)
+        {
+            continue;
+        }
+        if skill.digest != entry.digest || !is_skill_trusted(trust, &entry.name, skill.digest) {
+            rejected_untrusted.push(entry.name.clone());
+            continue;
+        }
+        scored.push((score, entry));
+    }
+
     if scored.is_empty() {
+        if let Some(dup) = first_duplicate {
+            return Err(ResolveError::DuplicateSkill(dup));
+        }
+        if let Some(untrusted) = rejected_untrusted.first() {
+            return Err(ResolveError::UntrustedSkill(untrusted.clone()));
+        }
         return Err(ResolveError::NoCandidates);
     }
 
@@ -164,14 +266,12 @@ pub fn resolve_skills(
         .map(|item| item.name.clone())
         .collect::<Vec<_>>();
 
-    let by_name: BTreeMap<&str, &DiscoveredSkill> = discovered
-        .iter()
-        .map(|skill| (skill.metadata.name.as_str(), skill))
-        .collect();
-
     let mut selected = Vec::new();
     let mut bodies_loaded = Vec::new();
     for name in &choice.names {
+        if duplicates.contains(name) {
+            return Err(ResolveError::DuplicateSkill(name.clone()));
+        }
         let skill = by_name
             .get(name.as_str())
             .copied()
@@ -179,6 +279,14 @@ pub fn resolve_skills(
         let entry = index
             .get(name)
             .ok_or_else(|| ResolveError::MissingSkill(name.clone()))?;
+        if skill.digest != entry.digest || !is_skill_trusted(trust, name, skill.digest) {
+            return Err(ResolveError::UntrustedSkill(name.clone()));
+        }
+        if !query.include_model_disabled
+            && (entry.disable_model_invocation || skill.metadata.disable_model_invocation)
+        {
+            return Err(ResolveError::ModelInvocationDisabled(name.clone()));
+        }
         let score = scored
             .iter()
             .find(|(_, item)| item.name == *name)
@@ -187,7 +295,11 @@ pub fn resolve_skills(
         let reason = selection_reason(&scored, score, choice.model_rationale.as_deref());
         bodies_loaded.push(name.clone());
         let body = bodies.load_body(skill).map_err(|error| match error {
-            ResolveError::BodyLoad { .. } => error,
+            ResolveError::BodyLoad { .. }
+            | ResolveError::DigestMismatch(_)
+            | ResolveError::UntrustedSkill(_)
+            | ResolveError::DuplicateSkill(_)
+            | ResolveError::ModelInvocationDisabled(_) => error,
             other => ResolveError::BodyLoad {
                 name: name.clone(),
                 message: other.to_string(),
@@ -212,6 +324,7 @@ pub fn resolve_skills(
             ambiguous: choice.ambiguous,
             model_calls_used: choice.model_calls_used,
             rejected_duplicates: choice.rejected_duplicates,
+            rejected_untrusted,
             rejected_unrelated,
             model_rationale: choice.model_rationale,
             bodies_loaded,
@@ -294,11 +407,22 @@ fn choose_names(
         });
     };
 
+    // Never forward `disable-model-invocation` skills to a selection model.
     let candidates: Vec<CandidateSummary> = deduped
         .iter()
+        .filter(|(_, entry)| !entry.disable_model_invocation)
         .take(budget.max_model_candidates)
         .map(|(score, entry)| summary(entry, *score))
         .collect();
+    if candidates.is_empty() {
+        return Ok(NameChoice {
+            names: take_unique(&deduped, 1),
+            ambiguous: true,
+            model_calls_used: 0,
+            model_rationale: None,
+            rejected_duplicates,
+        });
+    }
     let allowed: BTreeSet<String> = candidates.iter().map(|item| item.name.clone()).collect();
     let request = AmbiguousSelection {
         task: query.text.clone(),
@@ -391,6 +515,10 @@ fn summary(entry: &SkillIndexEntry, score: u32) -> CandidateSummary {
 }
 
 /// Filesystem body loader used by tests and the harness.
+///
+/// Re-verifies no-symlink file reads, `SKILL.md` SHA-256 digest, and the full
+/// skill directory tree digest before returning body text to prevent disk
+/// TOCTOU tampering between discovery/trust evaluation and prompt assembly.
 #[derive(Debug, Default)]
 pub struct FilesystemBodyLoader {
     pub loads: Vec<String>,
@@ -399,7 +527,23 @@ pub struct FilesystemBodyLoader {
 impl SkillBodyLoader for FilesystemBodyLoader {
     fn load_body(&mut self, skill: &DiscoveredSkill) -> Result<String, ResolveError> {
         self.loads.push(skill.metadata.name.clone());
-        std::fs::read_to_string(&skill.skill_file).map_err(|error| ResolveError::BodyLoad {
+        let bytes = read_regular_file_no_symlink(&skill.skill_file, MAX_SKILL_BODY_BYTES).map_err(
+            |err| match err {
+                SafeReadError::Symlink => ResolveError::DigestMismatch(skill.metadata.name.clone()),
+                other => ResolveError::BodyLoad {
+                    name: skill.metadata.name.clone(),
+                    message: format!("failed to read skill file safely: {other:?}"),
+                },
+            },
+        )?;
+        if digest_payload(&bytes) != skill.skill_file_digest {
+            return Err(ResolveError::DigestMismatch(skill.metadata.name.clone()));
+        }
+        match hash_skill_tree(&skill.skill_dir) {
+            Ok(actual_tree_digest) if actual_tree_digest == skill.digest => {}
+            _ => return Err(ResolveError::DigestMismatch(skill.metadata.name.clone())),
+        }
+        String::from_utf8(bytes).map_err(|error| ResolveError::BodyLoad {
             name: skill.metadata.name.clone(),
             message: error.to_string(),
         })

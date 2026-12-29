@@ -12,7 +12,10 @@ use arma_domain::Sha256Digest;
 use thiserror::Error;
 
 use crate::skill_index::{SkillIndexEntry, SkillMetadataIndex};
-use crate::skill_resolve::{ResolveError, SkillBodyLoader};
+use crate::skill_resolve::{
+    ResolveError, SkillBodyLoader, is_skill_trusted, partition_unique_discovered,
+};
+use crate::skill_trust::SkillTrustReport;
 use crate::skills::DiscoveredSkill;
 
 /// Capability and size limits applied while composing.
@@ -22,6 +25,9 @@ pub struct CompositionConstraints {
     pub max_depth: usize,
     /// When false, skills with `scripts/` are rejected.
     pub allow_executable: bool,
+    /// When false (default), skills declaring `disable-model-invocation: true`
+    /// are rejected from composition.
+    pub allow_model_disabled: bool,
     /// If non-empty, every included skill must list at least one of these providers.
     pub required_providers: BTreeSet<String>,
     /// Skills declaring any of these roles are rejected.
@@ -34,6 +40,7 @@ impl Default for CompositionConstraints {
             max_skills: 16,
             max_depth: 8,
             allow_executable: false,
+            allow_model_disabled: false,
             required_providers: BTreeSet::new(),
             forbid_roles: BTreeSet::new(),
         }
@@ -101,6 +108,10 @@ pub enum ComposeError {
     UnknownRoot(String),
     #[error("dependency `{0}` is not in the skill index")]
     UnknownDependency(String),
+    #[error("skill `{0}` is shadowed by duplicate discovery entries")]
+    DuplicateSkill(String),
+    #[error("skill `{0}` is not trusted by the supplied SkillTrustReport")]
+    UntrustedSkill(String),
     #[error("skill dependency cycle: {0}")]
     Cycle(String),
     #[error("composition exceeds max_skills ({0})")]
@@ -124,26 +135,33 @@ struct Include {
     precedence: usize,
 }
 
-/// Expand roots into a conflict-checked, cycle-free injection set.
+/// Expand trusted roots into a conflict-checked, cycle-free injection set.
 pub fn compose_skills(
     index: &SkillMetadataIndex,
     discovered: &[DiscoveredSkill],
+    trust: &SkillTrustReport,
     request: &CompositionRequest,
     bodies: &mut dyn SkillBodyLoader,
 ) -> Result<SkillComposition, ComposeError> {
     if request.roots.is_empty() {
         return Err(ComposeError::Empty);
     }
+
+    let (by_name, duplicates) = partition_unique_discovered(discovered, index.duplicate_names());
     for name in &request.roots {
-        if index.get(name).is_none() {
+        if duplicates.contains(name) {
+            return Err(ComposeError::DuplicateSkill(name.clone()));
+        }
+        let Some(entry) = index.get(name) else {
             return Err(ComposeError::UnknownRoot(name.clone()));
+        };
+        let Some(skill) = by_name.get(name.as_str()).copied() else {
+            return Err(ComposeError::UnknownRoot(name.clone()));
+        };
+        if skill.digest != entry.digest || !is_skill_trusted(trust, name, skill.digest) {
+            return Err(ComposeError::UntrustedSkill(name.clone()));
         }
     }
-
-    let by_name: BTreeMap<&str, &DiscoveredSkill> = discovered
-        .iter()
-        .map(|skill| (skill.metadata.name.as_str(), skill))
-        .collect();
 
     // Reject cycles across the whole dependency graph reachable from roots.
     if let Some(cycle) = find_cycle(index, &request.roots) {
@@ -172,12 +190,18 @@ pub fn compose_skills(
         if depth > request.constraints.max_depth {
             return Err(ComposeError::TooDeep(request.constraints.max_depth));
         }
+        if duplicates.contains(&name) {
+            return Err(ComposeError::DuplicateSkill(name));
+        }
         let Some(entry) = index.get(&name) else {
             return Err(ComposeError::UnknownDependency(name));
         };
         let Some(skill) = by_name.get(name.as_str()).copied() else {
             return Err(ComposeError::UnknownDependency(name));
         };
+        if skill.digest != entry.digest || !is_skill_trusted(trust, &name, skill.digest) {
+            return Err(ComposeError::UntrustedSkill(name));
+        }
 
         if included.contains_key(&name) {
             steps.push(CompositionStep {
@@ -344,6 +368,11 @@ fn constraint_allows(
     entry: &SkillIndexEntry,
     skill: &DiscoveredSkill,
 ) -> Result<(), String> {
+    if !constraints.allow_model_disabled
+        && (entry.disable_model_invocation || skill.metadata.disable_model_invocation)
+    {
+        return Err("skill disables model invocation".into());
+    }
     if !constraints.allow_executable && skill.scripts_present {
         return Err("executable skills are disabled by constraints".into());
     }

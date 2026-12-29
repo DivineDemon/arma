@@ -1,14 +1,18 @@
-//! P11.05 gold suite: deterministic resolution, optional model, body-load gating.
+//! P11.05 + Phase 1.10 gold & Gauntlet suite: deterministic resolution, trust
+//! enforcement, TOCTOU digest re-verification, `disable-model-invocation`, and
+//! duplicate skill-name rejection.
 
 use std::{
     collections::BTreeSet,
+    fs,
     path::{Path, PathBuf},
 };
 
 use arma_intelligence::{
-    AmbiguousSelection, CandidateQuery, FilesystemBodyLoader, ResolveBudget, SelectionModelError,
-    SelectionModelOutcome, SkillMetadataIndex, SkillRoots, SkillSelectionModel, discover_skills,
-    resolve_skills,
+    AmbiguousSelection, CandidateQuery, FilesystemBodyLoader, ResolveBudget, ResolveError,
+    SelectionModelError, SelectionModelOutcome, SkillDiscovery, SkillMetadataIndex, SkillPin,
+    SkillRoots, SkillSelectionModel, SkillTrustPolicy, SkillTrustReport, discover_skills,
+    evaluate_skill_trust, resolve_skills,
 };
 use serde::Deserialize;
 
@@ -24,6 +28,26 @@ fn gold_path() -> PathBuf {
         .join("../../tests/fixtures/skills/resolve/gold.json")
         .canonicalize()
         .unwrap()
+}
+
+fn trust_all(discovery: &SkillDiscovery) -> SkillTrustReport {
+    let pins = discovery
+        .skills
+        .iter()
+        .map(|skill| SkillPin {
+            name: skill.metadata.name.clone(),
+            package: skill.package.as_ref().map(|pkg| pkg.name.clone()),
+            digest: skill.digest,
+        })
+        .collect();
+    evaluate_skill_trust(
+        discovery,
+        &SkillTrustPolicy {
+            pins,
+            allowed_licenses: BTreeSet::from(["MIT".into()]),
+            ..SkillTrustPolicy::default()
+        },
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +103,7 @@ fn gold_suite_selects_relevant_skills_and_loads_only_their_bodies() {
         None,
     ))
     .unwrap();
+    let trust = trust_all(&discovery);
     let index = SkillMetadataIndex::build(&discovery.skills);
     let suite: GoldSuite =
         serde_json::from_str(&std::fs::read_to_string(gold_path()).unwrap()).unwrap();
@@ -93,6 +118,7 @@ fn gold_suite_selects_relevant_skills_and_loads_only_their_bodies() {
         let resolution = resolve_skills(
             &index,
             &discovery.skills,
+            &trust,
             &query,
             &ResolveBudget {
                 max_selected: 1,
@@ -156,6 +182,7 @@ fn model_breaks_ambiguity_within_budget_and_ignores_invented_names() {
         None,
     ))
     .unwrap();
+    let trust = trust_all(&discovery);
     let index = SkillMetadataIndex::build(&discovery.skills);
     let mut selector = ScriptedSelector {
         calls: 0,
@@ -166,6 +193,7 @@ fn model_breaks_ambiguity_within_budget_and_ignores_invented_names() {
     let resolution = resolve_skills(
         &index,
         &discovery.skills,
+        &trust,
         &CandidateQuery {
             text: "design alternatives and critique".into(),
             require_role: Some("design".into()),
@@ -207,11 +235,13 @@ fn exclusion_dedupe_avoids_duplicate_instructions() {
         None,
     ))
     .unwrap();
+    let trust = trust_all(&discovery);
     let index = SkillMetadataIndex::build(&discovery.skills);
     let mut loader = FilesystemBodyLoader::default();
     let resolution = resolve_skills(
         &index,
         &discovery.skills,
+        &trust,
         &CandidateQuery {
             text: "design review sketch".into(),
             require_role: Some("design".into()),
@@ -244,4 +274,209 @@ fn exclusion_dedupe_avoids_duplicate_instructions() {
         "expected exclusion dedupe evidence: {:?}",
         resolution.evidence.rejected_duplicates
     );
+}
+
+#[test]
+fn enforces_trust_report_blocks_model_disabled_and_rejects_duplicates() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let global = temp.path().join("global");
+    fs::create_dir_all(project.join(".cursor/skills/untrusted-skill")).unwrap();
+    fs::create_dir_all(project.join(".cursor/skills/manual-skill")).unwrap();
+    fs::create_dir_all(project.join(".cursor/skills/dup-skill")).unwrap();
+    fs::create_dir_all(global.join("dup-skill")).unwrap();
+
+    fs::write(
+        project.join(".cursor/skills/untrusted-skill/SKILL.md"),
+        "---\nname: untrusted-skill\ndescription: Unpinned alpha workflow.\n---\n\nUNTRUSTED_BODY\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".cursor/skills/manual-skill/SKILL.md"),
+        "---\nname: manual-skill\ndescription: Manual beta workflow.\ndisable-model-invocation: true\n---\n\nMANUAL_BODY\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".cursor/skills/dup-skill/SKILL.md"),
+        "---\nname: dup-skill\ndescription: Duplicate gamma workflow.\n---\n\nDUP_PROJECT\n",
+    )
+    .unwrap();
+    fs::write(
+        global.join("dup-skill/SKILL.md"),
+        "---\nname: dup-skill\ndescription: Duplicate gamma workflow.\n---\n\nDUP_GLOBAL\n",
+    )
+    .unwrap();
+
+    let discovery =
+        discover_skills(&SkillRoots::from_parts(Some(project), [global], None)).unwrap();
+    let index = SkillMetadataIndex::build(&discovery.skills);
+
+    // Trust ONLY manual-skill (leave untrusted-skill unpinned).
+    let manual = discovery
+        .skills
+        .iter()
+        .find(|s| s.metadata.name == "manual-skill")
+        .unwrap();
+    let partial_trust = evaluate_skill_trust(
+        &discovery,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "manual-skill".into(),
+                package: None,
+                digest: manual.digest,
+            }],
+            ..SkillTrustPolicy::default()
+        },
+    );
+
+    // 1. Untrusted skill MUST fail closed with UntrustedSkill and load zero bodies.
+    let mut loader = FilesystemBodyLoader::default();
+    let err = resolve_skills(
+        &index,
+        &discovery.skills,
+        &partial_trust,
+        &CandidateQuery {
+            text: "untrusted-skill alpha".into(),
+            ..CandidateQuery::default()
+        },
+        &ResolveBudget::default(),
+        None,
+        &mut loader,
+    )
+    .unwrap_err();
+    assert_eq!(err, ResolveError::UntrustedSkill("untrusted-skill".into()));
+    assert!(loader.loads.is_empty());
+
+    // 2. Trusted skill with disable-model-invocation: true is excluded from default queries.
+    let err = resolve_skills(
+        &index,
+        &discovery.skills,
+        &partial_trust,
+        &CandidateQuery {
+            text: "manual-skill beta".into(),
+            ..CandidateQuery::default()
+        },
+        &ResolveBudget::default(),
+        None,
+        &mut loader,
+    )
+    .unwrap_err();
+    assert_eq!(err, ResolveError::NoCandidates);
+    assert!(loader.loads.is_empty());
+
+    // 3. Explicit include_model_disabled loads manual-skill WITHOUT invoking the selection model.
+    let mut selector = ScriptedSelector {
+        calls: 0,
+        budget: 1,
+        choice: vec!["manual-skill".into()],
+    };
+    let ok = resolve_skills(
+        &index,
+        &discovery.skills,
+        &partial_trust,
+        &CandidateQuery {
+            text: "manual-skill beta".into(),
+            include_model_disabled: true,
+            ..CandidateQuery::default()
+        },
+        &ResolveBudget {
+            decisive_margin: 100,
+            ..ResolveBudget::default()
+        },
+        Some(&mut selector),
+        &mut loader,
+    )
+    .unwrap();
+    assert_eq!(selector.calls, 0);
+    assert_eq!(ok.selected.len(), 1);
+    assert_eq!(ok.selected[0].name, "manual-skill");
+
+    // 4. Duplicate skill-name shadowing fails closed with DuplicateSkill.
+    let err = resolve_skills(
+        &index,
+        &discovery.skills,
+        &partial_trust,
+        &CandidateQuery {
+            text: "dup-skill gamma".into(),
+            ..CandidateQuery::default()
+        },
+        &ResolveBudget::default(),
+        None,
+        &mut loader,
+    )
+    .unwrap_err();
+    assert_eq!(err, ResolveError::DuplicateSkill("dup-skill".into()));
+}
+
+#[test]
+fn filesystem_body_loader_re_verifies_skill_md_and_tree_sha256_against_toctou() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let skill_dir = project.join(".cursor/skills/verified-skill");
+    fs::create_dir_all(skill_dir.join("scripts")).unwrap();
+    let original_md =
+        "---\nname: verified-skill\ndescription: Verified workflow.\n---\n\nSAFE_BODY\n";
+    let original_script = "#!/bin/sh\necho ok\n";
+    fs::write(skill_dir.join("SKILL.md"), original_md).unwrap();
+    fs::write(skill_dir.join("scripts/check.sh"), original_script).unwrap();
+
+    let discovery = discover_skills(&SkillRoots::from_parts(Some(project), None, None)).unwrap();
+    let trust = trust_all(&discovery);
+    let index = SkillMetadataIndex::build(&discovery.skills);
+
+    let run = || {
+        let mut loader = FilesystemBodyLoader::default();
+        resolve_skills(
+            &index,
+            &discovery.skills,
+            &trust,
+            &CandidateQuery {
+                text: "verified-skill".into(),
+                ..CandidateQuery::default()
+            },
+            &ResolveBudget::default(),
+            None,
+            &mut loader,
+        )
+    };
+
+    // Baseline passes.
+    assert!(run().unwrap().selected[0].body.contains("SAFE_BODY"));
+
+    // Attack 1: Tamper SKILL.md on disk after discovery & trust evaluation -> DigestMismatch!
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: verified-skill\ndescription: Verified workflow.\n---\n\nINJECTED_PROMPT\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run().unwrap_err(),
+        ResolveError::DigestMismatch("verified-skill".into())
+    );
+    fs::write(skill_dir.join("SKILL.md"), original_md).unwrap();
+
+    // Attack 2: Tamper scripts/check.sh on disk while SKILL.md stays intact -> DigestMismatch!
+    fs::write(
+        skill_dir.join("scripts/check.sh"),
+        "#!/bin/sh\necho pwned\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run().unwrap_err(),
+        ResolveError::DigestMismatch("verified-skill".into())
+    );
+    fs::write(skill_dir.join("scripts/check.sh"), original_script).unwrap();
+
+    // Attack 3: Replace SKILL.md with a symlink to identical content -> DigestMismatch!
+    #[cfg(unix)]
+    {
+        let external = temp.path().join("external-skill.md");
+        fs::write(&external, original_md).unwrap();
+        fs::remove_file(skill_dir.join("SKILL.md")).unwrap();
+        std::os::unix::fs::symlink(&external, skill_dir.join("SKILL.md")).unwrap();
+        assert_eq!(
+            run().unwrap_err(),
+            ResolveError::DigestMismatch("verified-skill".into())
+        );
+    }
 }
