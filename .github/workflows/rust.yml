@@ -31,7 +31,9 @@ jobs:
           components: rustfmt, clippy
       - uses: taiki-e/install-action@v2
         with:
-          tool: just@1.59.0,cargo-deny@0.22.1
+          # 0.20.2 is the newest release shipping prebuilt binaries for all
+          # matrix targets (0.21+ only publish aarch64-apple-darwin).
+          tool: just@1.59.0,cargo-deny@0.20.2
       - name: Disable incremental and split debuginfo on macOS
         if: runner.os == 'macOS'
         run: |
