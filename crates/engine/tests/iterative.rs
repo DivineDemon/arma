@@ -10,38 +10,30 @@ use std::{
 };
 
 use arma_domain::{
-    AcceptanceCriterionId, AdapterKind, AttemptId, AttemptState, EvidenceRequirement,
-    ExecutionStyle, ModelId, ModelRoute, NodeRole, NodeScheduleState, ProjectId, ProviderAccountId,
-    ProviderId, Role, RoleBudget, RolePolicy, RootTaskId, SchemaVersion, Sha256Digest,
-    StopCondition, StrategyBudget, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
-    UtcTimestamp, WorkUnitId,
-};
-#[cfg(target_os = "macos")]
-use arma_domain::{
-    AttemptOutcome, EventPayload, EventStreamId, StrategyKind, TaskPhase, TaskState,
-    VerificationVerdict,
-};
-#[cfg(target_os = "macos")]
-use arma_engine::iterative::{
-    DiagnosisKind, LoopPhase, LoopResult, MeasurableProgress, ProgressEvaluator, ProgressHooks,
+    AcceptanceCriterionId, AdapterKind, AttemptId, AttemptOutcome, AttemptState, EventPayload,
+    EventStreamId, EvidenceRequirement, ExecutionStyle, ModelId, ModelRoute, NodeRole,
+    NodeScheduleState, ProjectId, ProviderAccountId, ProviderId, Role, RoleBudget, RolePolicy,
+    RootTaskId, SchemaVersion, Sha256Digest, StopCondition, StrategyBudget, StrategyKind,
+    StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan, TaskPhase, TaskState,
+    UtcTimestamp, VerificationVerdict, WorkUnitId,
 };
 use arma_engine::{
     iterative::{
-        FingerprintProgress, LoopEnvironment, LoopError, LoopRequest, LoopSchedule, LoopStop,
+        DiagnosisKind, FingerprintProgress, LoopEnvironment, LoopError, LoopPhase, LoopRequest,
+        LoopResult, LoopSchedule, LoopStop, MeasurableProgress, ProgressEvaluator, ProgressHooks,
         run_iterative_loop,
     },
     scheduler::{self, NodeAdmission, ScheduleRequest, schedule},
     solo::{AttemptAdapter, AttemptAdapterError, AttemptStep, AttemptTurn, ExecutableCheck},
 };
 use arma_runtime::{
-    paths::ProjectRoot,
+    paths::{ProjectRoot, edits},
     permissions::{Command, Grants},
+    project_tools,
     sandbox::{Route, Scope},
     subprocess::{Cancellation, Limits},
     tools::ToolRegistry,
 };
-#[cfg(target_os = "macos")]
-use arma_runtime::{paths::edits, project_tools};
 use arma_store::{StateDirs, Store, WorkerPoolBounds};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -75,9 +67,7 @@ struct Ready {
 #[derive(Clone, Copy)]
 enum ScriptMode {
     Fix,
-    #[cfg(target_os = "macos")]
     Repeat,
-    #[cfg(target_os = "macos")]
     Keep,
 }
 
@@ -141,9 +131,7 @@ impl AttemptAdapter for Script {
         let targeted = turn.objective.contains("targeted fix:");
         let arguments = match (self.mode, targeted) {
             (ScriptMode::Fix, true) => write_existing("loop-proof\n", "wrong\n"),
-            #[cfg(target_os = "macos")]
             (ScriptMode::Repeat, true) => write_existing("wrong\n", "wrong\n"),
-            #[cfg(target_os = "macos")]
             (ScriptMode::Keep, _) => write_absent("kept\n"),
             (_, false) => write_absent("wrong\n"),
         };
@@ -272,7 +260,6 @@ fn route() -> ModelRoute {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn tool_digest() -> Sha256Digest {
     Sha256Digest(Sha256::digest(b"p14.05").into())
 }
@@ -329,7 +316,6 @@ fn write_existing(content: &str, previous: &str) -> Vec<u8> {
     .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn run(
     ready: &mut Ready,
     mode: ScriptMode,
@@ -339,7 +325,6 @@ fn run(
     run_with(ready, mode, cancel_after_effects, &progress)
 }
 
-#[cfg(target_os = "macos")]
 fn run_with(
     ready: &mut Ready,
     mode: ScriptMode,
@@ -420,7 +405,6 @@ fn attempt_state(store: &Store, attempt: AttemptId) -> AttemptState {
     serde_json::from_str(&json).unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn work_state(store: &Store, work: WorkUnitId) -> TaskState {
     let json: String = store
         .connection()
@@ -444,7 +428,6 @@ fn attempt_count(store: &Store, root: RootTaskId) -> i64 {
         .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn root_untouched(store: &Store, root: RootTaskId) {
     let state: Option<String> = store
         .connection()
@@ -457,7 +440,6 @@ fn root_untouched(store: &Store, root: RootTaskId) {
     assert!(state.is_none());
 }
 
-#[cfg(target_os = "macos")]
 fn phases() -> Vec<LoopPhase> {
     vec![
         LoopPhase::Plan,
@@ -627,7 +609,6 @@ fn a_dispatched_grant_is_left_running() {
     assert_eq!(attempt_count(&ready.store, ready.lab.root_task), 1);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_failing_check_admits_a_targeted_fix() {
     let mut ready = prepare(4, false);
@@ -700,7 +681,6 @@ fn a_failing_check_admits_a_targeted_fix() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn the_same_failed_premise_stops_without_another_attempt() {
     let mut ready = prepare(8, false);
@@ -733,7 +713,6 @@ fn the_same_failed_premise_stops_without_another_attempt() {
     root_untouched(&ready.store, ready.lab.root_task);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn a_listed_escalation_stop_is_used_for_the_same_premise() {
     let mut ready = prepare(8, true);
@@ -745,7 +724,6 @@ fn a_listed_escalation_stop_is_used_for_the_same_premise() {
     assert_eq!(attempt_count(&ready.store, ready.lab.root_task), 2);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn the_attempt_ceiling_stops_before_a_second_act() {
     let mut ready = prepare(1, false);
@@ -763,7 +741,6 @@ fn the_attempt_ceiling_stops_before_a_second_act() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn cancellation_keeps_the_edit_and_does_not_admit_another_attempt() {
     let mut ready = prepare(4, false);
@@ -798,7 +775,6 @@ fn cancellation_keeps_the_edit_and_does_not_admit_another_attempt() {
     assert_eq!(verdicts, vec![VerificationVerdict::Inconclusive]);
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn measurable_stagnation_diagnoses_and_names_an_alternate() {
     let mut ready = prepare(8, false);

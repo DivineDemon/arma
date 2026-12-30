@@ -17,14 +17,14 @@ use arma_domain::{
     RolePolicy, RootTaskId, SchemaVersion, SessionId, Sha256Digest, StopCondition, StrategyBudget,
     StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan, UtcTimestamp, WorkUnitId,
 };
-#[cfg(target_os = "macos")]
-use arma_engine::{recovery::binding_fingerprint, solo::AttemptDisposition};
 use arma_engine::{
-    recovery::{EffectDecision, FlightInterrupt, RecoveryObservation, reconcile},
+    recovery::{
+        EffectDecision, FlightInterrupt, RecoveryObservation, binding_fingerprint, reconcile,
+    },
     scheduler::{NodeAdmission, ScheduleRequest, schedule},
     solo::{
-        AttemptAdapterError, AttemptStep, ExecutableCheck, ScriptedAttemptAdapter, SoloError,
-        SoloRequest, SoloTools, execute_solo,
+        AttemptAdapterError, AttemptDisposition, AttemptStep, ExecutableCheck,
+        ScriptedAttemptAdapter, SoloError, SoloRequest, SoloTools, execute_solo,
     },
 };
 use arma_runtime::{
@@ -423,7 +423,6 @@ fn killed_tool_is_not_reexecuted() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn visible_tool_resumes_only_when_revision_binds_the_artifact() {
     let mut ready = prepare();

@@ -1,8 +1,9 @@
 //! P14.14: GATE P14 execution and graph/loop fault injection.
 //!
-//! One offline suite proves the seven phase cases. Shell cases use the local
-//! seatbelt sandbox, so they run on macOS. Cycle rejection and quota pause do
-//! not launch a command. No network and no live model calls.
+//! One offline suite proves the seven phase cases. Shell cases run through
+//! the platform sandbox backend (Seatbelt on macOS, Landlock on Linux).
+//! Cycle rejection and quota pause do not launch a command. No network and
+//! no live model calls.
 //!
 //! | Proof | Test | Evidence |
 //! | --- | --- | --- |
@@ -17,7 +18,7 @@
 use std::{
     collections::HashMap,
     fs,
-    num::{NonZeroU32, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     path::PathBuf,
     sync::{
         Arc,
@@ -27,24 +28,40 @@ use std::{
 };
 
 use arma_domain::{
-    AcceptanceCriterionId, AdapterKind, AttemptId, BillingAccountId, BillingIdentity, EventPayload,
-    EventStreamId, EvidenceRequirement, EvidenceUnit, ExecutionStyle, ModelId, ModelRoute,
-    NodeDependency, NodeRole, NodeScheduleState, PrerequisiteOutcome, ProjectId, ProviderAccountId,
-    ProviderId, Quantity, QuotaAdmissionClass, QuotaBucket, QuotaBudget, QuotaBudgetId,
-    QuotaCharge, QuotaReservation, QuotaScope, ReservationId, Role, RoleBudget, RolePolicy,
-    RootTaskId, ScheduleSnapshot, SchemaVersion, ScopedQuotaBucketKey, Sha256Digest, StopCondition,
-    StrategyBudget, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
-    StrategyPlanError, StrategyScheduleError, TaskState, UsageAttribution, UtcTimestamp,
+    AcceptanceCriterionId, AdapterKind, ArtifactRef, AttemptId, AttemptOutcome, AttemptState,
+    BillingAccountId, BillingIdentity, EventPayload, EventStreamId, EvidenceRequirement,
+    EvidenceSource, EvidenceUnit, ExecutionStyle, HandoffChanges, HandoffRevision,
+    HandoffWorkspace, ModelId, ModelRoute, NodeDependency, NodeObservation, NodeRole,
+    NodeScheduleState, PrerequisiteOutcome, ProjectId, Provenance, ProviderAccountId, ProviderId,
+    Quantity, QuotaAdmissionClass, QuotaBucket, QuotaBudget, QuotaBudgetId, QuotaCharge,
+    QuotaReservation, QuotaScope, ReservationId, Role, RoleBudget, RolePolicy, RootTaskId,
+    ScheduleSnapshot, SchemaVersion, ScopedQuotaBucketKey, Sha256Digest, StopCondition,
+    StrategyBudget, StrategyKind, StrategyNode, StrategyNodeId, StrategyParentCaps, StrategyPlan,
+    StrategyPlanError, StrategyScheduleError, TaskPhase, TaskState, UsageAttribution, UtcTimestamp,
     VerificationVerdict, WorkUnitId,
 };
 use arma_engine::{
     autonomy::{AutonomyDrive, AutonomyDriveError, WorkerStop, drive_autonomy},
-    graph::{GraphError, GraphExecution, GraphRequest, GraphTools, execute_graph},
-    recovery::unborn_workspace,
+    completion::{
+        ChangeRequest, CompletionError, CompletionRefusal, CompletionRequest, ContractCriterion,
+        NodeReport, complete_root, pin_contract,
+    },
+    graph::{
+        GraphError, GraphExecution, GraphRequest, GraphTools, ReplanReason, UnitStatus,
+        execute_graph,
+    },
+    iterative::{
+        DiagnosisKind, LoopEnvironment, LoopRequest, LoopResult, LoopSchedule, LoopStop,
+        MeasurableProgress, run_iterative_loop,
+    },
+    recovery::{
+        EffectDecision, FlightInterrupt, RecoveryObservation, binding_fingerprint, reconcile,
+        reconciled_bytes, unborn_workspace,
+    },
     scheduler::{NodeAdmission, ScheduleRequest, schedule},
     solo::{
         AttemptAdapter, AttemptAdapterError, AttemptStep, AttemptTurn, ExecutableCheck,
-        ScriptedAttemptAdapter,
+        ScriptedAttemptAdapter, SoloAttemptResult, SoloError, SoloRequest, SoloTools,
     },
 };
 use arma_intelligence::{
@@ -56,56 +73,24 @@ use arma_intelligence::{
 };
 use arma_runtime::{
     paths::{ProjectRoot, edits},
-    permissions::{Command, Grants},
+    permissions::{Command, Grants, PermissionPolicy, Subject},
     project_tools,
     sandbox::{Route, Scope},
     subprocess::{Cancellation, Limits},
-    tools::ToolRegistry,
+    tools::{ToolContext, ToolRegistry},
 };
-use arma_store::{PremiumReservePolicy, QuotaLedger, StateDirs, Store, WorkerPoolBounds};
+use arma_store::{
+    FlightRecord, FlightStatus, PremiumReservePolicy, QuotaLedger, StateDirs, Store,
+    WorkerPoolBounds,
+};
 use sha2::{Digest, Sha256};
-
-#[cfg(target_os = "macos")]
-use std::num::NonZeroU64;
-
-#[cfg(target_os = "macos")]
-use arma_domain::{
-    ArtifactRef, AttemptOutcome, AttemptState, EvidenceSource, HandoffChanges, HandoffRevision,
-    HandoffWorkspace, NodeObservation, Provenance, StrategyKind, TaskPhase,
-};
-#[cfg(target_os = "macos")]
-use arma_engine::{
-    completion::{
-        ChangeRequest, CompletionError, CompletionRefusal, CompletionRequest, ContractCriterion,
-        NodeReport, complete_root, pin_contract,
-    },
-    graph::{ReplanReason, UnitStatus},
-    iterative::{
-        DiagnosisKind, LoopEnvironment, LoopRequest, LoopResult, LoopSchedule, LoopStop,
-        MeasurableProgress, run_iterative_loop,
-    },
-    recovery::{
-        EffectDecision, FlightInterrupt, RecoveryObservation, binding_fingerprint, reconcile,
-        reconciled_bytes,
-    },
-    solo::{SoloAttemptResult, SoloError, SoloRequest, SoloTools},
-};
-#[cfg(target_os = "macos")]
-use arma_runtime::{
-    permissions::{PermissionPolicy, Subject},
-    tools::ToolContext,
-};
-#[cfg(target_os = "macos")]
-use arma_store::{FlightRecord, FlightStatus};
 
 const T0: UtcTimestamp = UtcTimestamp::from_unix_millis(1_000);
 const T1: UtcTimestamp = UtcTimestamp::from_unix_millis(5_000);
 const LEASE_MS: u64 = 4_000;
 const EXPIRY: UtcTimestamp = UtcTimestamp::from_unix_millis(i64::MAX);
 
-#[cfg(target_os = "macos")]
 const SOLO_PROVE: &str = "set -e\nIFS= read -r line < note.txt\n[ \"$line\" = \"solo-proof\" ]\nprintf '%s\\n' \"$line\"\n";
-#[cfg(target_os = "macos")]
 const LOOP_PROVE: &str = "set -e\nIFS= read -r line < note.txt\n[ \"$line\" = \"loop-proof\" ]\nprintf '%s\\n' \"$line\"\n";
 
 struct Lab {
@@ -1157,7 +1142,6 @@ fn quota_pause_holds_without_bypass() {
     ));
 }
 
-#[cfg(target_os = "macos")]
 struct Unit {
     node: StrategyNodeId,
     attempt: AttemptId,
@@ -1165,7 +1149,6 @@ struct Unit {
     criterion: AcceptanceCriterionId,
 }
 
-#[cfg(target_os = "macos")]
 struct SoloReady {
     lab: Lab,
     store: Store,
@@ -1175,7 +1158,6 @@ struct SoloReady {
     grant: arma_engine::scheduler::ScheduleGrant,
 }
 
-#[cfg(target_os = "macos")]
 fn insert_unit(lab: &Lab, objective: &str) -> Unit {
     let unit = Unit {
         node: StrategyNodeId::generate(),
@@ -1209,7 +1191,6 @@ fn insert_unit(lab: &Lab, objective: &str) -> Unit {
     unit
 }
 
-#[cfg(target_os = "macos")]
 fn prepare_solo() -> SoloReady {
     let lab = Lab::new("edit the note and prove it");
     let unit = insert_unit(&lab, "write note.txt");
@@ -1252,12 +1233,10 @@ fn prepare_solo() -> SoloReady {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn prove_command(root: &ProjectRoot, script: &str) -> Command {
     shell(root, script)
 }
 
-#[cfg(target_os = "macos")]
 fn solo_check(ready: &SoloReady) -> ExecutableCheck {
     ExecutableCheck {
         criterion_id: ready.unit.criterion,
@@ -1278,7 +1257,6 @@ fn solo_check(ready: &SoloReady) -> ExecutableCheck {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn write_step(path: &str, content: &str) -> Result<AttemptStep, AttemptAdapterError> {
     Ok(AttemptStep::Tool {
         name: "write".into(),
@@ -1291,7 +1269,6 @@ fn write_step(path: &str, content: &str) -> Result<AttemptStep, AttemptAdapterEr
     })
 }
 
-#[cfg(target_os = "macos")]
 fn write_absent(content: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "path": "note.txt",
@@ -1301,7 +1278,6 @@ fn write_absent(content: &str) -> Vec<u8> {
     .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn write_existing(content: &str, previous: &str) -> Vec<u8> {
     let sha256 = Sha256Digest(Sha256::digest(previous.as_bytes()).into());
     serde_json::to_vec(&serde_json::json!({
@@ -1312,7 +1288,6 @@ fn write_existing(content: &str, previous: &str) -> Vec<u8> {
     .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn run_solo(
     ready: &mut SoloReady,
     plan: &StrategyPlan,
@@ -1366,7 +1341,6 @@ fn run_solo(
     )
 }
 
-#[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_arguments,
     reason = "fixture exposes execution and fault-injection inputs"
@@ -1408,7 +1382,6 @@ fn execute_solo_request(
     )
 }
 
-#[cfg(target_os = "macos")]
 fn attempt_state(store: &Store, attempt: AttemptId) -> AttemptState {
     let json: String = store
         .connection()
@@ -1421,7 +1394,6 @@ fn attempt_state(store: &Store, attempt: AttemptId) -> AttemptState {
     serde_json::from_str(&json).unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn work_state(store: &Store, work: WorkUnitId) -> TaskState {
     let json: String = store
         .connection()
@@ -1434,7 +1406,6 @@ fn work_state(store: &Store, work: WorkUnitId) -> TaskState {
     serde_json::from_str(&json).unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn method_count(store: &Store, method: &str) -> i64 {
     store
         .connection()
@@ -1446,7 +1417,6 @@ fn method_count(store: &Store, method: &str) -> i64 {
         .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn readable(store: &Store, artifact: &ArtifactRef) -> Vec<u8> {
     let bytes = store.read_artifact(artifact).unwrap();
     assert!(!bytes.is_empty());
@@ -1454,7 +1424,6 @@ fn readable(store: &Store, artifact: &ArtifactRef) -> Vec<u8> {
     bytes
 }
 
-#[cfg(target_os = "macos")]
 fn direct_contract(criterion: AcceptanceCriterionId, outcome: &str) -> ContractCriterion {
     ContractCriterion {
         id: criterion,
@@ -1464,7 +1433,6 @@ fn direct_contract(criterion: AcceptanceCriterionId, outcome: &str) -> ContractC
     }
 }
 
-#[cfg(target_os = "macos")]
 fn pin(store: &mut Store, plan: &StrategyPlan, criteria: &[ContractCriterion]) {
     let pinned = pin_contract(
         store,
@@ -1480,7 +1448,6 @@ fn pin(store: &mut Store, plan: &StrategyPlan, criteria: &[ContractCriterion]) {
     assert_ne!(pinned.root_state, TaskState::Completed);
 }
 
-#[cfg(target_os = "macos")]
 fn refusal(store: &mut Store, plan: &StrategyPlan, reports: &[NodeReport]) -> CompletionRefusal {
     let error = complete_root(
         store,
@@ -1497,7 +1464,6 @@ fn refusal(store: &mut Store, plan: &StrategyPlan, reports: &[NodeReport]) -> Co
     }
 }
 
-#[cfg(target_os = "macos")]
 fn close_once(store: &mut Store, plan: &StrategyPlan, reports: &[NodeReport]) -> Vec<ArtifactRef> {
     let request = CompletionRequest {
         plan,
@@ -1534,7 +1500,6 @@ fn close_once(store: &mut Store, plan: &StrategyPlan, reports: &[NodeReport]) ->
     recorded.evidence
 }
 
-#[cfg(target_os = "macos")]
 fn blank_report(node: StrategyNodeId) -> NodeReport {
     NodeReport {
         node,
@@ -1543,7 +1508,6 @@ fn blank_report(node: StrategyNodeId) -> NodeReport {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn direct_task_retains_evidence_and_completes_only_by_protocol() {
     let mut ready = prepare_solo();
@@ -1698,7 +1662,6 @@ fn direct_task_retains_evidence_and_completes_only_by_protocol() {
     );
 }
 
-#[cfg(target_os = "macos")]
 fn graph_contracts(graph: &GraphPlan) -> Vec<ContractCriterion> {
     graph
         .units
@@ -1714,7 +1677,6 @@ fn graph_contracts(graph: &GraphPlan) -> Vec<ContractCriterion> {
         .collect()
 }
 
-#[cfg(target_os = "macos")]
 fn graph_reports(
     execution: &GraphExecution,
     agent_succeeded: bool,
@@ -1735,7 +1697,6 @@ fn graph_reports(
         .collect()
 }
 
-#[cfg(target_os = "macos")]
 fn unit_status<'a>(
     execution: &'a GraphExecution,
     key: &str,
@@ -1743,7 +1704,6 @@ fn unit_status<'a>(
     execution.units.iter().find(|unit| unit.key == key).unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn attempt_rows(store: &Store, work: WorkUnitId) -> i64 {
     store
         .connection()
@@ -1755,7 +1715,6 @@ fn attempt_rows(store: &Store, work: WorkUnitId) -> i64 {
         .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn parallel_independent_paths_proceed_together() {
     let mut ready = prepare_graph();
@@ -1891,7 +1850,6 @@ fn parallel_independent_paths_proceed_together() {
     assert!(!readable(&ready.store, &artifact).is_empty());
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn failed_prerequisite_does_not_start_the_dependent() {
     let mut ready = prepare_graph();
@@ -2048,13 +2006,11 @@ fn failed_prerequisite_does_not_start_the_dependent() {
     assert!(!readable(&ready.store, &artifact).is_empty());
 }
 
-#[cfg(target_os = "macos")]
 struct RepeatScript {
     write_next: bool,
     objectives: Vec<String>,
 }
 
-#[cfg(target_os = "macos")]
 impl AttemptAdapter for RepeatScript {
     fn kind(&self) -> AdapterKind {
         AdapterKind::DirectModel
@@ -2079,7 +2035,6 @@ impl AttemptAdapter for RepeatScript {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn loop_budget(attempts: u64) -> StrategyBudget {
     StrategyBudget {
         token_ceiling: None,
@@ -2089,7 +2044,6 @@ fn loop_budget(attempts: u64) -> StrategyBudget {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn loop_stops() -> Vec<StopCondition> {
     vec![
         StopCondition::Success,
@@ -2099,7 +2053,6 @@ fn loop_stops() -> Vec<StopCondition> {
     ]
 }
 
-#[cfg(target_os = "macos")]
 fn prepare_loop() -> (Lab, Store, Arc<ProjectRoot>, Unit, StrategyPlan) {
     let lab = Lab::new("revise until the note proves");
     let unit = insert_unit(&lab, "write note.txt");
@@ -2134,7 +2087,6 @@ fn prepare_loop() -> (Lab, Store, Arc<ProjectRoot>, Unit, StrategyPlan) {
     (lab, store, root, unit, plan)
 }
 
-#[cfg(target_os = "macos")]
 fn run_loop(
     lab: &Lab,
     store: &mut Store,
@@ -2215,7 +2167,6 @@ fn run_loop(
     .unwrap()
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn stagnation_stops_without_another_attempt() {
     let (lab, mut store, root, unit, plan) = prepare_loop();
@@ -2288,7 +2239,6 @@ fn stagnation_stops_without_another_attempt() {
     assert_eq!(script.objectives.len(), 2);
 }
 
-#[cfg(target_os = "macos")]
 fn before_workspace() -> HandoffWorkspace {
     HandoffWorkspace {
         revision: HandoffRevision::Unborn,
@@ -2297,24 +2247,20 @@ fn before_workspace() -> HandoffWorkspace {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn flight(store: &Store, root: RootTaskId) -> FlightRecord {
     let flights = store.schedule_flights(root).unwrap();
     assert_eq!(flights.len(), 1);
     flights.into_iter().next().unwrap()
 }
 
-#[cfg(target_os = "macos")]
 fn tool_only() -> Vec<Result<AttemptStep, AttemptAdapterError>> {
     vec![write_step("note.txt", "solo-proof\n")]
 }
 
-#[cfg(target_os = "macos")]
 fn tool_then_stop() -> Vec<Result<AttemptStep, AttemptAdapterError>> {
     vec![write_step("note.txt", "solo-proof\n"), stop_step()]
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn resumed_task_keeps_state_and_does_not_reexecute() {
     let mut ready = prepare_solo();

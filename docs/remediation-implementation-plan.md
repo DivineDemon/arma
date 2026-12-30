@@ -90,9 +90,9 @@ Every atomic todo below is assigned **one** exact configuration from your palett
 ## Proposed Changes (12 Phases · 149 Atomic Todos)
 
 > [!NOTE]
-> **Progress:** **29 / 149** atomic todos completed and verified on Linux & macOS.
+> **Progress:** **30 / 149** atomic todos completed and verified on Linux & macOS.
 > - **Phase 0 (`0.1–0.15`)**: **Done (15/15)** — commits `6fb2218`..`7a740ea`.
-> - **Phase 1 (`1.1–1.15`)**: **In Progress (14/15)** — `1.1–1.14` done (`962d562`..`bf7e14b` + todo 1.14 domain authorization hardening); next todo is **`1.15`**.
+> - **Phase 1 (`1.1–1.15`)**: **Done (15/15)** — `962d562`..todo 1.15 (domain authorization hardening + cross-platform engine test ungating); next is **Phase 2 (`2.1`)**.
 
 ---
 
@@ -143,7 +143,7 @@ In [`crates/runtime/src/paths.rs:318-330`](../crates/runtime/src/paths.rs#L318-L
 
 ---
 
-### Phase 1: Critical Security, OS Sandbox & Containment Foundation (13/15 Done: 1.1–1.13)
+### Phase 1: Critical Security, OS Sandbox & Containment Foundation (15/15 Done: 1.1–1.15)
 
 Eliminate every critical RCE, trust bypass, containment gap, and Linux sandbox blocker before building higher layers.
 
@@ -163,7 +163,7 @@ Eliminate every critical RCE, trust bypass, containment gap, and Linux sandbox b
 | ✅ **1.12** | Fix spend-authorization & eligibility bypasses: enforce `SpendLimit::Capped` (`task`/`day`/`month`) caps, derive/validate `upper_bound_pico_usd` from verified pricing quotes, reject `upper == 0` for `BilledUsage`, re-check entitlement & promotion in `route_eligibility`, add pricing staleness TTL in `free_eligibility`, and stop trusting raw `free`/`account_authorized` booleans in `route_policy`/`route_preference`. | `[MODIFY]` [spend_authorization.rs](../crates/intelligence/src/spend_authorization.rs), [route_eligibility.rs](../crates/intelligence/src/route_eligibility.rs), [route_policy.rs](../crates/intelligence/src/route_policy.rs), [free_eligibility.rs](../crates/intelligence/src/free_eligibility.rs), [capability_probe.rs](../crates/intelligence/src/capability_probe.rs) | `cargo +1.89.0 test -p arma-intelligence --test spend_authorization --test route_eligibility --test route_policy --test free_eligibility` | **`Gemini 4 Neon (Medium)`** |
 | ✅ **1.13** | Fix safety-gate bypasses in `uncertainty.rs` (remove `"please delete"` universal auth bypass), `contract_validate.rs` (require authenticated `UserAmendment` origin before dropping requirements), and `tool_select.rs` (prevent unavailable permission/cost-violating tools from triggering fallbacks + verify MCP schema digests). | `[MODIFY]` [uncertainty.rs](../crates/intelligence/src/uncertainty.rs), [contract_validate.rs](../crates/intelligence/src/contract_validate.rs), [tool_select.rs](../crates/intelligence/src/tool_select.rs) | `cargo +1.89.0 test -p arma-intelligence --test uncertainty --test contract_validate --test tool_select` | **`Gemini 4 Neon (Medium)`** |
 | ✅ **1.14** | Fix domain security/authorization flaws: reject path traversal in `council_output::validate_writes`, require `AgentCapability::Act` in `collaborative_merge::submit`, trim subjects & isolate cross-project consent in `learning_boundary`, eliminate shell interpolation injection in `learning_metrics::rollback_command`, exclude skipped/revoked transforms & verify exact transform output in `token_policy_selector`, and stop unauthorized read/write execution & fail-open `'t' > 'f'` grant tie-breaker + zero-TTL/`memo-1` bugs in `read_coalescing`. | `[MODIFY]` [council_output.rs](../crates/domain/src/council_output.rs), [collaborative_merge.rs](../crates/domain/src/collaborative_merge.rs), [learning_boundary.rs](../crates/domain/src/learning_boundary.rs), [learning_metrics.rs](../crates/domain/src/learning_metrics.rs), [token_policy_selector.rs](../crates/domain/src/token_policy_selector.rs), [read_coalescing.rs](../crates/domain/src/read_coalescing.rs) | `cargo +1.89.0 test -p arma-domain --test council_output --test coordinator --test learning_boundary --test learning_metrics --test token_policy_selector --test read_coalescing` | **`Gemini 4 Neon (High)`** |
-| **1.15** | Remove all 109 `#[cfg(target_os = "macos")]` test gates across `crates/engine/tests/` and `crates/runtime/tests/` now that the Linux sandbox backend is operational, and verify every execution/recovery/gate test passes on Linux. | `[MODIFY]` `crates/engine/tests/{execution_gate,graph,iterative,solo,recovery}.rs`, `crates/runtime/tests/{sandbox,worktrees}.rs` | `cargo +1.89.0 test -p arma-runtime -p arma-engine --all-features --locked` | **`Gemini 4 Helium (High)`** |
+| ✅ **1.15** | Remove all 109 `#[cfg(target_os = "macos")]` test gates across `crates/engine/tests/` and `crates/runtime/tests/` now that the Linux sandbox backend is operational, and verify every execution/recovery/gate test passes on Linux. | `[MODIFY]` `crates/engine/tests/{execution_gate,graph,iterative,solo,recovery}.rs`, `crates/runtime/tests/{sandbox,worktrees}.rs` | `cargo +1.89.0 test -p arma-runtime -p arma-engine --all-features --locked` | **`Gemini 4 Helium (High)`** |
 
 ---
 
