@@ -1413,19 +1413,21 @@ fn billed_zero_price_requires_opt_in_and_attempted_spend_is_cached() {
     );
 
     let mut probes = CapabilityProbes::with_funds(policy(3, 60), ProbeFunds::budgeted_opt_in(0));
-    script.demonstrate_all();
-    let billed_report = probes
-        .probe(
-            &billed,
-            ProbeContext {
-                catalog: catalog(&history, &scope, &registry, stamp(&clock)),
-                inputs: Some(&billed_inputs),
-            },
-            &mut script,
-        )
-        .unwrap();
-    assert_eq!(billed_report.samples_sent, 3);
+    assert_eq!(
+        probes
+            .probe(
+                &billed,
+                ProbeContext {
+                    catalog: catalog(&history, &scope, &registry, stamp(&clock)),
+                    inputs: Some(&billed_inputs),
+                },
+                &mut script,
+            )
+            .unwrap_err(),
+        ProbeError::Denied(ProbeDenial::NotAuthorized(FreeDenial::BilledUsage))
+    );
     assert_eq!(probes.funds().remaining_pico_usd(), Some(0));
+    assert!(script.calls.is_empty());
 
     let per_sample = 64 * 10 + 32 * 20 + 5;
     let mut probes =
@@ -1464,7 +1466,7 @@ fn billed_zero_price_requires_opt_in_and_attempted_spend_is_cached() {
         .unwrap();
     assert_eq!(cached.cache, CacheUse::Cached);
     assert_eq!(cached.samples_sent, 0);
-    assert_eq!(script.calls.len(), 4);
+    assert_eq!(script.calls.len(), 1);
     assert_eq!(
         probes.funds().remaining_pico_usd(),
         Some(per_sample * 3 - per_sample)

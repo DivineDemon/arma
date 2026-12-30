@@ -68,6 +68,13 @@ pub struct FreeInputs {
     pub free_label: Option<String>,
 }
 
+/// Maximum age of provider-reported pricing evidence accepted by a decision.
+///
+/// Matches the default catalog refresh interval. Older price evidence is
+/// treated as unknown and fails closed rather than authorizing spend or
+/// allowance against a stale rate.
+pub const PRICING_STALE_AFTER_MS: u64 = 15 * 60 * 1000;
+
 /// Why free-only admission rejected the route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FreeDenial {
@@ -318,7 +325,7 @@ fn price_denial(
         return Some(FreeDenial::UnknownPrice);
     };
     if pricing.provenance.source != EvidenceSource::ProviderReported
-        || pricing.provenance.observed_at > now
+        || !price_is_fresh(pricing.provenance.observed_at, now)
         || !valid_method(&pricing.provenance.method)
     {
         return Some(FreeDenial::UnknownPrice);
@@ -379,4 +386,56 @@ pub(crate) fn promotion_denial(promotion: &Promotion, now: UtcTimestamp) -> Opti
 
 fn valid_method(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+fn price_is_fresh(observed_at: UtcTimestamp, now: UtcTimestamp) -> bool {
+    if observed_at > now {
+        return false;
+    }
+    let age = now.unix_millis().saturating_sub(observed_at.unix_millis());
+    age <= i64::try_from(PRICING_STALE_AFTER_MS).unwrap_or(i64::MAX)
+}
+
+/// Derive a conservative pico-USD upper bound for a request envelope from
+/// verified pricing quotes.
+///
+/// Input and output token quotes are both required and each must appear once.
+/// Request charges are additive. Nonzero cache/image quotes cannot be bounded
+/// from a token envelope and fail closed. Overflow also fails closed.
+pub(crate) fn quote_upper_bound(
+    quotes: &[PriceQuote],
+    input_tokens: u64,
+    output_tokens: u64,
+) -> Option<u64> {
+    if quotes.is_empty() {
+        return None;
+    }
+    let mut input = None;
+    let mut output = None;
+    let mut request = 0_u64;
+    for quote in quotes {
+        match quote.unit {
+            PriceUnit::InputToken => {
+                if input.replace(quote.pico_usd).is_some() {
+                    return None;
+                }
+            }
+            PriceUnit::OutputToken => {
+                if output.replace(quote.pico_usd).is_some() {
+                    return None;
+                }
+            }
+            PriceUnit::Request => {
+                request = request.checked_add(quote.pico_usd)?;
+            }
+            PriceUnit::CacheReadToken | PriceUnit::CacheWriteToken | PriceUnit::Image => {
+                if quote.pico_usd != 0 {
+                    return None;
+                }
+            }
+        }
+    }
+    let input_cost = input?.checked_mul(input_tokens.max(1))?;
+    let output_cost = output?.checked_mul(output_tokens.max(1))?;
+    input_cost.checked_add(output_cost)?.checked_add(request)
 }

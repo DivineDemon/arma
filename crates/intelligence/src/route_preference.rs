@@ -182,12 +182,12 @@ pub fn prefer_route(
 
     let free: Vec<ScoreCandidate> = meeting
         .iter()
-        .filter(|candidate| candidate.free)
+        .filter(|candidate| is_free_candidate(candidate))
         .map(|candidate| (*candidate).clone())
         .collect();
     let paid: Vec<ScoreCandidate> = meeting
         .iter()
-        .filter(|candidate| !candidate.free)
+        .filter(|candidate| !is_free_candidate(candidate))
         .map(|candidate| (*candidate).clone())
         .collect();
 
@@ -254,6 +254,11 @@ pub fn prefer_route(
 
     reasons.push("no affordable paid candidate remains".into());
     PreferenceDecision::NoneAvailable { reasons }
+}
+
+/// A free flag without an independently known zero cost is treated as paid.
+fn is_free_candidate(candidate: &ScoreCandidate) -> bool {
+    candidate.free && candidate.known_pico_usd == Some(0)
 }
 
 fn paid_fits(candidate: &ScoreCandidate, ceiling: u64, reasons: &mut Vec<String>) -> bool {

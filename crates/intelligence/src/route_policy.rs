@@ -8,12 +8,15 @@
 use std::collections::BTreeSet;
 
 use arma_domain::{
-    Capability, Modality, ModelCompatibilityError, ModelDescriptor, ModelRequirements, ModelRoute,
-    ProviderAccountId, ProviderId, Role, RolePolicy, SpendLimit, UtcTimestamp,
+    Capability, EvidenceSource, Modality, ModelCompatibilityError, ModelDescriptor,
+    ModelRequirements, ModelRoute, PriceQuote, ProviderAccountId, ProviderId, Role, RolePolicy,
+    SpendLimit, UtcTimestamp,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::RiskLevel;
+use crate::free_eligibility::quote_upper_bound;
+use crate::spend_authorization::capped_remaining_pico_usd;
 
 /// What the router optimizes among routes that already passed hard constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,7 +297,7 @@ fn check_candidate(
         });
     }
 
-    check_spend(constraints.spend, candidate)?;
+    check_spend(constraints.spend, candidate, &requirements)?;
 
     if constraints.health.reject_blocked && candidate.health_blocked {
         return Err(HardConstraintDenial::HealthBlocked);
@@ -321,13 +324,59 @@ fn check_candidate(
     Ok(())
 }
 
+enum DescriptorPricing<'a> {
+    Absent,
+    Verified(&'a [PriceQuote]),
+    Unverified,
+}
+
+fn pricing_provenance_verified(candidate: &RouteCandidate) -> bool {
+    match &candidate.descriptor.provenance {
+        Some(provenance) => {
+            provenance.source == EvidenceSource::ProviderReported
+                && !provenance.method.trim().is_empty()
+                && !provenance.method.chars().any(char::is_control)
+        }
+        None => true,
+    }
+}
+
+fn descriptor_pricing(candidate: &RouteCandidate) -> DescriptorPricing<'_> {
+    let Some(prices) = candidate.descriptor.prices.as_deref() else {
+        return DescriptorPricing::Absent;
+    };
+    if !pricing_provenance_verified(candidate) {
+        return DescriptorPricing::Unverified;
+    }
+    DescriptorPricing::Verified(prices)
+}
+
+/// A route is free only when every independent price signal agrees that it
+/// costs nothing. A raw `free` flag or zero cost alone is not trusted.
+fn candidate_is_free(candidate: &RouteCandidate) -> bool {
+    if !candidate.free
+        || candidate.known_pico_usd != Some(0)
+        || !matches!(candidate.upper_bound_pico_usd, None | Some(0))
+        || !pricing_provenance_verified(candidate)
+    {
+        return false;
+    }
+    match descriptor_pricing(candidate) {
+        DescriptorPricing::Absent => true,
+        DescriptorPricing::Verified(prices) => quote_upper_bound(prices, 1, 1) == Some(0),
+        DescriptorPricing::Unverified => false,
+    }
+}
+
 fn check_spend(
     spend: SpendConstraint,
     candidate: &RouteCandidate,
+    requirements: &ModelRequirements,
 ) -> Result<(), HardConstraintDenial> {
+    let free = candidate_is_free(candidate);
     match spend.spend {
         SpendLimit::FreeOnly => {
-            if candidate.free {
+            if free {
                 Ok(())
             } else {
                 Err(HardConstraintDenial::Spend {
@@ -336,19 +385,54 @@ fn check_spend(
             }
         }
         SpendLimit::Capped { .. } => {
-            if candidate.free {
+            if free {
                 return Ok(());
             }
-            let Some(bound) = candidate.upper_bound_pico_usd else {
+            let supplied = candidate.upper_bound_pico_usd;
+            if supplied == Some(0) {
                 return Err(HardConstraintDenial::Spend {
-                    detail: "payable route missing verified upper bound".into(),
+                    detail: "zero upper bound cannot authorize payable or billed spend".into(),
                 });
+            }
+            let derived = match descriptor_pricing(candidate) {
+                DescriptorPricing::Absent => None,
+                DescriptorPricing::Verified(prices) => Some(
+                    quote_upper_bound(
+                        prices,
+                        requirements.input_tokens,
+                        requirements.output_tokens,
+                    )
+                    .ok_or_else(|| HardConstraintDenial::Spend {
+                        detail: "pricing quotes cannot bound this request".into(),
+                    })?,
+                ),
+                DescriptorPricing::Unverified => {
+                    return Err(HardConstraintDenial::Spend {
+                        detail: "pricing evidence is not provider-reported".into(),
+                    });
+                }
             };
-            if bound > spend.remaining_pico_usd {
+            let required = match (supplied, derived) {
+                (Some(supplied), Some(derived)) => supplied.max(derived),
+                (Some(supplied), None) => supplied,
+                (None, Some(derived)) => derived,
+                (None, None) => {
+                    return Err(HardConstraintDenial::Spend {
+                        detail: "payable route missing verified upper bound".into(),
+                    });
+                }
+            };
+            if required == 0 {
+                return Err(HardConstraintDenial::Spend {
+                    detail: "verified zero upper bound cannot authorize payable or billed spend"
+                        .into(),
+                });
+            }
+            let remaining = capped_remaining_pico_usd(spend.spend, spend.remaining_pico_usd);
+            if required > remaining {
                 return Err(HardConstraintDenial::Spend {
                     detail: format!(
-                        "upper bound {bound} exceeds remaining pico-USD {}",
-                        spend.remaining_pico_usd
+                        "upper bound {required} exceeds remaining pico-USD {remaining}"
                     ),
                 });
             }
@@ -375,14 +459,14 @@ pub fn rank_eligible(
             ranked.sort_by(|left, right| {
                 let left_c = &left.candidate;
                 let right_c = &right.candidate;
-                right_c.free.cmp(&left_c.free).then_with(|| {
-                    match (left_c.known_pico_usd, right_c.known_pico_usd) {
+                candidate_is_free(right_c)
+                    .cmp(&candidate_is_free(left_c))
+                    .then_with(|| match (left_c.known_pico_usd, right_c.known_pico_usd) {
                         (Some(a), Some(b)) => a.cmp(&b),
                         (Some(_), None) => std::cmp::Ordering::Less,
                         (None, Some(_)) => std::cmp::Ordering::Greater,
                         (None, None) => std::cmp::Ordering::Equal,
-                    }
-                })
+                    })
             });
         }
     }

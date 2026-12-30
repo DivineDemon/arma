@@ -233,3 +233,69 @@ fn quality_floor_never_waived_for_cheaper_free_route() {
         }
     ));
 }
+
+#[test]
+fn raw_free_flag_with_nonzero_known_cost_is_treated_as_paid() {
+    let gold = load();
+    let policy = PreferencePolicy {
+        quality_floor: QualityFloor {
+            min_risk: RiskLevel::Low,
+        },
+        premium_reserve_pico_usd: 250_000,
+        remaining_spend_pico_usd: 1_000_000,
+        priors: Default::default(),
+    };
+    let spoofed = candidate(
+        "spoofed-free",
+        gold.low_risk_features.clone(),
+        RiskLevel::Low,
+        true,
+        Some(1_000),
+    );
+    let genuine = candidate(
+        "genuine-free",
+        gold.low_risk_features.clone(),
+        RiskLevel::Low,
+        true,
+        Some(0),
+    );
+    let decision = prefer_route(&policy, &[spoofed.clone(), genuine]);
+    assert_eq!(decision.selected_id(), Some("genuine-free"));
+    assert!(matches!(
+        decision,
+        PreferenceDecision::Selected {
+            path: PreferencePath::FreeFirst,
+            ..
+        }
+    ));
+
+    let decision = prefer_route(&policy, &[spoofed]);
+    assert_eq!(decision.selected_id(), Some("spoofed-free"));
+    assert!(matches!(
+        decision,
+        PreferenceDecision::Selected {
+            path: PreferencePath::DiscretionaryPaid,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn raw_free_flag_with_unknown_cost_is_not_usable_as_free() {
+    let gold = load();
+    let policy = PreferencePolicy::with_defaults(
+        QualityFloor {
+            min_risk: RiskLevel::Low,
+        },
+        1_000_000,
+    );
+    let unknown = candidate(
+        "free-unknown-cost",
+        gold.low_risk_features,
+        RiskLevel::Low,
+        true,
+        None,
+    );
+    let decision = prefer_route(&policy, &[unknown]);
+    assert!(matches!(decision, PreferenceDecision::NoneAvailable { .. }));
+}

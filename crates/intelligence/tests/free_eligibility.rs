@@ -563,3 +563,21 @@ fn free_admission_requires_provider_evidence_available_at_decision_time() {
         );
     }
 }
+
+#[test]
+fn stale_pricing_evidence_is_treated_as_unknown() {
+    let prices = arma_intelligence::Annotated {
+        value: Some(zero_token_prices()),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    };
+    let claim = inputs(included("allowance"), Promotion::None, Some("free"));
+    let ttl = i64::try_from(arma_intelligence::PRICING_STALE_AFTER_MS).unwrap();
+    assert_eq!(
+        classify_free(Some(&prices), Some(&claim), at(10 + ttl)).denial,
+        None
+    );
+    assert_eq!(
+        classify_free(Some(&prices), Some(&claim), at(11 + ttl)).denial,
+        Some(FreeDenial::UnknownPrice)
+    );
+}

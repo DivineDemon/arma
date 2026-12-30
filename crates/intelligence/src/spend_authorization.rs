@@ -8,7 +8,7 @@
 use arma_domain::{PriceQuote, SpendLimit, UtcTimestamp};
 
 use crate::free_eligibility::{
-    FreeDenial, FreeInputs, classify_free, entitlement_denial, promotion_denial,
+    FreeDenial, FreeInputs, classify_free, entitlement_denial, promotion_denial, quote_upper_bound,
 };
 use crate::identity::Annotated;
 
@@ -121,23 +121,52 @@ pub fn authorize_dispatch_spend(
             }
             let upper =
                 upper_bound_pico_usd.ok_or(SpendAuthDenial::UnknownUpperBound { purpose })?;
-            if cause == FreeDenial::PayablePrice && upper == 0 {
-                // A verified zero bound with a payable catalog quote is incoherent.
+            if upper == 0 {
+                // A zero bound cannot authorize either payable price quotes or
+                // billed API usage whose invoiced cost is unknown.
+                return Err(SpendAuthDenial::Classification(cause));
+            }
+            // Validate the caller-supplied bound against the verified quote:
+            // at minimum one input and one output token must be covered, plus
+            // any request charge. Unmodeled nonzero units fail closed.
+            let verified_floor = pricing
+                .and_then(|pricing| pricing.value.as_deref())
+                .and_then(|quotes| quote_upper_bound(quotes, 1, 1))
+                .ok_or(SpendAuthDenial::Classification(FreeDenial::UnknownPrice))?;
+            let required = upper.max(verified_floor);
+            if cause == FreeDenial::PayablePrice && required == 0 {
                 return Err(SpendAuthDenial::Classification(FreeDenial::PayablePrice));
             }
-            if upper > remaining_pico_usd {
+            let remaining = capped_remaining_pico_usd(spend, remaining_pico_usd);
+            if required > remaining {
                 return Err(SpendAuthDenial::CapExceeded {
-                    required_pico_usd: upper,
-                    remaining_pico_usd,
+                    required_pico_usd: required,
+                    remaining_pico_usd: remaining,
                     purpose,
                 });
             }
             Ok(SpendAuthorization {
                 channel: SpendChannel::ApiSpend {
-                    upper_bound_pico_usd: upper,
+                    upper_bound_pico_usd: required,
                 },
                 purpose,
             })
         }
+    }
+}
+
+/// The strictest remaining allowance is bounded by every configured cap, so a
+/// caller-supplied remaining figure can never widen `task`/`day`/`month`.
+pub(crate) fn capped_remaining_pico_usd(spend: SpendLimit, remaining_pico_usd: u64) -> u64 {
+    match spend {
+        SpendLimit::FreeOnly => 0,
+        SpendLimit::Capped {
+            task_pico_usd,
+            utc_day_pico_usd,
+            utc_month_per_account_pico_usd,
+        } => remaining_pico_usd
+            .min(task_pico_usd.get())
+            .min(utc_day_pico_usd.get())
+            .min(utc_month_per_account_pico_usd.get()),
     }
 }

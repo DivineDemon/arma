@@ -472,7 +472,9 @@ impl CapabilityProbes {
             }));
         }
         let per_sample = match denial {
-            FreeDenial::BilledUsage => 0,
+            FreeDenial::BilledUsage => {
+                return Err(ProbeError::Denied(ProbeDenial::NotAuthorized(denial)));
+            }
             FreeDenial::PayablePrice => sample_price(quotes, self.policy)?,
             FreeDenial::UnknownPrice
             | FreeDenial::MissingEntitlement
@@ -482,6 +484,9 @@ impl CapabilityProbes {
                 return Err(ProbeError::Denied(ProbeDenial::NotAuthorized(denial)));
             }
         };
+        if per_sample == 0 {
+            return Err(ProbeError::Denied(ProbeDenial::NotAuthorized(denial)));
+        }
         let total = per_sample
             .checked_mul(u64::from(samples))
             .ok_or(ProbeError::Denied(ProbeDenial::CostOverflow))?;

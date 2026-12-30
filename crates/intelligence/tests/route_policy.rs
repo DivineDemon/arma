@@ -4,14 +4,15 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use arma_domain::{
-    Capability, ModelDescriptor, ModelId, ModelRoute, ProviderAccountId, ProviderId, Role,
-    RoleBudget, RolePolicy, SpendLimit,
+    Capability, EvidenceSource, ModelDescriptor, ModelId, ModelRoute, PriceQuote, PriceUnit,
+    Provenance, ProviderAccountId, ProviderId, Role, RoleBudget, RolePolicy, SpendLimit,
+    UtcTimestamp,
 };
 use arma_intelligence::{
-    AccountAuthorization, DataPolicy, DeadlineConstraint, FitConstraints, HardConstraintDenial,
-    HardConstraints, HealthConstraint, ModelRequirementsView, QualityFloor, RiskLevel,
-    RouteCandidate, RoutingObjective, SpendConstraint, apply_hard_constraints, eligible_routes,
-    policy_version, rank_eligible, select_route,
+    AccountAuthorization, DataPolicy, DeadlineConstraint, EligibleRoute, FitConstraints,
+    HardConstraintDenial, HardConstraints, HealthConstraint, ModelRequirementsView, QualityFloor,
+    RiskLevel, RouteCandidate, RoutingObjective, SpendConstraint, apply_hard_constraints,
+    eligible_routes, policy_version, rank_eligible, select_route,
 };
 
 fn account(n: u8) -> ProviderAccountId {
@@ -322,4 +323,300 @@ fn fit_constraints_reject_insufficient_context_before_price_ranking() {
         .route,
         wide
     );
+}
+
+fn quote(unit: PriceUnit, pico_usd: u64) -> PriceQuote {
+    PriceQuote { unit, pico_usd }
+}
+
+fn with_prices(
+    mut candidate: RouteCandidate,
+    prices: Option<Vec<PriceQuote>>,
+    provenance: Option<Provenance>,
+) -> RouteCandidate {
+    candidate.descriptor.prices = prices;
+    candidate.descriptor.provenance = provenance;
+    candidate
+}
+
+fn capped_constraints(
+    accounts: BTreeSet<ProviderAccountId>,
+    task: u64,
+    day: u64,
+    month: u64,
+    remaining: u64,
+) -> HardConstraints {
+    let mut constraints = base_constraints(accounts);
+    constraints.quality_floor.min_risk = RiskLevel::Low;
+    constraints.spend = SpendConstraint {
+        spend: SpendLimit::Capped {
+            task_pico_usd: NonZeroU64::new(task).unwrap(),
+            utc_day_pico_usd: NonZeroU64::new(day).unwrap(),
+            utc_month_per_account_pico_usd: NonZeroU64::new(month).unwrap(),
+        },
+        remaining_pico_usd: remaining,
+    };
+    constraints
+}
+
+fn zero_quotes() -> Vec<PriceQuote> {
+    vec![
+        quote(PriceUnit::InputToken, 0),
+        quote(PriceUnit::OutputToken, 0),
+    ]
+}
+
+#[test]
+fn raw_free_flag_requires_consistent_zero_pricing_evidence() {
+    let spoof = route("spoof", 12, "spoof/free");
+    let constraints = capped_constraints(
+        BTreeSet::from([spoof.account_id]),
+        100_000,
+        100_000,
+        100_000,
+        100_000,
+    );
+
+    let inconsistent = with_prices(
+        capable(spoof.clone(), RiskLevel::Low, 0, true),
+        Some(vec![
+            quote(PriceUnit::InputToken, 1),
+            quote(PriceUnit::OutputToken, 1),
+        ]),
+        None,
+    );
+    let verdicts = apply_hard_constraints(&constraints, std::slice::from_ref(&inconsistent));
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let mut free_only = constraints.clone();
+    free_only.spend.spend = SpendLimit::FreeOnly;
+    free_only.spend.remaining_pico_usd = 0;
+    let verdicts = apply_hard_constraints(&free_only, std::slice::from_ref(&inconsistent));
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let unverified = with_prices(
+        capable(spoof.clone(), RiskLevel::Low, 0, true),
+        Some(zero_quotes()),
+        Some(Provenance {
+            source: EvidenceSource::LocallyDerived,
+            method: "guess".into(),
+            observed_at: UtcTimestamp::from_unix_millis(10),
+        }),
+    );
+    let verdicts = apply_hard_constraints(&constraints, &[unverified]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let genuine = with_prices(
+        capable(spoof, RiskLevel::Low, 0, true),
+        Some(zero_quotes()),
+        Some(Provenance {
+            source: EvidenceSource::ProviderReported,
+            method: "endpoints".into(),
+            observed_at: UtcTimestamp::from_unix_millis(10),
+        }),
+    );
+    let verdicts = apply_hard_constraints(&constraints, std::slice::from_ref(&genuine));
+    assert!(verdicts[0].outcome.is_ok());
+    let verdicts = apply_hard_constraints(&free_only, &[genuine]);
+    assert!(verdicts[0].outcome.is_ok());
+}
+
+#[test]
+fn upper_bound_is_derived_from_descriptor_prices_and_validated() {
+    let paid = route("priced", 13, "priced/paid");
+    let accounts = BTreeSet::from([paid.account_id]);
+    let prices = vec![
+        quote(PriceUnit::InputToken, 2),
+        quote(PriceUnit::OutputToken, 4),
+    ];
+    // Requirements are 1000 input / 500 output => derived bound 4000.
+    let mut candidate = with_prices(
+        capable(paid.clone(), RiskLevel::Low, 100, false),
+        Some(prices.clone()),
+        None,
+    );
+    candidate.upper_bound_pico_usd = Some(1);
+
+    let strict = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 3_999);
+    let verdicts = apply_hard_constraints(&strict, std::slice::from_ref(&candidate));
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let exact = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 4_000);
+    let verdicts = apply_hard_constraints(&exact, std::slice::from_ref(&candidate));
+    assert!(verdicts[0].outcome.is_ok());
+
+    let mut missing = candidate.clone();
+    missing.upper_bound_pico_usd = None;
+    let verdicts = apply_hard_constraints(&exact, &[missing]);
+    assert!(verdicts[0].outcome.is_ok());
+
+    let with_request = vec![
+        quote(PriceUnit::InputToken, 2),
+        quote(PriceUnit::OutputToken, 4),
+        quote(PriceUnit::Request, 50),
+    ];
+    let request_candidate = with_prices(
+        capable(paid.clone(), RiskLevel::Low, 100, false),
+        Some(with_request),
+        None,
+    );
+    let short = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 4_049);
+    let verdicts = apply_hard_constraints(&short, std::slice::from_ref(&request_candidate));
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+    let enough = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 4_050);
+    let verdicts = apply_hard_constraints(&enough, &[request_candidate]);
+    assert!(verdicts[0].outcome.is_ok());
+
+    let unmodeled = with_prices(
+        capable(paid.clone(), RiskLevel::Low, 100, false),
+        Some(vec![
+            quote(PriceUnit::InputToken, 2),
+            quote(PriceUnit::OutputToken, 4),
+            quote(PriceUnit::CacheReadToken, 1),
+        ]),
+        None,
+    );
+    let wide = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 100_000);
+    let verdicts = apply_hard_constraints(&wide, &[unmodeled]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let unverified = with_prices(
+        capable(paid, RiskLevel::Low, 100, false),
+        Some(prices),
+        Some(Provenance {
+            source: EvidenceSource::LocallyDerived,
+            method: "guess".into(),
+            observed_at: UtcTimestamp::from_unix_millis(10),
+        }),
+    );
+    let verdicts = apply_hard_constraints(&wide, &[unverified]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+}
+
+#[test]
+fn zero_bound_and_cap_ceilings_are_enforced() {
+    let paid = route("caps", 14, "caps/paid");
+    let accounts = BTreeSet::from([paid.account_id]);
+    let prices = vec![
+        quote(PriceUnit::InputToken, 1),
+        quote(PriceUnit::OutputToken, 2),
+    ];
+
+    let zero_bound = with_prices(
+        capable(paid.clone(), RiskLevel::Low, 0, false),
+        Some(prices.clone()),
+        None,
+    );
+    let wide = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 100_000);
+    let verdicts = apply_hard_constraints(&wide, &[zero_bound]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let mut derived_zero = with_prices(
+        capable(paid.clone(), RiskLevel::Low, 1_000, false),
+        Some(zero_quotes()),
+        None,
+    );
+    derived_zero.upper_bound_pico_usd = None;
+    let verdicts = apply_hard_constraints(&wide, &[derived_zero]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let candidate = with_prices(
+        capable(paid.clone(), RiskLevel::Low, 2_000, false),
+        Some(prices),
+        None,
+    );
+    for (task, day, month) in [
+        (1_999, 10_000, 10_000),
+        (10_000, 1_999, 10_000),
+        (10_000, 10_000, 1_999),
+    ] {
+        let constraints = capped_constraints(accounts.clone(), task, day, month, 100_000);
+        let verdicts = apply_hard_constraints(&constraints, std::slice::from_ref(&candidate));
+        assert!(
+            matches!(verdicts[0].outcome, Err(HardConstraintDenial::Spend { .. })),
+            "task={task} day={day} month={month}: {:?}",
+            verdicts[0].outcome
+        );
+    }
+    let exact = capped_constraints(accounts.clone(), 2_000, 10_000, 10_000, 100_000);
+    let verdicts = apply_hard_constraints(&exact, std::slice::from_ref(&candidate));
+    assert!(verdicts[0].outcome.is_ok());
+
+    let mut larger_bound = candidate;
+    larger_bound.upper_bound_pico_usd = Some(5_000);
+    let tighter = capped_constraints(accounts, 4_000, 10_000, 10_000, 100_000);
+    let verdicts = apply_hard_constraints(&tighter, &[larger_bound]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+}
+
+#[test]
+fn ranking_ignores_raw_free_flag_without_zero_cost_evidence() {
+    let spoof_route = route("rank-spoof", 15, "rank/spoof");
+    let paid_route = route("rank-paid", 16, "rank/paid");
+    let free_route = route("rank-free", 17, "rank/free");
+
+    let mut spoof = capable(spoof_route.clone(), RiskLevel::Low, 0, true);
+    spoof.known_pico_usd = Some(100);
+    let paid = capable(paid_route.clone(), RiskLevel::Low, 10, false);
+    let free = capable(free_route.clone(), RiskLevel::Low, 0, true);
+
+    let eligible: Vec<EligibleRoute> = [spoof, paid, free]
+        .into_iter()
+        .map(|candidate| EligibleRoute { candidate })
+        .collect();
+    let ranked = rank_eligible(RoutingObjective::CostEfficientAmongFeasible, &eligible);
+    let order: Vec<_> = ranked
+        .iter()
+        .map(|route| route.candidate.descriptor.route.clone())
+        .collect();
+    assert_eq!(order, vec![free_route, paid_route, spoof_route]);
+}
+
+#[test]
+fn account_authorization_requires_boolean_and_allowlist() {
+    let allowed = route("allowed", 18, "allowed/model");
+    let constraints = capped_constraints(
+        BTreeSet::from([allowed.account_id]),
+        100_000,
+        100_000,
+        100_000,
+        100_000,
+    );
+    let mut candidate = capable(allowed, RiskLevel::Low, 10, false);
+    candidate.account_authorized = false;
+    let verdicts = apply_hard_constraints(&constraints, &[candidate]);
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(HardConstraintDenial::AccountUnauthorized { .. })
+    ));
 }

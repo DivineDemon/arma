@@ -16,9 +16,11 @@ use crate::catalog_history::{
 use crate::catalog_refresh::CatalogScope;
 use crate::default_catalog_stale_after_ms;
 use crate::free_eligibility::{
-    FreeDenial, FreeInputs, FreeOnlyDecision, FreeOnlyDenial, decision_at,
+    FreeDenial, FreeInputs, FreeOnlyDecision, FreeOnlyDenial, admitted_price, decision_at,
+    entitlement_denial, promotion_denial, quote_upper_bound,
 };
 use crate::identity::{IdentityRegistry, RouteIdentity};
+use crate::spend_authorization::capped_remaining_pico_usd;
 
 /// Inputs for one eligibility pass over a candidate set.
 #[derive(Debug, Clone)]
@@ -191,21 +193,58 @@ fn evaluate_one(
             SpendLimit::Capped { .. },
             FreeOnlyDecision::Deny {
                 reason:
-                    FreeOnlyDenial::Classification(FreeDenial::PayablePrice)
-                    | FreeOnlyDenial::Classification(FreeDenial::BilledUsage),
+                    FreeOnlyDenial::Classification(FreeDenial::PayablePrice | FreeDenial::BilledUsage),
                 ..
             },
         ) => {
-            let Some(bound) = candidate.upper_bound_pico_usd else {
-                return Err(EligibilityDenial::Paid {
-                    detail: "payable route missing verified upper bound".into(),
-                });
+            // Opting into capped spend still requires independent account and
+            // promotional evidence, even though a payable or billed route
+            // cannot be admitted as subscription allowance.
+            let Some(inputs) = candidate.inputs.as_ref() else {
+                return Err(map_free_denial(FreeOnlyDenial::Classification(
+                    FreeDenial::MissingEntitlement,
+                )));
             };
-            if bound > filter.remaining_pico_usd {
+            if let Some(reason) = entitlement_denial(&inputs.entitlement, filter.now)
+                .filter(|reason| *reason != FreeDenial::BilledUsage)
+                .or_else(|| promotion_denial(&inputs.promotion, filter.now))
+            {
+                return Err(map_free_denial(FreeOnlyDenial::Classification(reason)));
+            }
+            // The bound must be backed by the same admitted, verified price
+            // quotes this decision was classified from. A missing or
+            // understated caller bound is raised to the derived envelope.
+            let pricing = admitted_price(pin, registry, &candidate.route, filter.now)
+                .map_err(map_free_denial)?
+                .ok_or(EligibilityDenial::UnknownPrice)?;
+            let quotes = pricing
+                .value
+                .as_deref()
+                .ok_or(EligibilityDenial::UnknownPrice)?;
+            let derived = quote_upper_bound(
+                quotes,
+                filter.requirements.input_tokens,
+                filter.requirements.output_tokens,
+            )
+            .ok_or(EligibilityDenial::UnknownPrice)?;
+            let supplied =
+                candidate
+                    .upper_bound_pico_usd
+                    .ok_or_else(|| EligibilityDenial::Paid {
+                        detail: "payable route missing verified upper bound".into(),
+                    })?;
+            let required = supplied.max(derived);
+            if required == 0 {
+                return Err(EligibilityDenial::Paid {
+                    detail: "verified zero upper bound cannot authorize payable or billed spend"
+                        .into(),
+                });
+            }
+            let remaining = capped_remaining_pico_usd(filter.spend, filter.remaining_pico_usd);
+            if required > remaining {
                 return Err(EligibilityDenial::Paid {
                     detail: format!(
-                        "upper bound {bound} exceeds remaining pico-USD {}",
-                        filter.remaining_pico_usd
+                        "upper bound {required} exceeds remaining pico-USD {remaining}"
                     ),
                 });
             }

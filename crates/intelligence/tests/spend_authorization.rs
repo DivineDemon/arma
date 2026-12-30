@@ -64,6 +64,245 @@ fn purposes() -> [DispatchPurpose; 4] {
     ]
 }
 
+fn capped(task: u64, day: u64, month: u64) -> SpendLimit {
+    SpendLimit::Capped {
+        task_pico_usd: NonZeroU64::new(task).unwrap(),
+        utc_day_pico_usd: NonZeroU64::new(day).unwrap(),
+        utc_month_per_account_pico_usd: NonZeroU64::new(month).unwrap(),
+    }
+}
+
+fn payable_prices() -> Annotated<Vec<PriceQuote>> {
+    Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::OutputToken, 7),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    }
+}
+
+#[test]
+fn capped_spend_enforces_task_day_and_month_ceilings() {
+    let prices = payable_prices();
+    let inputs = billed();
+    for (task, day, month, expected_remaining) in [
+        (20, 1_000, 1_000, 20),
+        (1_000, 30, 1_000, 30),
+        (1_000, 1_000, 35, 35),
+        (100, 100, 100, 25),
+    ] {
+        let remaining = if expected_remaining == 25 { 25 } else { 10_000 };
+        let denial = authorize_dispatch_spend(
+            capped(task, day, month),
+            Some(&prices),
+            Some(&inputs),
+            Some(40),
+            remaining,
+            DispatchPurpose::Primary,
+            at(100),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                denial,
+                SpendAuthDenial::CapExceeded {
+                    required_pico_usd: 40,
+                    remaining_pico_usd,
+                    purpose: DispatchPurpose::Primary,
+                } if remaining_pico_usd == expected_remaining
+            ),
+            "task={task} day={day} month={month} remaining={remaining}: {denial:?}"
+        );
+    }
+
+    let exact = authorize_dispatch_spend(
+        capped(40, 100, 100),
+        Some(&prices),
+        Some(&inputs),
+        Some(40),
+        1_000,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap();
+    assert_eq!(
+        exact.channel,
+        SpendChannel::ApiSpend {
+            upper_bound_pico_usd: 40
+        }
+    );
+}
+
+#[test]
+fn zero_upper_bound_is_rejected_for_billed_and_payable_spend() {
+    let zero = zero_prices();
+    let denial = authorize_dispatch_spend(
+        capped(1_000, 1_000, 1_000),
+        Some(&zero),
+        Some(&billed()),
+        Some(0),
+        1_000,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::Classification(FreeDenial::BilledUsage)
+    );
+
+    let payable = payable_prices();
+    let denial = authorize_dispatch_spend(
+        capped(1_000, 1_000, 1_000),
+        Some(&payable),
+        Some(&billed()),
+        Some(0),
+        1_000,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::Classification(FreeDenial::PayablePrice)
+    );
+}
+
+#[test]
+fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail_closed() {
+    let payable = payable_prices();
+    let inputs = billed();
+    // Input 5 + output 7 at the 1x1 token floor = 12.
+    let denial = authorize_dispatch_spend(
+        capped(100, 100, 100),
+        Some(&payable),
+        Some(&inputs),
+        Some(1),
+        11,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::CapExceeded {
+            required_pico_usd: 12,
+            remaining_pico_usd: 11,
+            purpose: DispatchPurpose::Primary,
+        }
+    );
+    let ok = authorize_dispatch_spend(
+        capped(100, 100, 100),
+        Some(&payable),
+        Some(&inputs),
+        Some(1),
+        12,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap();
+    assert_eq!(
+        ok.channel,
+        SpendChannel::ApiSpend {
+            upper_bound_pico_usd: 12
+        }
+    );
+
+    let with_request = Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::OutputToken, 7),
+            quote(PriceUnit::Request, 5),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    };
+    let denial = authorize_dispatch_spend(
+        capped(100, 100, 100),
+        Some(&with_request),
+        Some(&inputs),
+        Some(1),
+        16,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::CapExceeded {
+            required_pico_usd: 17,
+            remaining_pico_usd: 16,
+            purpose: DispatchPurpose::Primary,
+        }
+    );
+
+    let unmodeled = Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::OutputToken, 7),
+            quote(PriceUnit::CacheReadToken, 3),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    };
+    let denial = authorize_dispatch_spend(
+        capped(10_000, 10_000, 10_000),
+        Some(&unmodeled),
+        Some(&inputs),
+        Some(40),
+        1_000,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::Classification(FreeDenial::UnknownPrice)
+    );
+
+    let duplicate = Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::OutputToken, 7),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    };
+    let denial = authorize_dispatch_spend(
+        capped(10_000, 10_000, 10_000),
+        Some(&duplicate),
+        Some(&inputs),
+        Some(40),
+        1_000,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::Classification(FreeDenial::UnknownPrice)
+    );
+}
+
+#[test]
+fn stale_pricing_evidence_fails_closed_in_capped_mode() {
+    let prices = payable_prices();
+    let ttl = i64::try_from(arma_intelligence::PRICING_STALE_AFTER_MS).unwrap();
+    let denial = authorize_dispatch_spend(
+        capped(10_000, 10_000, 10_000),
+        Some(&prices),
+        Some(&billed()),
+        Some(40),
+        1_000,
+        DispatchPurpose::Primary,
+        at(11 + ttl),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::Classification(FreeDenial::UnknownPrice)
+    );
+}
+
 #[test]
 fn zero_spend_admits_subscription_allowance_for_every_purpose() {
     let prices = zero_prices();

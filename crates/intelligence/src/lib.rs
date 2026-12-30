@@ -123,8 +123,8 @@ pub use formal_verification_skill::{
 };
 pub use free_eligibility::{
     AccountEntitlement, EntitlementKind, FreeClassification, FreeDenial, FreeInputs,
-    FreeOnlyDecision, FreeOnlyDenial, Promotion, admit_free_only, classify_free,
-    free_only_fallbacks,
+    FreeOnlyDecision, FreeOnlyDenial, PRICING_STALE_AFTER_MS, Promotion, admit_free_only,
+    classify_free, free_only_fallbacks,
 };
 pub use graph_plan::{
     ATTEMPTS_PER_UNIT, DecompositionDecision, DecompositionReason, GraphCoverage, GraphPlan,

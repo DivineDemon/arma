@@ -10,9 +10,9 @@ use arma_domain::{
 };
 use arma_intelligence::{
     AccountEntitlement, CatalogHistory, CatalogRevision, CatalogScope, DispatchDenial, Eligibility,
-    EligibilityCandidate, EligibilityDenial, EligibilityFilter, EntitlementKind, Fact, FreeInputs,
-    IdentityRegistry, Promotion, PublishOutcome, RouteIdentity, RouteObservation, UpstreamId,
-    eligible_live_routes, filter_live_routes,
+    EligibilityCandidate, EligibilityDenial, EligibilityFilter, EntitlementKind, Fact, FreeDenial,
+    FreeInputs, FreeOnlyDenial, IdentityRegistry, Promotion, PublishOutcome, RouteIdentity,
+    RouteObservation, UpstreamId, eligible_live_routes, filter_live_routes,
 };
 
 fn at(millis: i64) -> UtcTimestamp {
@@ -189,6 +189,48 @@ fn candidate(route: RouteIdentity, inputs: FreeInputs) -> EligibilityCandidate {
         inputs: Some(inputs),
         upper_bound_pico_usd: None,
     }
+}
+
+fn candidate_with_bound(
+    route: RouteIdentity,
+    inputs: Option<FreeInputs>,
+    upper_bound_pico_usd: Option<u64>,
+) -> EligibilityCandidate {
+    EligibilityCandidate {
+        route,
+        inputs,
+        upper_bound_pico_usd,
+    }
+}
+
+fn capped_limit(task: u64, day: u64, month: u64) -> SpendLimit {
+    SpendLimit::Capped {
+        task_pico_usd: NonZeroU64::new(task).unwrap(),
+        utc_day_pico_usd: NonZeroU64::new(day).unwrap(),
+        utc_month_per_account_pico_usd: NonZeroU64::new(month).unwrap(),
+    }
+}
+
+fn filter_capped(now: UtcTimestamp, remaining: u64, spend: SpendLimit) -> EligibilityFilter {
+    let mut filter = filter_free(now);
+    filter.spend = spend;
+    filter.remaining_pico_usd = remaining;
+    filter
+}
+
+fn listed_paid_descriptor(
+    route: &RouteIdentity,
+    prices: Vec<PriceQuote>,
+    observed_at: i64,
+) -> ModelDescriptor {
+    descriptor(
+        route,
+        Some(ModelAvailability::Listed),
+        Some(prices),
+        Some(8_000),
+        Some(vec![Capability::StructuredOutput]),
+        Some(observed_at),
+    )
 }
 
 #[test]
@@ -380,4 +422,411 @@ fn unknown_price_and_quota_exhaustion_fail_closed() {
         verdicts[0].outcome,
         Err(EligibilityDenial::QuotaExhausted)
     ));
+}
+
+#[test]
+fn capped_payable_routes_recheck_entitlement_and_promotion() {
+    let now = at(100_000);
+    let paid = identity("author/paid-capped", "1");
+    let (history, scope) = publish(vec![listed_paid_descriptor(&paid, paid_prices(), 90_000)]);
+    let mut registry = IdentityRegistry::default();
+    record(&mut registry, paid.clone(), paid_prices());
+    let filter = filter_capped(now, 100_000, capped_limit(100_000, 100_000, 100_000));
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(paid.clone(), None, Some(2_000))],
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Registry(FreeOnlyDenial::Classification(
+            FreeDenial::MissingEntitlement
+        )))
+    );
+
+    let missing = FreeInputs {
+        entitlement: AccountEntitlement::Missing,
+        promotion: Promotion::None,
+        free_label: None,
+    };
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            paid.clone(),
+            Some(missing),
+            Some(2_000),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Registry(FreeOnlyDenial::Classification(
+            FreeDenial::MissingEntitlement
+        )))
+    );
+
+    let unknown_entitlement = FreeInputs {
+        entitlement: AccountEntitlement::Observed {
+            kind: EntitlementKind::Unknown,
+            provenance: provenance(EvidenceSource::ProviderReported, "allowance", 20),
+        },
+        promotion: Promotion::None,
+        free_label: None,
+    };
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            paid.clone(),
+            Some(unknown_entitlement),
+            Some(2_000),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Registry(FreeOnlyDenial::Classification(
+            FreeDenial::UnknownEntitlement
+        )))
+    );
+
+    let expired_promotion = FreeInputs {
+        entitlement: included(),
+        promotion: Promotion::Until {
+            name: "launch".into(),
+            expires_at: at(90_000),
+        },
+        free_label: Some("free".into()),
+    };
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            paid.clone(),
+            Some(expired_promotion),
+            Some(2_000),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Registry(FreeOnlyDenial::Classification(
+            FreeDenial::ExpiredPromotion
+        )))
+    );
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            paid,
+            Some(billed_inputs()),
+            Some(2_000),
+        )],
+    )
+    .unwrap();
+    assert!(
+        verdicts[0].outcome.is_ok(),
+        "valid capped payable route rejected: {:?}",
+        verdicts[0].outcome
+    );
+}
+
+#[test]
+fn capped_bound_is_derived_from_verified_quotes_and_rejects_unbounded_pricing() {
+    let now = at(100_000);
+    let priced = identity("author/capped-derived", "1");
+    let cache = identity("author/capped-cache", "1");
+    let prices = vec![
+        quote(PriceUnit::InputToken, 2),
+        quote(PriceUnit::OutputToken, 3),
+    ];
+    let cache_prices = vec![
+        quote(PriceUnit::InputToken, 2),
+        quote(PriceUnit::OutputToken, 3),
+        quote(PriceUnit::CacheReadToken, 4),
+    ];
+    let (history, scope) = publish(vec![
+        listed_paid_descriptor(&priced, prices.clone(), 90_000),
+        listed_paid_descriptor(&cache, cache_prices.clone(), 90_000),
+    ]);
+    let mut registry = IdentityRegistry::default();
+    record(&mut registry, priced.clone(), prices);
+    record(&mut registry, cache.clone(), cache_prices);
+    let inputs = billed_inputs();
+
+    // requirements 1000 input + 500 output at 2/3 => derived bound 3500.
+    let strict = filter_capped(now, 3_499, capped_limit(100_000, 100_000, 100_000));
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &strict,
+        &[candidate_with_bound(
+            priced.clone(),
+            Some(inputs.clone()),
+            Some(1),
+        )],
+    )
+    .unwrap();
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Paid { .. })
+    ));
+
+    let exact = filter_capped(now, 3_500, capped_limit(100_000, 100_000, 100_000));
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &exact,
+        &[candidate_with_bound(
+            priced.clone(),
+            Some(inputs.clone()),
+            Some(1),
+        )],
+    )
+    .unwrap();
+    assert!(
+        verdicts[0].outcome.is_ok(),
+        "derived bound should fit exactly: {:?}",
+        verdicts[0].outcome
+    );
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &exact,
+        &[candidate_with_bound(
+            priced.clone(),
+            Some(inputs.clone()),
+            None,
+        )],
+    )
+    .unwrap();
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Paid { .. })
+    ));
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &exact,
+        &[candidate_with_bound(
+            priced.clone(),
+            Some(inputs.clone()),
+            Some(4_000),
+        )],
+    )
+    .unwrap();
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Paid { .. })
+    ));
+
+    let four_thousand = filter_capped(now, 4_000, capped_limit(100_000, 100_000, 100_000));
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &four_thousand,
+        &[candidate_with_bound(
+            priced,
+            Some(inputs.clone()),
+            Some(4_000),
+        )],
+    )
+    .unwrap();
+    assert!(verdicts[0].outcome.is_ok());
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &four_thousand,
+        &[candidate_with_bound(cache, Some(inputs), Some(4_000))],
+    )
+    .unwrap();
+    assert_eq!(verdicts[0].outcome, Err(EligibilityDenial::UnknownPrice));
+}
+
+#[test]
+fn capped_billed_usage_rejects_zero_upper_bound() {
+    let now = at(100_000);
+    let billed = identity("author/capped-billed", "1");
+    let (history, scope) = publish(vec![descriptor(
+        &billed,
+        Some(ModelAvailability::Listed),
+        Some(zero_prices()),
+        Some(8_000),
+        Some(vec![Capability::StructuredOutput]),
+        Some(90_000),
+    )]);
+    let mut registry = IdentityRegistry::default();
+    record(&mut registry, billed.clone(), zero_prices());
+    let filter = filter_capped(now, 10_000, capped_limit(10_000, 10_000, 10_000));
+    let inputs = billed_inputs();
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            billed.clone(),
+            Some(inputs.clone()),
+            Some(0),
+        )],
+    )
+    .unwrap();
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Paid { .. })
+    ));
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            billed.clone(),
+            Some(inputs.clone()),
+            None,
+        )],
+    )
+    .unwrap();
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Paid { .. })
+    ));
+
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(billed, Some(inputs), Some(500))],
+    )
+    .unwrap();
+    assert!(
+        verdicts[0].outcome.is_ok(),
+        "billed usage with positive bound should fit cap: {:?}",
+        verdicts[0].outcome
+    );
+}
+
+#[test]
+fn capped_route_eligibility_enforces_all_spend_ceilings() {
+    let now = at(100_000);
+    let paid = identity("author/capped-ceiling", "1");
+    let prices = vec![
+        quote(PriceUnit::InputToken, 1),
+        quote(PriceUnit::OutputToken, 2),
+    ];
+    let (history, scope) = publish(vec![listed_paid_descriptor(&paid, prices.clone(), 90_000)]);
+    let mut registry = IdentityRegistry::default();
+    record(&mut registry, paid.clone(), prices);
+    let inputs = billed_inputs();
+
+    for (task, day, month) in [
+        (1_999, 10_000, 10_000),
+        (10_000, 1_999, 10_000),
+        (10_000, 10_000, 1_999),
+    ] {
+        let filter = filter_capped(now, 100_000, capped_limit(task, day, month));
+        let verdicts = filter_live_routes(
+            &history,
+            &scope,
+            &registry,
+            &filter,
+            &[candidate_with_bound(
+                paid.clone(),
+                Some(inputs.clone()),
+                Some(2_000),
+            )],
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                &verdicts[0].outcome,
+                Err(EligibilityDenial::Paid { detail }) if detail.contains("1999")
+            ),
+            "task={task} day={day} month={month}: {:?}",
+            verdicts[0].outcome
+        );
+    }
+
+    let exact = filter_capped(now, 100_000, capped_limit(2_000, 10_000, 10_000));
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &exact,
+        &[candidate_with_bound(
+            paid.clone(),
+            Some(inputs.clone()),
+            Some(2_000),
+        )],
+    )
+    .unwrap();
+    assert!(verdicts[0].outcome.is_ok());
+
+    let tighter = filter_capped(now, 100_000, capped_limit(4_000, 10_000, 10_000));
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &tighter,
+        &[candidate_with_bound(paid, Some(inputs), Some(5_000))],
+    )
+    .unwrap();
+    assert!(matches!(
+        verdicts[0].outcome,
+        Err(EligibilityDenial::Paid { .. })
+    ));
+}
+
+#[test]
+fn capped_route_rejects_stale_pricing_evidence() {
+    let ttl = i64::try_from(arma_intelligence::PRICING_STALE_AFTER_MS).unwrap();
+    let now = at(11 + ttl);
+    let stale = identity("author/capped-stale", "1");
+    let (history, scope) = publish(vec![listed_paid_descriptor(
+        &stale,
+        paid_prices(),
+        10 + ttl,
+    )]);
+    let mut registry = IdentityRegistry::default();
+    record(&mut registry, stale.clone(), paid_prices());
+    let filter = filter_capped(now, 100_000, capped_limit(100_000, 100_000, 100_000));
+    let verdicts = filter_live_routes(
+        &history,
+        &scope,
+        &registry,
+        &filter,
+        &[candidate_with_bound(
+            stale,
+            Some(billed_inputs()),
+            Some(5_000),
+        )],
+    )
+    .unwrap();
+    assert_eq!(verdicts[0].outcome, Err(EligibilityDenial::UnknownPrice));
 }
