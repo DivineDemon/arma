@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arma_domain::Sha256Digest;
+use arma_domain::{Sha256Digest, content_sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -111,6 +111,45 @@ pub struct ToolCatalogEntry {
 impl ToolCatalogEntry {
     pub fn id(&self) -> String {
         format!("{}/{}", self.source, self.name)
+    }
+
+    /// Canonical SHA-256 of the descriptor content a coordinator reviews.
+    ///
+    /// Source identity, name, description, capabilities, permissions, cost
+    /// tier, fallback, and input schema are covered. Review state (`approved`),
+    /// live `available` state, and the digest field itself are not descriptor
+    /// content and are excluded.
+    pub fn descriptor_digest(&self) -> Sha256Digest {
+        #[derive(Serialize)]
+        struct ReviewedDescriptor<'a> {
+            source: &'a str,
+            source_kind: ToolSourceKind,
+            name: &'a str,
+            description: &'a str,
+            capabilities: &'a BTreeSet<String>,
+            permissions: &'a BTreeSet<ToolPermissionClass>,
+            cost: ToolCostTier,
+            fallback: &'a Option<String>,
+            input_schema: &'a Value,
+        }
+        let reviewed = ReviewedDescriptor {
+            source: &self.source,
+            source_kind: self.source_kind,
+            name: &self.name,
+            description: &self.description,
+            capabilities: &self.capabilities,
+            permissions: &self.permissions,
+            cost: self.cost,
+            fallback: &self.fallback,
+            input_schema: &self.input_schema,
+        };
+        let bytes = serde_json::to_vec(&reviewed)
+            .expect("tool descriptor fields are always JSON-serializable");
+        content_sha256(&bytes)
+    }
+
+    fn digest_matches(&self) -> bool {
+        self.digest == self.descriptor_digest()
     }
 }
 
@@ -282,8 +321,10 @@ pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
 
 /// Load reviewed MCP tool descriptors into the catalog.
 ///
-/// Entries must already be coordinator-reviewed (`approved`) and carry digests.
-/// Unapproved or schema-less rows are dropped from discovery.
+/// Entries must already be coordinator-reviewed (`approved`) and carry a
+/// digest matching [`ToolCatalogEntry::descriptor_digest`] over the reviewed
+/// descriptor content. Unapproved, schema-less, or digest-mismatched rows are
+/// dropped from discovery.
 pub fn discover_mcp_tools(
     source: &str,
     entries: impl IntoIterator<Item = ToolCatalogEntry>,
@@ -294,6 +335,7 @@ pub fn discover_mcp_tools(
             && entry.approved
             && !entry.name.is_empty()
             && entry.input_schema.is_object()
+            && entry.digest_matches()
     });
     ToolCatalog::from_entries(filtered)
 }
@@ -382,9 +424,9 @@ pub fn select_tools(
             if !candidate.available {
                 if let Some(fallback_id) = &candidate.fallback {
                     if let Some(fallback) = by_id.get(fallback_id.as_str()).copied()
-                        && can_admit(fallback, request)
+                        && fallback.capabilities.contains(&capability)
                         && fallback.available
-                        && fallback.approved
+                        && can_admit(fallback, request)
                         && state.admit(
                             fallback,
                             ToolSelectionAction::Fallback,
@@ -527,8 +569,7 @@ fn rank_candidates<'a>(
         .entries
         .iter()
         .filter(|entry| entry.capabilities.contains(capability))
-        .filter(|entry| entry.approved)
-        .filter(|entry| can_admit(entry, request) || !entry.available)
+        .filter(|entry| can_admit(entry, request))
         .collect();
     matches.sort_by(|left, right| {
         // Prefer available, then cheaper, then builtin over mcp, then name.
@@ -544,6 +585,9 @@ fn rank_candidates<'a>(
 
 fn can_admit(entry: &ToolCatalogEntry, request: &ToolSelectionRequest) -> bool {
     if !entry.approved {
+        return false;
+    }
+    if entry.source_kind == ToolSourceKind::Mcp && !entry.digest_matches() {
         return false;
     }
     if entry.cost.rank() > request.max_cost.rank() {

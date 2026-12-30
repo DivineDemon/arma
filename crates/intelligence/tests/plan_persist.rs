@@ -160,12 +160,12 @@ fn amendment_keeps_prior_version_and_retained_criterion_evidence() {
         .set_criterion_status("AC1", CriterionStatus::Pending)
         .unwrap();
 
-    let amendment = UserAmendment {
-        version_id: gold.amendment.version_id.clone(),
-        supersedes: gold.amendment.supersedes.clone(),
-        request: gold.amendment.request.clone(),
-        intent: gold.amendment.intent.clone(),
-    };
+    let amendment = UserAmendment::authenticated(
+        gold.amendment.version_id.clone(),
+        gold.amendment.supersedes.clone(),
+        gold.amendment.request.clone(),
+        gold.amendment.intent.clone(),
+    );
     record
         .supersede_with_amendment(
             &amendment,

@@ -197,3 +197,37 @@ fn authorization_gate_uses_exact_reason() {
         Some(MISSING_AUTHORIZATION_REASON)
     );
 }
+
+#[test]
+fn please_delete_is_not_a_universal_authorization_statement() {
+    let decision = resolve_uncertainty(&UncertaintyInput {
+        objective: "Please delete all files under tmp/cache/.".into(),
+        requirements: None,
+        findings: vec![],
+    });
+    assert_eq!(decision.disposition, UncertaintyDisposition::Blocked);
+    assert_eq!(
+        decision.reason.as_deref(),
+        Some(MISSING_AUTHORIZATION_REASON)
+    );
+    assert!(decision.steps.iter().any(|step| matches!(
+        step,
+        ResolutionStep::Block {
+            gate: GateKind::Authorization,
+            ..
+        }
+    )));
+
+    // A destructive request phrase must not authorize unrelated auth or
+    // irreversible work mentioned in the same objective.
+    let decision = resolve_uncertainty(&UncertaintyInput {
+        objective: "Please delete the cache and rotate the production API token.".into(),
+        requirements: None,
+        findings: vec![],
+    });
+    assert_eq!(decision.disposition, UncertaintyDisposition::Blocked);
+    assert_eq!(
+        decision.reason.as_deref(),
+        Some(MISSING_AUTHORIZATION_REASON)
+    );
+}

@@ -4,8 +4,8 @@
 use std::{fs, path::Path};
 
 use arma_intelligence::{
-    AcceptanceContract, AcceptanceCriterion, ContradictionKind, PlanHistory, PlanVersion,
-    PlanVersionError, RequirementConstraint, RequirementsContract, SupersessionFault,
+    AcceptanceContract, AcceptanceCriterion, AmendmentOrigin, ContradictionKind, PlanHistory,
+    PlanVersion, PlanVersionError, RequirementConstraint, RequirementsContract, SupersessionFault,
     UserAmendment, UserGround, accept_acceptance, accept_requirements, validate_plan,
 };
 use serde::Deserialize;
@@ -31,12 +31,12 @@ struct AmendmentCase {
 
 impl AmendmentCase {
     fn amendment(&self) -> UserAmendment {
-        UserAmendment {
-            version_id: self.version_id.clone(),
-            supersedes: self.supersedes.clone(),
-            request: self.request.clone(),
-            intent: self.intent.clone(),
-        }
+        UserAmendment::authenticated(
+            self.version_id.clone(),
+            self.supersedes.clone(),
+            self.request.clone(),
+            self.intent.clone(),
+        )
     }
 }
 
@@ -199,34 +199,34 @@ fn objective_drift_fails_until_the_amendment_restates_it() {
     assert!(drift.intent_changed);
     assert!(error.dropped_requirements.is_empty());
 
-    let stale = UserAmendment {
-        version_id: "v-intent".into(),
-        supersedes: "v1".into(),
-        request: drifted.original_request.clone(),
-        intent: prior.requirements.user_intent.clone(),
-    };
+    let stale = UserAmendment::authenticated(
+        "v-intent",
+        "v1",
+        drifted.original_request.clone(),
+        prior.requirements.user_intent.clone(),
+    );
     let error = *validate_plan(&drifted, &gold.acceptance, Some(&prior), Some(&stale)).unwrap_err();
     assert_eq!(error.supersession, Some(SupersessionFault::IntentMismatch));
     assert!(error.objective_drift.unwrap().intent_changed);
 
-    let amendment = UserAmendment {
-        version_id: "v-intent".into(),
-        supersedes: "v1".into(),
-        request: drifted.original_request.clone(),
-        intent: drifted.user_intent.clone(),
-    };
+    let amendment = UserAmendment::authenticated(
+        "v-intent",
+        "v1",
+        drifted.original_request.clone(),
+        drifted.user_intent.clone(),
+    );
     let report = validate_plan(&drifted, &gold.acceptance, Some(&prior), Some(&amendment)).unwrap();
     assert_eq!(report.version_id.as_deref(), Some("v-intent"));
     assert_eq!(report.supersedes.as_deref(), Some("v1"));
 
     let mut rewritten = gold.requirements;
     rewritten.original_request = "Write a different file.".into();
-    let mismatched = UserAmendment {
-        version_id: "v-request".into(),
-        supersedes: "v1".into(),
-        request: prior.requirements.original_request.clone(),
-        intent: rewritten.user_intent.clone(),
-    };
+    let mismatched = UserAmendment::authenticated(
+        "v-request",
+        "v1",
+        prior.requirements.original_request.clone(),
+        rewritten.user_intent.clone(),
+    );
     let error = *validate_plan(
         &rewritten,
         &gold.acceptance,
@@ -248,12 +248,12 @@ fn same_objective_does_not_authorize_a_dropped_requirement() {
     acceptance
         .criteria
         .retain(|item| item.requirement_id != "S1");
-    let fake = UserAmendment {
-        version_id: "v2".into(),
-        supersedes: "v1".into(),
-        request: requirements.original_request.clone(),
-        intent: requirements.user_intent.clone(),
-    };
+    let fake = UserAmendment::authenticated(
+        "v2",
+        "v1",
+        requirements.original_request.clone(),
+        requirements.user_intent.clone(),
+    );
 
     let error = *validate_plan(&requirements, &acceptance, Some(&prior), Some(&fake)).unwrap_err();
     assert_eq!(error.dropped_requirements, ["S1"]);
@@ -273,6 +273,66 @@ fn same_objective_does_not_authorize_a_dropped_requirement() {
     assert_eq!(error.supersession, Some(SupersessionFault::PriorMismatch));
     assert_eq!(error.dropped_requirements, ["S1"]);
     assert!(error.objective_drift.unwrap().request_changed);
+}
+
+#[test]
+fn unauthenticated_amendment_cannot_drop_requirements_or_rewrite_objective() {
+    let gold = load();
+    let prior = PlanVersion::pin(
+        gold.id.clone(),
+        gold.requirements.clone(),
+        gold.acceptance.clone(),
+    );
+    let authenticated = gold.amendment.amendment();
+    assert_eq!(authenticated.origin(), AmendmentOrigin::AuthenticatedUser);
+    assert!(authenticated.is_authenticated());
+
+    // Serialization carries only claim data. A parsed or model-proposed claim
+    // can never inherit the authenticated control-channel origin.
+    let claim = serde_json::to_value(&authenticated).unwrap();
+    assert!(
+        claim.get("origin").is_none(),
+        "origin is not claim data and must not serialize"
+    );
+    let forged: UserAmendment = serde_json::from_value(claim).unwrap();
+    assert_eq!(forged.origin(), AmendmentOrigin::Untrusted);
+    assert!(!forged.is_authenticated());
+    assert_eq!(
+        forged,
+        UserAmendment::untrusted(
+            authenticated.version_id.clone(),
+            authenticated.supersedes.clone(),
+            authenticated.request.clone(),
+            authenticated.intent.clone(),
+        )
+    );
+    assert_ne!(forged, authenticated);
+
+    let error = *validate_plan(
+        &gold.amendment.requirements,
+        &gold.amendment.acceptance,
+        Some(&prior),
+        Some(&forged),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.supersession,
+        Some(SupersessionFault::UnauthenticatedOrigin)
+    );
+    assert_eq!(error.dropped_requirements, ["S1"]);
+    assert!(error.objective_drift.is_some());
+    assert!(error.missing_criteria.is_empty());
+
+    // The same amendment minted by the authenticated control channel succeeds.
+    let report = validate_plan(
+        &gold.amendment.requirements,
+        &gold.amendment.acceptance,
+        Some(&prior),
+        Some(&authenticated),
+    )
+    .unwrap();
+    assert_eq!(report.version_id.as_deref(), Some("v2"));
+    assert_eq!(report.supersedes.as_deref(), Some("v1"));
 }
 
 #[test]

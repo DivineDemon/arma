@@ -8,7 +8,9 @@
 //!
 //! A [`PlanVersion`] is append-only. [`PlanHistory`] keeps every version it
 //! has recorded. A later version names the prior one with [`UserAmendment`];
-//! recording that version does not change the prior text.
+//! recording that version does not change the prior text. Only an amendment
+//! minted by the authenticated user control channel may authorize dropping a
+//! requirement or replacing the pinned objective.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,6 +102,8 @@ pub enum SupersessionFault {
     SameVersion,
     #[error("amendment repeats the pinned objective")]
     UnchangedObjective,
+    #[error("amendment origin is not the authenticated user control channel")]
+    UnauthenticatedOrigin,
 }
 
 /// Collected reasons [`validate_plan`] rejected a candidate.
@@ -146,11 +150,30 @@ impl PlanValidationError {
     }
 }
 
+/// Where a [`UserAmendment`] claim came from.
+///
+/// Only an amendment minted through [`UserAmendment::authenticated`] by the
+/// authenticated user control channel may authorize dropping requirements or
+/// rewriting the pinned objective. Deserialized, model-proposed, or otherwise
+/// forged amendments carry [`AmendmentOrigin::Untrusted`] and are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AmendmentOrigin {
+    /// Delivered through the authenticated local user control channel.
+    AuthenticatedUser,
+    /// Parsed or proposed by a model, repository note, or other untrusted input.
+    #[default]
+    Untrusted,
+}
+
 /// Explicit user replacement of a pinned objective.
 ///
 /// `request` must equal the candidate `original_request`. `intent` must equal
 /// the candidate `user_intent`. At least one of those must differ from the
 /// prior version. The prior version stays in [`PlanHistory`].
+///
+/// Only amendments minted by [`UserAmendment::authenticated`] authorize a
+/// dropped requirement or objective change. Serde deserialization produces an
+/// unauthenticated claim and never grants that authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserAmendment {
@@ -158,6 +181,58 @@ pub struct UserAmendment {
     pub supersedes: String,
     pub request: String,
     pub intent: String,
+    #[serde(skip)]
+    origin: AmendmentOrigin,
+}
+
+impl UserAmendment {
+    /// Mint an amendment from the authenticated user control channel.
+    ///
+    /// Only the trusted control channel should call this constructor after
+    /// receiving the replacement request and intent from the user.
+    pub fn authenticated(
+        version_id: impl Into<String>,
+        supersedes: impl Into<String>,
+        request: impl Into<String>,
+        intent: impl Into<String>,
+    ) -> Self {
+        Self {
+            version_id: version_id.into(),
+            supersedes: supersedes.into(),
+            request: request.into(),
+            intent: intent.into(),
+            origin: AmendmentOrigin::AuthenticatedUser,
+        }
+    }
+
+    /// Build an untrusted amendment claim, such as one parsed from model
+    /// output or repository text. It cannot drop requirements or rewrite the
+    /// objective.
+    pub fn untrusted(
+        version_id: impl Into<String>,
+        supersedes: impl Into<String>,
+        request: impl Into<String>,
+        intent: impl Into<String>,
+    ) -> Self {
+        Self {
+            version_id: version_id.into(),
+            supersedes: supersedes.into(),
+            request: request.into(),
+            intent: intent.into(),
+            origin: AmendmentOrigin::Untrusted,
+        }
+    }
+
+    /// Origin recorded at construction. Serialization round-trips only the
+    /// claim data and never preserves authentication.
+    pub fn origin(&self) -> AmendmentOrigin {
+        self.origin
+    }
+
+    /// True only for an amendment minted by the authenticated control channel.
+    pub fn is_authenticated(&self) -> bool {
+        self.origin == AmendmentOrigin::AuthenticatedUser
+    }
 }
 
 /// One readable plan snapshot.
@@ -386,10 +461,11 @@ pub fn plan_contradictions(
 /// first pin and only coverage and contradictions apply.
 ///
 /// Dropped linkable ids and changes to `original_request` or `user_intent`
-/// fail unless `amendment` names `prior.id` and restates the candidate request
-/// and intent, with at least one of those different from the prior version.
-/// An amendment does not excuse a missing criterion, an orphan criterion, or
-/// a contradiction.
+/// fail unless `amendment` comes from the authenticated user control channel
+/// (`UserAmendment::authenticated`), names `prior.id`, and restates the
+/// candidate request and intent, with at least one of those different from the
+/// prior version. An amendment does not excuse a missing criterion, an orphan
+/// criterion, or a contradiction.
 pub fn validate_plan(
     requirements: &RequirementsContract,
     acceptance: &AcceptanceContract,
@@ -453,6 +529,9 @@ fn authorize(
     requirements: &RequirementsContract,
     amendment: &UserAmendment,
 ) -> Result<(), SupersessionFault> {
+    if !amendment.is_authenticated() {
+        return Err(SupersessionFault::UnauthenticatedOrigin);
+    }
     if amendment.version_id.trim().is_empty() || amendment.supersedes.trim().is_empty() {
         return Err(SupersessionFault::BlankVersion);
     }

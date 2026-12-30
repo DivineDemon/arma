@@ -194,3 +194,196 @@ fn selection_is_auditable_for_cost_and_permission_skips() {
         "audit trail must record why optional expensive tool was skipped"
     );
 }
+
+fn test_mcp_entry(
+    name: &str,
+    capabilities: &[&str],
+    permissions: &[ToolPermissionClass],
+    cost: ToolCostTier,
+    available: bool,
+    fallback: Option<&str>,
+) -> ToolCatalogEntry {
+    let mut entry = ToolCatalogEntry {
+        source: "test-mcp".into(),
+        source_kind: ToolSourceKind::Mcp,
+        name: name.into(),
+        description: format!("test MCP tool {name}"),
+        capabilities: capabilities.iter().map(|cap| (*cap).to_owned()).collect(),
+        permissions: permissions.iter().copied().collect(),
+        cost,
+        digest: Sha256Digest([0; 32]),
+        approved: true,
+        available,
+        fallback: fallback.map(str::to_owned),
+        input_schema: serde_json::json!({"type": "object", "properties": {}}),
+    };
+    entry.digest = entry.descriptor_digest();
+    entry
+}
+
+#[test]
+fn unavailable_permission_or_cost_violating_tool_cannot_trigger_fallback() {
+    for primary in [
+        test_mcp_entry(
+            "over_permission",
+            &["notes.publish"],
+            &[ToolPermissionClass::Execute],
+            ToolCostTier::Low,
+            false,
+            Some("builtin/search"),
+        ),
+        test_mcp_entry(
+            "over_cost",
+            &["notes.publish"],
+            &[ToolPermissionClass::Read],
+            ToolCostTier::High,
+            false,
+            Some("builtin/search"),
+        ),
+    ] {
+        let name = primary.name.clone();
+        let mut catalog = discover_builtin_tools(Sha256Digest([0x11; 32]));
+        catalog.merge(discover_mcp_tools("test-mcp", [primary]));
+        let selection = select_tools(
+            &catalog,
+            &ToolSelectionRequest {
+                task: "publish a note".into(),
+                required_capabilities: ["notes.publish".into()].into(),
+                optional_capabilities: BTreeSet::new(),
+                granted_permissions: [ToolPermissionClass::Read].into(),
+                max_cost: ToolCostTier::Low,
+                max_schemas: 2,
+            },
+        )
+        .unwrap();
+
+        assert!(!selection.complete, "{name} must not cover its capability");
+        assert!(selection.blocked);
+        assert!(
+            selection.admitted.is_empty(),
+            "{name} must not trigger a fallback admission: {:?}",
+            selection.admitted
+        );
+        assert!(
+            !selection
+                .evidence
+                .steps
+                .iter()
+                .any(|step| step.action == ToolSelectionAction::Fallback),
+            "{name} must not record a fallback step"
+        );
+    }
+}
+
+#[test]
+fn fallback_must_cover_the_requested_capability() {
+    // Primary is otherwise admissible but unavailable; its fallback exists and
+    // is admissible, but does not provide the requested capability.
+    let primary = test_mcp_entry(
+        "remote_publish",
+        &["notes.publish"],
+        &[ToolPermissionClass::Read],
+        ToolCostTier::Low,
+        false,
+        Some("builtin/search"),
+    );
+    let mut catalog = discover_builtin_tools(Sha256Digest([0x11; 32]));
+    catalog.merge(discover_mcp_tools("test-mcp", [primary]));
+    let selection = select_tools(
+        &catalog,
+        &ToolSelectionRequest {
+            task: "publish a note".into(),
+            required_capabilities: ["notes.publish".into()].into(),
+            optional_capabilities: BTreeSet::new(),
+            granted_permissions: [ToolPermissionClass::Read].into(),
+            max_cost: ToolCostTier::Low,
+            max_schemas: 2,
+        },
+    )
+    .unwrap();
+
+    assert!(!selection.complete);
+    assert!(selection.blocked);
+    assert!(selection.admitted.is_empty());
+    assert!(
+        selection
+            .evidence
+            .unavailable_without_fallback
+            .iter()
+            .any(|id| id == "test-mcp/remote_publish")
+    );
+    assert!(
+        !selection
+            .evidence
+            .steps
+            .iter()
+            .any(|step| step.action == ToolSelectionAction::Fallback)
+    );
+}
+
+#[test]
+fn tampered_mcp_schema_digest_is_dropped_and_rejected() {
+    let entries: Vec<ToolCatalogEntry> = {
+        let raw = std::fs::read_to_string(fixtures().join("mcp-catalog.json")).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let original = entries
+        .iter()
+        .find(|entry| entry.name == "fetch_doc")
+        .unwrap()
+        .clone();
+    assert_eq!(original.digest, original.descriptor_digest());
+
+    let mut tampered_schema = original.clone();
+    tampered_schema.input_schema["properties"]["unexpected"] =
+        serde_json::json!({"type": "string"});
+    assert_ne!(tampered_schema.digest, tampered_schema.descriptor_digest());
+    assert!(
+        discover_mcp_tools("docs-mcp", [tampered_schema.clone()])
+            .entries
+            .is_empty(),
+        "discovery must drop an MCP descriptor whose schema no longer matches its digest"
+    );
+
+    // Even if a mismatched row is injected directly into a catalog, selection
+    // must refuse to admit it or cover its capability with it.
+    let injected = ToolCatalog::from_entries([tampered_schema]);
+    let selection = select_tools(
+        &injected,
+        &ToolSelectionRequest {
+            task: "fetch a doc".into(),
+            required_capabilities: ["docs.fetch".into()].into(),
+            optional_capabilities: BTreeSet::new(),
+            granted_permissions: [ToolPermissionClass::Network].into(),
+            max_cost: ToolCostTier::Medium,
+            max_schemas: 2,
+        },
+    )
+    .unwrap();
+    assert!(!selection.complete);
+    assert!(selection.blocked);
+    assert!(selection.admitted.is_empty());
+
+    let mut tampered_digest = original.clone();
+    tampered_digest.digest = Sha256Digest([0xff; 32]);
+    assert!(
+        discover_mcp_tools("docs-mcp", [tampered_digest.clone()])
+            .entries
+            .is_empty()
+    );
+    let selection = select_tools(
+        &ToolCatalog::from_entries([tampered_digest]),
+        &ToolSelectionRequest {
+            task: "fetch a doc".into(),
+            required_capabilities: ["docs.fetch".into()].into(),
+            optional_capabilities: BTreeSet::new(),
+            granted_permissions: [ToolPermissionClass::Network].into(),
+            max_cost: ToolCostTier::Medium,
+            max_schemas: 2,
+        },
+    )
+    .unwrap();
+    assert!(!selection.complete);
+    assert!(selection.blocked);
+    assert!(selection.admitted.is_empty());
+}

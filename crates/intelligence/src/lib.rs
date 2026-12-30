@@ -93,8 +93,8 @@ pub use classifier::{
     classify_task,
 };
 pub use contract_validate::{
-    Contradiction, ContradictionKind, CoverageMatrix, CoverageRow, ObjectiveDrift, PlanHistory,
-    PlanReport, PlanValidationError, PlanVersion, PlanVersionError, SupersessionFault,
+    AmendmentOrigin, Contradiction, ContradictionKind, CoverageMatrix, CoverageRow, ObjectiveDrift,
+    PlanHistory, PlanReport, PlanValidationError, PlanVersion, PlanVersionError, SupersessionFault,
     UserAmendment, coverage_matrix, plan_contradictions, validate_plan,
 };
 pub use council_select::{

@@ -48,6 +48,8 @@ const VAGUE_TARGETS: &[&str] = &[
     "whatever",
 ];
 
+// Explicit authorization statements only. A request such as "please delete
+// ..." names the destructive work; it is not authorization for that gate.
 const AUTHORIZATION: &[&str] = &[
     "i authorize",
     "you may delete",
@@ -55,7 +57,6 @@ const AUTHORIZATION: &[&str] = &[
     "explicitly authorized",
     "with my authorization",
     "approved to delete",
-    "please delete",
     "go ahead and delete",
     "remove these files",
     "delete these files",
