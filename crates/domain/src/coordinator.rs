@@ -11,7 +11,9 @@
 //! that registers an agent attempt. It requires that coordinator lease. A
 //! worker lease, including one that was granted Act, cannot spawn.
 //!
-//! Worker leases are send, receive, and read. They never include Act. A slot
+//! Worker leases are send, receive, read, and act. Act lets a live slot owner
+//! submit its collaborative merge partition; spawn and other coordinator-only
+//! operations still require the coordinator's identity as well as Act. A slot
 //! has at most one live attempt, and an attempt id cannot be reused.
 //!
 //! When the plan's private state includes [`crate::SwarmStateClass::Workspace`],
@@ -301,13 +303,17 @@ pub fn coordinator_capabilities() -> BTreeSet<AgentCapability> {
     ])
 }
 
-/// Capabilities for a spawned agent. Act is omitted, so the agent cannot
-/// pass a coordinator lease check.
+/// Capabilities for a spawned agent: send, receive, read, and act.
+///
+/// Act lets the live slot owner submit collaborative merge patches. It does
+/// not make the worker a coordinator: coordinator operations also require the
+/// coordinator's agent identity.
 pub fn worker_capabilities() -> BTreeSet<AgentCapability> {
     BTreeSet::from([
         AgentCapability::Send,
         AgentCapability::Receive,
         AgentCapability::Read,
+        AgentCapability::Act,
     ])
 }
 

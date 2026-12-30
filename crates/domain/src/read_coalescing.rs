@@ -15,23 +15,35 @@
 //! volatile input, has a certain caller identity, is not cancelled, and is
 //! authorized at request time.
 //!
-//! # Coalescing, independence, and reauthorization
+//! # Execution, coalescing, and denial
 //!
-//! Eligible concurrent callers with the same key share exactly one
-//! underlying read execution; the underlying result is the result of the
-//! first call (lowest sequence, then call id) and a joining call is only
-//! accepted when its result matches. Writes (`read_only == false`),
-//! mutable reads (`pure == false`), calls requiring fresh verification,
-//! calls with volatile input, calls with an uncertain identity, and
-//! cancelled calls never coalesce and never reuse a memo: each of them
-//! executes independently (a cancelled call executes nothing).
+//! Every call passes an authorization gate before any underlying read is
+//! created. A call executes only when it is not cancelled, its request-time
+//! decision is authorized, and its delivery-time grant is present, in scope,
+//! not revoked, and not conflicting. A cancelled, request-unauthorized, or
+//! delivery-denied call creates no underlying read and joins no execution;
+//! it is reported only as a denied delivery.
 //!
-//! Every delivery reauthorizes its caller: the grant is looked up again at
-//! delivery time (the latest sequence per grant id wins). A delivery is
-//! denied when the caller has no grant for its scope, the grant is missing,
-//! or the grant is revoked; a cancelled call is always denied. A call
-//! whose request-time authorization decision is false is ineligible and
-//! its delivery is denied even when a delivery-time grant is valid.
+//! Among authorized calls, eligible concurrent pure reads with the same key
+//! share exactly one underlying read execution; the underlying result is the
+//! result of the first call (lowest sequence, then call id) and a joining call
+//! is accepted only when its result matches. Authorized writes
+//! (`read_only == false`), mutable reads (`pure == false`), calls requiring
+//! fresh verification, calls with volatile input, and calls with an uncertain
+//! identity never coalesce and never reuse a memo: each executes its own
+//! independent underlying read.
+//!
+//! # Reauthorization and grant resolution
+//!
+//! Every delivery reauthorizes its caller. Grant records are resolved per id:
+//! the highest sequence wins; records tied on the highest sequence that
+//! disagree on scope or authorization mark the grant conflicting, and a
+//! conflicting grant is unauthorized regardless of input order. A delivery
+//! is denied as unauthorized when the grant is missing, out of scope, or
+//! conflicting, and as revoked when the winning in-scope grant is explicitly
+//! unauthorized; a cancelled call is always denied. A call whose request-time
+//! authorization decision is false is denied even when a delivery-time grant
+//! would otherwise be valid.
 //!
 //! # Memo lifecycle
 //!
@@ -58,10 +70,13 @@
 //! # Fail-closed rules
 //!
 //! Unsupported schema versions, blank or duplicate call/memo ids, duplicate
-//! memo keys, invalid memo sequences/expiry, blank tool ids/versions,
-//! blank digests (arguments, snapshot, environment, evidence policy) and
-//! blank grant ids are rejected. A call that is a write but marked pure is
-//! rejected. Memo lookup misses are explicit in the report.
+//! memo keys, memo windows whose expiry is not strictly after their sequence
+//! (`expires_at <= sequence`), blank tool ids/versions, blank digests
+//! (arguments, snapshot, environment, evidence policy) and blank grant ids are
+//! rejected. A call that is a write but marked pure is rejected. Memo lookup
+//! misses are explicit in the report. Generated memo ids (`memo-N`) skip every
+//! id already present in the request memos and every id generated earlier, so
+//! memo ids stay unique.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -492,7 +507,10 @@ fn validate_request(request: &ReadCoalescingRequest) -> Result<(), ReadCoalescin
         if !memo_keys.insert(memo.key.clone()) {
             return Err(ReadCoalescingError::DuplicateMemoKey);
         }
-        if memo.expires_at < memo.sequence {
+        // A zero-length memo window (expires_at == sequence) is invalid:
+        // a reusing call must have a sequence greater than the memo
+        // sequence and not greater than the expiry.
+        if memo.expires_at <= memo.sequence {
             return Err(ReadCoalescingError::MemoExpiryBeforeSequence(
                 memo.id.clone(),
             ));
@@ -517,11 +535,11 @@ enum AuthState {
     Revoked,
 }
 
-fn current_authorization(call: &ReadCall, grants: &BTreeMap<String, Grant>) -> AuthState {
-    match grants.get(&call.grant_id) {
+fn current_authorization(call: &ReadCall, resolved: &BTreeMap<String, ResolvedGrant>) -> AuthState {
+    match resolved.get(&call.grant_id) {
         None => AuthState::Unauthorized,
         Some(grant) => {
-            if grant.scope != call.scope {
+            if grant.conflicted || grant.scope != call.scope {
                 AuthState::Unauthorized
             } else if grant.authorized {
                 AuthState::Authorized
@@ -532,12 +550,79 @@ fn current_authorization(call: &ReadCall, grants: &BTreeMap<String, Grant>) -> A
     }
 }
 
-/// Deterministic total order for grants sharing a grant id: the greater
-/// sequence wins, then the lexicographically greater serialized grant
-/// content wins. This keeps aliased grant ids independent of input order.
-fn grant_rank(grant: &Grant) -> (u64, String) {
-    let serialized = serde_json::to_string(grant).unwrap_or_else(|_| String::new());
-    (grant.sequence, serialized)
+/// Effective state of one grant id after resolving conflicting records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedGrant {
+    sequence: u64,
+    scope: MemoryScope,
+    authorized: bool,
+    conflicted: bool,
+}
+
+/// Resolve grant records per id: the highest sequence wins. Records that tie
+/// on the highest sequence but disagree on scope or authorization make the
+/// effective grant unauthorized, so the result never depends on input
+/// order.
+fn resolve_grants(grants: &[Grant]) -> BTreeMap<String, ResolvedGrant> {
+    let mut resolved: BTreeMap<String, ResolvedGrant> = BTreeMap::new();
+    for grant in grants {
+        match resolved.get_mut(&grant.id) {
+            None => {
+                resolved.insert(
+                    grant.id.clone(),
+                    ResolvedGrant {
+                        sequence: grant.sequence,
+                        scope: grant.scope,
+                        authorized: grant.authorized,
+                        conflicted: false,
+                    },
+                );
+            }
+            Some(existing) => {
+                if grant.sequence > existing.sequence {
+                    *existing = ResolvedGrant {
+                        sequence: grant.sequence,
+                        scope: grant.scope,
+                        authorized: grant.authorized,
+                        conflicted: false,
+                    };
+                } else if grant.sequence == existing.sequence
+                    && (grant.scope != existing.scope || grant.authorized != existing.authorized)
+                {
+                    existing.conflicted = true;
+                }
+            }
+        }
+    }
+    resolved
+}
+
+fn reuse_reason_from_delivery(reason: DeliveryReason) -> ReuseReason {
+    match reason {
+        DeliveryReason::Cancelled => ReuseReason::Cancelled,
+        DeliveryReason::Unauthorized => ReuseReason::Unauthorized,
+        DeliveryReason::Revoked => ReuseReason::Revoked,
+    }
+}
+
+/// Why a call is denied: it was cancelled, was not authorized at request
+/// time, or its delivery-time grant is missing, revoked, or conflicting.
+fn delivery_denial(
+    call: &ReadCall,
+    resolved: &BTreeMap<String, ResolvedGrant>,
+) -> Option<DeliveryReason> {
+    if call.cancelled {
+        return Some(DeliveryReason::Cancelled);
+    }
+    if !call.authorized {
+        return Some(DeliveryReason::Unauthorized);
+    }
+    match current_authorization(call, resolved) {
+        AuthState::Unauthorized => return Some(DeliveryReason::Unauthorized),
+        AuthState::Revoked => return Some(DeliveryReason::Revoked),
+        AuthState::Authorized => {}
+    }
+    None
 }
 
 fn same_key_identity(left: &ReadKey, right: &ReadKey) -> bool {
@@ -664,27 +749,21 @@ fn ensure_exec(
 /// Coalesce simultaneous authorized identical pure reads and memoize
 /// immutable results within scope.
 ///
-/// The request is validated fail-closed, eligible concurrent callers with
-/// the same [`ReadKey`] share one underlying read execution, each delivery
-/// is reauthorized, and immutable pure read results are memoized within
-/// scope.
+/// The request is validated fail-closed. A call creates an underlying read
+/// only after passing both the request-time decision and delivery-time grant
+/// checks; cancelled or unauthorized calls execute nothing. Eligible
+/// concurrent callers with the same [`ReadKey`] share one underlying read
+/// execution, each delivery is reauthorized, and immutable pure read results
+/// are memoized within scope.
 pub fn coalesce_reads(
     request: &ReadCoalescingRequest,
 ) -> Result<ReadCoalescingReport, ReadCoalescingError> {
     validate_request(request)?;
 
-    // Grant index: the latest sequence per grant id wins; ties on the
-    // sequence are broken deterministically by serialized grant content.
-    let mut grants: BTreeMap<String, Grant> = BTreeMap::new();
-    for grant in &request.grants {
-        let replace = match grants.get(&grant.id) {
-            None => true,
-            Some(existing) => grant_rank(grant) > grant_rank(existing),
-        };
-        if replace {
-            grants.insert(grant.id.clone(), grant.clone());
-        }
-    }
+    // Grant index: the highest sequence per grant id wins. Records that tie
+    // on the highest sequence but disagree on scope or authorization make
+    // the effective grant unauthorized (fail closed).
+    let resolved_grants = resolve_grants(&request.grants);
 
     // Live memo index, seeded with the request memos.
     let mut memos: BTreeMap<ReadKey, MemoEntry> = BTreeMap::new();
@@ -709,7 +788,21 @@ pub fn coalesce_reads(
         };
 
         if call.cancelled {
+            // A cancelled call executes nothing and is never delivered.
             state.reason = Some(ReuseReason::Cancelled);
+            states.push(state);
+            continue;
+        }
+
+        // Every delivery reauthorizes its caller. The call executes only
+        // when it was authorized at request time and its grant is still
+        // valid for the call's scope at delivery time.
+        if !call.authorized
+            || current_authorization(call, &resolved_grants) != AuthState::Authorized
+        {
+            if let Some(reason) = delivery_denial(call, &resolved_grants) {
+                state.reason = Some(reuse_reason_from_delivery(reason));
+            }
             states.push(state);
             continue;
         }
@@ -723,16 +816,9 @@ pub fn coalesce_reads(
             continue;
         }
 
-        // Candidate: try memo reuse first. Reuse requires the
-        // request-time authorization decision to be true, a still valid
-        // delivery-time grant, a sequence inside the memo validity, and
-        // a call result that matches the memo result.
-        let memo_hit =
-            if call.authorized && current_authorization(call, &grants) == AuthState::Authorized {
-                usable_memo(call, &memos).filter(|memo| memo.result == call.result)
-            } else {
-                None
-            };
+        // Candidate: try memo reuse first. Reuse requires a sequence
+        // inside the memo bounds and a call result that matches the memo.
+        let memo_hit = usable_memo(call, &memos).filter(|memo| memo.result == call.result);
         if let Some(memo) = memo_hit {
             state.reuse = ReuseOutcome::Reused;
             state.source = Some(SourceRef::Memo {
@@ -742,54 +828,49 @@ pub fn coalesce_reads(
             continue;
         }
 
-        // Coalescing requires the request-time authorization decision.
-        if call.authorized {
-            let ei = ensure_exec(i, call, true, &mut execs, &mut exec_by_key);
-            state.exec_index = Some(ei);
-            states.push(state);
-            continue;
-        }
-
-        // Candidate without request-time authorization: independent
-        // execution, but the delivery is denied (the call was not
-        // authorized at request time).
-        let ei = ensure_exec(i, call, false, &mut execs, &mut exec_by_key);
+        // Memo miss: the call needs an underlying read. Eligible pure
+        // reads coalesce with concurrent calls that share the key and
+        // the result.
+        state.reason = Some(memo_miss_reason(call, &memos));
+        let ei = ensure_exec(i, call, true, &mut execs, &mut exec_by_key);
         state.exec_index = Some(ei);
         states.push(state);
     }
 
-    // Fill the explicit memo miss reason for candidate calls.
-    for i in 0..calls.len() {
-        let state = &mut states[i];
-        if state.reuse == ReuseOutcome::Missed && state.reason.is_none() {
-            let call = &calls[i];
-            if !call.authorized {
-                // The call was not authorized at request time, so it is
-                // ineligible for memo reuse.
-                state.reason = Some(ReuseReason::Unauthorized);
-            } else {
-                match current_authorization(call, &grants) {
-                    AuthState::Unauthorized => state.reason = Some(ReuseReason::Unauthorized),
-                    AuthState::Revoked => state.reason = Some(ReuseReason::Revoked),
-                    AuthState::Authorized => state.reason = Some(memo_miss_reason(call, &memos)),
-                }
-            }
-        }
-    }
-
     // Memoize immutable pure read results within scope.
-    let mut memo_counter: usize = 0;
+    let mut used_memo_ids: BTreeSet<String> = memos.values().map(|memo| memo.id.clone()).collect();
+    let mut memo_counter: usize = 1;
     for exec in &execs {
-        if !exec.pure || memos.contains_key(&exec.key) {
+        // A window needs `expires_at > sequence`. When the lower bound is the
+        // sequence ceiling no greater representable expiry exists, so emit no
+        // memo rather than an invalid zero-length entry.
+        if !exec.pure || memos.contains_key(&exec.key) || exec.min_seq == u64::MAX {
             continue;
         }
+        // Generated ids must not collide with request memo ids.
+        let id = loop {
+            let candidate = format!("memo-{memo_counter}");
+            if used_memo_ids.contains(&candidate) {
+                memo_counter += 1;
+            } else {
+                break candidate;
+            }
+        };
+        used_memo_ids.insert(id.clone());
         memo_counter += 1;
+        // The model has no wall-clock TTL: the observed call-sequence range is
+        // the only validity window. The reuse rule requires a strictly positive
+        // window (`expires_at > sequence`), so a singleton group (min == max)
+        // would otherwise emit a zero-length memo that this same validator
+        // rejects on feedback. Grant a one-sequence minimum forward window;
+        // multi-call groups (max > min) keep their observed upper bound.
+        let expires_at = exec.max_seq.max(exec.min_seq.saturating_add(1));
         let entry = MemoEntry {
-            id: format!("memo-{}", memo_counter),
+            id,
             key: exec.key.clone(),
             result: exec.result.clone(),
             sequence: exec.min_seq,
-            expires_at: exec.max_seq,
+            expires_at,
         };
         memos.insert(entry.key.clone(), entry);
     }
@@ -840,28 +921,18 @@ pub fn coalesce_reads(
                     SourceRef::Memo { id } => DeliverySource::MemoEntry { id: id.clone() },
                 });
             }
-        } else if call.cancelled {
-            delivery.reason = Some(DeliveryReason::Cancelled);
-        } else if !call.authorized {
-            // The call was not authorized at request time: it is
-            // ineligible even when a delivery-time grant is valid.
-            delivery.reason = Some(DeliveryReason::Unauthorized);
+        } else if state.exec_index.is_none() {
+            // The call was denied: cancelled, not request-time
+            // authorized, or its delivery-time grant is missing or revoked.
+            if let Some(reason) = delivery_denial(call, &resolved_grants) {
+                delivery.reason = Some(reason);
+            }
         } else {
-            match current_authorization(call, &grants) {
-                AuthState::Authorized => {
-                    delivery.status = DeliveryStatus::Delivered;
-                    if let Some(ei) = state.exec_index {
-                        delivery.source = Some(DeliverySource::UnderlyingRead {
-                            id: exec_id_by_index[ei].clone(),
-                        });
-                    }
-                }
-                AuthState::Unauthorized => {
-                    delivery.reason = Some(DeliveryReason::Unauthorized);
-                }
-                AuthState::Revoked => {
-                    delivery.reason = Some(DeliveryReason::Revoked);
-                }
+            delivery.status = DeliveryStatus::Delivered;
+            if let Some(ei) = state.exec_index {
+                delivery.source = Some(DeliverySource::UnderlyingRead {
+                    id: exec_id_by_index[ei].clone(),
+                });
             }
         }
         deliveries.push(delivery);

@@ -10,6 +10,8 @@ use arma_domain::{
     EvidenceSource, ExaminedClaimId, Provenance, ResearchObservation, SchemaVersion, Sha256Digest,
     SourceAccess, UtcTimestamp, WriteKind, assess_council_output, assess_research,
 };
+use proptest::prelude::*;
+use std::path::Path;
 
 const PRIVATE_KEYS: &[&str] = &[
     "private_reasoning",
@@ -404,4 +406,274 @@ fn rejects_unknown_keys() {
     let mut citation = serde_json::to_value(&fixture.output).unwrap();
     citation["citations"][0]["chain_of_thought"] = serde_json::json!("hidden");
     assert!(serde_json::from_value::<CouncilOutput>(citation).is_err());
+}
+
+#[test]
+fn unsafe_write_paths_are_rejected_and_outer_whitespace_is_trimmed() {
+    let mut f = fixture(CouncilOutputMode::Architecture, CodeChangeGrant::Authorized);
+    f.objective.objective = "Apply the cited journal layout in src/lib.rs.".into();
+
+    // Blank paths are reported as blank.
+    for path in ["", "   ", "\t"] {
+        let mut output = f.output.clone();
+        output.proposed_writes = vec![write(path)];
+        assert!(
+            matches!(
+                assess_council_output(&f.objective, &output),
+                Err(CouncilOutputError::BlankWritePath)
+            ),
+            "{path:?} must be blank"
+        );
+    }
+
+    // Unsafe paths are rejected as invalid.
+    for path in [
+        "../escape",
+        "src/../lib.rs",
+        "src/./lib.rs",
+        "./x",
+        ".",
+        "..",
+        "a//b",
+        "a/",
+        "/abs",
+        "a\\b",
+        "C:/x",
+        "C:\\x",
+        "\\\\server\\share",
+        "src/lib.rs\u{0}",
+        "src/li\nb",
+    ] {
+        let mut output = f.output.clone();
+        output.proposed_writes = vec![write(path)];
+        assert!(
+            matches!(
+                assess_council_output(&f.objective, &output),
+                Err(CouncilOutputError::InvalidWritePath(_))
+            ),
+            "{path:?} must be an invalid write path"
+        );
+    }
+
+    // Outer whitespace is trimmed, so padded duplicates collapse.
+    let mut output = f.output.clone();
+    output.proposed_writes = vec![write(" src/lib.rs "), write("src/lib.rs")];
+    assert!(matches!(
+        assess_council_output(&f.objective, &output),
+        Err(CouncilOutputError::DuplicateWritePath(path)) if path == "src/lib.rs"
+    ));
+
+    // Whitespace inside a component is not canonicalization.
+    let mut output = f.output.clone();
+    output.proposed_writes = vec![write(" src / lib.rs ")];
+    assert!(matches!(
+        assess_council_output(&f.objective, &output),
+        Err(CouncilOutputError::InvalidWritePath(_))
+    ));
+
+    // A safe padded path is admitted with the trimmed path.
+    let mut output = f.output.clone();
+    output.proposed_writes = vec![write(" src/lib.rs ")];
+    let report = assess_council_output(&f.objective, &output).unwrap();
+    assert_eq!(report.admitted_writes.len(), 1);
+    assert_eq!(report.admitted_writes[0].path, "src/lib.rs");
+}
+
+// ---------------------------------------------------------------------------
+// Gauntlet 1.14: adversarial safe-relative-path validation.
+// ---------------------------------------------------------------------------
+
+fn assess_one_write_path(
+    path: &str,
+) -> Result<arma_domain::CouncilOutputReport, CouncilOutputError> {
+    let fixture = fixture(CouncilOutputMode::Architecture, CodeChangeGrant::Authorized);
+    let mut output = fixture.output.clone();
+    output.proposed_writes = vec![write(path)];
+    assess_council_output(&fixture.objective, &output)
+}
+
+/// Every admitted path must satisfy the documented canonical contract.
+fn assert_canonical_relative(path: &str) {
+    assert!(!path.is_empty(), "admitted path must not be empty");
+    assert!(!path.starts_with('/'), "absolute path admitted: {path:?}");
+    assert!(!path.contains('\\'), "backslash admitted: {path:?}");
+    assert!(!path.contains(':'), "drive/ADS prefix admitted: {path:?}");
+    assert!(
+        !path.chars().any(char::is_control),
+        "control character admitted: {path:?}"
+    );
+    for component in path.split('/') {
+        assert!(!component.is_empty(), "empty component in {path:?}");
+        assert_ne!(component, ".", "dot component in {path:?}");
+        assert_ne!(component, "..", "parent component in {path:?}");
+        assert_eq!(
+            component.trim(),
+            component,
+            "untrimmed component in {path:?}"
+        );
+    }
+}
+
+#[test]
+fn traversal_and_escape_path_corpus_is_rejected() {
+    // Whitespace-only paths are blank.
+    for path in ["", "   ", "\t", "\n", " \u{00a0} ", "\u{0009}\u{000a}"] {
+        assert!(
+            matches!(
+                assess_one_write_path(path),
+                Err(CouncilOutputError::BlankWritePath)
+            ),
+            "{path:?} must be blank"
+        );
+    }
+
+    // Every input that could escape the workspace root or smuggle a
+    // separator / prefix / control byte is invalid.
+    let invalid = [
+        "../escape",
+        "../",
+        "/..",
+        "/etc/passwd",
+        "//server/share",
+        "///x",
+        "src/../lib.rs",
+        "src/./lib.rs",
+        "./x",
+        ".",
+        "..",
+        "a//b",
+        "a/",
+        "a//",
+        "a/./",
+        "src/./../lib",
+        "a/b/../../c",
+        "a\\b",
+        "..\\escape",
+        "\\\\server\\share",
+        "C:/x",
+        "C:foo",
+        "c:foo",
+        "C:\\x",
+        "src/lib.rs\u{0}",
+        "src/li\nb",
+        "src/li\rb",
+        "src/li\tb",
+        "foo\u{7f}bar",
+        "foo\u{1b}bar",
+        ".. ",
+        " ..",
+        ".. /x",
+        "a/ /b",
+        "a/ b/c",
+        "a/b /c",
+    ];
+    for path in invalid {
+        assert!(
+            matches!(
+                assess_one_write_path(path),
+                Err(CouncilOutputError::InvalidWritePath(_))
+            ),
+            "{path:?} must be rejected as invalid"
+        );
+    }
+}
+
+#[test]
+fn non_escaping_trick_names_are_admitted_but_stay_confined() {
+    // These names look dangerous but contain no separator, parent component,
+    // prefix, or control byte. On the supported Unix targets they are literal
+    // in-root names. They are pinned here so any future tightening is
+    // deliberate. Windows reserved device names / trailing dots are a
+    // platform-hardening gap (see Gauntlet report), not a root escape.
+    let contained = [
+        "CON",
+        "NUL",
+        "COM1",
+        "LPT1",
+        "con.txt",
+        "NUL.md",
+        "COM7.log",
+        "LPT9",
+        "CON.",
+        "foo.",
+        "foo/bar.",
+        "~user",
+        "$HOME",
+        "~",
+        "$HOME/x",
+        "%2e%2e/x",
+        "%2Fetc",
+        "..%2f..%2fetc",
+        "café",
+        "cafe\u{301}",
+        "＼＼server",
+        "．．／x",
+        "a／b",
+        "...",
+        "a/.../b",
+        "prn",
+        "AUX",
+        "com0",
+        "lpt0",
+        "COM¹",
+        "normal/path/file.rs",
+        "a-b_c.d/e",
+        " src/lib.rs ",
+        // BOM-prefixed dots are a literal name, not the parent component.
+        "\u{feff}..",
+    ];
+    let root = Path::new("/workspace/root");
+    for raw in contained {
+        let report = assess_one_write_path(raw)
+            .unwrap_or_else(|error| panic!("{raw:?} should be admitted, got {error:?}"));
+        assert_eq!(report.admitted_writes.len(), 1);
+        let admitted = &report.admitted_writes[0].path;
+        assert_canonical_relative(admitted);
+        let joined = root.join(admitted);
+        assert!(
+            joined.starts_with(root),
+            "joining {admitted:?} escaped the root: {}",
+            joined.display()
+        );
+        // The canonical output is a fixed point.
+        let again = assess_one_write_path(admitted)
+            .unwrap_or_else(|error| panic!("canonical {admitted:?} re-rejected: {error:?}"));
+        assert_eq!(&again.admitted_writes[0].path, admitted);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    /// For ANY string, a single Authorized write either fails path
+    /// validation or admits a canonical path that can never lexically escape
+    /// a workspace root and is stable on re-validation.
+    #[test]
+    fn admitted_paths_are_always_confined(raw in any::<String>()) {
+        let root = Path::new("/workspace/root");
+        match assess_one_write_path(&raw) {
+            Ok(report) => {
+                prop_assert_eq!(report.admitted_writes.len(), 1);
+                let admitted = &report.admitted_writes[0].path;
+                assert_canonical_relative(admitted);
+                prop_assert!(
+                    root.join(admitted).starts_with(root),
+                    "{} escapes root for raw {:?}",
+                    root.join(admitted).display(),
+                    raw
+                );
+                let again = assess_one_write_path(admitted)
+                    .expect("canonical admitted path must re-validate");
+                prop_assert_eq!(&again.admitted_writes[0].path, admitted);
+            }
+            Err(error) => prop_assert!(
+                matches!(
+                    error,
+                    CouncilOutputError::BlankWritePath
+                        | CouncilOutputError::InvalidWritePath(_)
+                ),
+                "unexpected error {error:?} for raw {raw:?}"
+            ),
+        }
+    }
 }

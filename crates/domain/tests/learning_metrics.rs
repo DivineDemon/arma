@@ -155,10 +155,10 @@ fn rollback_command_is_pinned_when_candidate_is_not_better() {
             .as_deref()
             .expect("rollback command is present");
         assert!(rollback.starts_with("rollback --from candidate --to baseline"));
-        assert!(rollback.contains("--baseline-id base"));
-        assert!(rollback.contains("--baseline-version 1"));
-        assert!(rollback.contains("--candidate-id cand"));
-        assert!(rollback.contains("--candidate-version 2"));
+        assert!(rollback.contains("--baseline-id=base"));
+        assert!(rollback.contains("--baseline-version=1"));
+        assert!(rollback.contains("--candidate-id=cand"));
+        assert!(rollback.contains("--candidate-version=2"));
         let text = render_learning_metrics_report(&report);
         assert!(text.contains(&format!("rollback: {rollback}")));
     }
@@ -501,4 +501,137 @@ fn output_order_is_deterministic_and_sorted() {
     assert!(text.contains("change t2: rejected"));
     let text2 = render_learning_metrics_report(&report);
     assert_eq!(text, text2);
+}
+
+#[test]
+fn rollback_command_quotes_adversarial_ids() {
+    let cases = [
+        ("a;rm -rf x", "'a;rm -rf x'"),
+        ("$(id)", "'$(id)'"),
+        ("`id`", "'`id`'"),
+        ("a'b", "'a'\\''b'"),
+        ("a b c", "'a b c'"),
+        ("--evil", "--evil"),
+    ];
+    for (id, expected) in cases {
+        let input = request(
+            metric_set(id, 1, vec![observation("t1", 1, 0, 0)]),
+            metric_set("cand", 2, vec![observation("t1", 1, 0, 0)]),
+        );
+        let report = compare_learning_metrics(&input).expect("comparison succeeds");
+        let rollback = report
+            .rollback
+            .as_deref()
+            .expect("rollback command is present");
+        assert!(
+            rollback.contains(&format!("--baseline-id={expected}")),
+            "id {id:?}: rollback {rollback}"
+        );
+        // The raw id must never be spliced into the command as a flag value.
+        assert!(!rollback.contains(&format!("--baseline-id {id}")));
+    }
+}
+
+#[test]
+fn control_char_ids_are_rejected() {
+    for id in ["a\nb", "a\rb", "a\u{0}b", "a\u{1}b"] {
+        let input = request(
+            metric_set(id, 1, vec![observation("t1", 1, 0, 0)]),
+            metric_set("cand", 2, vec![observation("t1", 1, 0, 0)]),
+        );
+        assert!(
+            matches!(
+                compare_learning_metrics(&input),
+                Err(LearningMetricsError::InvalidId(_))
+            ),
+            "id {id:?} must be rejected"
+        );
+    }
+}
+
+/// Test-only POSIX-word decoder mirroring the shell quoting contract.
+fn decode_shell_word(word: &str) -> Option<String> {
+    let chars: Vec<char> = word.chars().collect();
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if quoted {
+            if c == '\'' {
+                quoted = false;
+            } else {
+                out.push(c);
+            }
+            i += 1;
+        } else if c == '\'' {
+            quoted = true;
+            i += 1;
+        } else if c == '\\' && chars.get(i + 1) == Some(&'\'') {
+            out.push('\'');
+            i += 2;
+        } else if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':') {
+            out.push(c);
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+    (!quoted).then_some(out)
+}
+
+#[test]
+fn rendered_rollback_id_word_round_trips_for_every_metacharacter() {
+    let prefix = "rollback --from candidate --to baseline --baseline-id=";
+    let suffix_marker = " --baseline-version=";
+    let mut ids: Vec<String> = Vec::new();
+    for c in [
+        ';', '`', '$', '(', ')', '{', '}', '[', ']', '|', '&', '<', '>', '*', '?', '!', '#', '~',
+        '"', '\'', '\\', ' ',
+    ] {
+        ids.push(format!("a{c}b"));
+    }
+    ids.extend(
+        [
+            "x; touch /tmp/pwned;",
+            "x$(touch /tmp/pwned)",
+            "x`touch /tmp/pwned`",
+            "x && y || z",
+            "x | y & z",
+            "x > out >> out2 < in",
+            "x'; break; echo '",
+            "x\"; break; echo \"",
+            "--evil=value",
+            "-x",
+            "a b  c   d",
+        ]
+        .into_iter()
+        .map(str::to_string),
+    );
+
+    for id in ids {
+        let input = request(
+            metric_set(&id, 1, vec![observation("t1", 1, 0, 0)]),
+            metric_set("cand", 2, vec![observation("t1", 1, 0, 0)]),
+        );
+        let report = compare_learning_metrics(&input).expect("printable ids validate");
+        let command = report
+            .rollback
+            .as_deref()
+            .expect("rollback command present");
+        assert!(command.starts_with(prefix), "unexpected prefix: {command}");
+        let word_start = prefix.len();
+        let suffix_at = command
+            .rfind(suffix_marker)
+            .unwrap_or_else(|| panic!("suffix missing in {command}"));
+        assert!(suffix_at > word_start);
+        let word = &command[word_start..suffix_at];
+        let decoded = decode_shell_word(word)
+            .unwrap_or_else(|| panic!("rendered word is not a safe shell word: {word:?}"));
+        assert_eq!(decoded, id, "word {word:?} in command {command}");
+        // Flag/value attachment must use '=' so a leading dash cannot become
+        // a second option.
+        assert!(command.contains("--baseline-id="));
+        assert!(!command.contains("--baseline-id "));
+    }
 }

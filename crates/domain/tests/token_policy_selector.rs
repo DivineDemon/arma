@@ -1103,3 +1103,301 @@ fn serde_round_trips_and_rejects_unknown_fields() {
         .insert("extra".into(), serde_json::json!(1));
     assert!(serde_json::from_value::<PolicyTransform>(unknown_transform).is_err());
 }
+
+#[test]
+fn rejected_revoked_and_pending_transforms_are_skipped_and_leave_targets_unchanged() {
+    let cases: [(&str, ApprovalStatus, SkipReason); 3] = [
+        ("t-pending", ApprovalStatus::Pending, SkipReason::Unapproved),
+        ("t-rejected", ApprovalStatus::Rejected, SkipReason::Rejected),
+        ("t-revoked", ApprovalStatus::Revoked, SkipReason::Revoked),
+    ];
+    for (id, status, reason) in cases {
+        let mut transform = approved_transform(
+            id,
+            TransformKind::RecoveryReference,
+            instruction_target(),
+            "cap:compact",
+        );
+        transform.approval = status;
+        transform.approval_reference = None;
+        let request = selection_request(
+            vec![transform],
+            vec![retained("orig:instruction", instruction_content())],
+        );
+        let report = select_token_policy(&request).expect("selection succeeds");
+        assert_eq!(report.applied.len(), 0, "id {id}");
+        assert_eq!(report.skipped.len(), 1, "id {id}");
+        assert_eq!(report.skipped[0].transform_id, id);
+        assert_eq!(report.skipped[0].reason, reason, "id {id}");
+        assert_eq!(
+            report.sealed_payload.manifest.static_instructions[0].content,
+            instruction_content()
+        );
+        assert!(report.recovery_handles.is_empty());
+        assert_eq!(report.before, report.after);
+        recheck_final_serialization(&request, &report).expect("recheck succeeds");
+    }
+}
+
+#[test]
+fn revoked_transform_is_skipped_and_its_target_is_unchanged() {
+    let approved = approved_transform(
+        "t1",
+        TransformKind::RecoveryReference,
+        instruction_target(),
+        "cap:compact",
+    );
+    let mut revoked = approved_transform(
+        "t2",
+        TransformKind::RecoveryReference,
+        TransformTarget::Tool { id: TOOL_ID.into() },
+        "cap:compact",
+    );
+    revoked.approval = ApprovalStatus::Revoked;
+    revoked.approval_reference = None;
+    let request = selection_request(
+        vec![approved, revoked],
+        vec![retained("orig:instruction", instruction_content())],
+    );
+    let report = select_token_policy(&request).expect("selection succeeds");
+    assert_eq!(report.applied.len(), 1);
+    assert_eq!(report.applied[0].transform_id, "t1");
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].transform_id, "t2");
+    assert_eq!(report.skipped[0].reason, SkipReason::Revoked);
+    assert_eq!(
+        report.sealed_payload.manifest.tools[0].schema,
+        tool_schema()
+    );
+    assert_eq!(
+        report.sealed_payload.manifest.static_instructions[0].content,
+        "[recovery:handle:t1]"
+    );
+    assert!(
+        report
+            .recovery_handles
+            .iter()
+            .all(|handle| handle.transform_id == "t1")
+    );
+    recheck_final_serialization(&request, &report).expect("recheck succeeds");
+}
+
+#[test]
+fn recheck_rejects_extra_content_around_the_recovery_token() {
+    let collapse = approved_transform(
+        "t1",
+        TransformKind::CollapseWhitespace,
+        tail_target(),
+        "cap:compact",
+    );
+    let request = selection_request(vec![collapse], vec![retained("orig:tail", tail_content())]);
+    let mut report = select_token_policy(&request).expect("selection succeeds");
+    let token = report.recovery_handles[0].token.clone();
+    let tail = report.sealed_payload.manifest.tail.clone();
+    assert!(tail.content.ends_with(&format!(" {token}")));
+    let mut tampered = tail;
+    tampered.content.push_str(" extra");
+    let bytes = tampered.content.as_bytes().to_vec();
+    report.sealed_payload.manifest.tail = tampered;
+    let applied = &mut report.applied[0];
+    applied.span.after_digest = digest_bytes(&bytes);
+    applied.span.after_byte_length = bytes.len() as u64;
+    resync_sealed(&mut report);
+    let error = recheck_final_serialization(&request, &report)
+        .expect_err("extra content around the token is rejected");
+    match error {
+        TokenPolicySelectorError::ReportMismatch(message) => {
+            assert!(message.contains("transformed output for t1"), "{message}")
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn recheck_catches_wrong_after_span_digest_and_length() {
+    for field in ["after_digest", "after_byte_length"] {
+        let request = apply_one_recovery_request();
+        let mut report = select_token_policy(&request).expect("selection succeeds");
+        let applied = &mut report.applied[0];
+        if field == "after_digest" {
+            applied.span.after_digest = digest_bytes(b"tampered");
+        } else {
+            applied.span.after_byte_length += 1;
+        }
+        let error = recheck_final_serialization(&request, &report)
+            .expect_err("wrong after span is rejected");
+        assert!(
+            matches!(&error, TokenPolicySelectorError::ReportMismatch(_)),
+            "field {field}: {error}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gauntlet 1.14: forged-report / skipped-transform / handle / digest attacks.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn skipped_transform_target_that_changed_is_rejected_by_protected_fields() {
+    let mut rejected = approved_transform(
+        "t-rej",
+        TransformKind::RecoveryReference,
+        instruction_target(),
+        "cap:compact",
+    );
+    rejected.approval = ApprovalStatus::Rejected;
+    rejected.approval_reference = None;
+    let request = selection_request(
+        vec![rejected],
+        vec![retained("orig:instruction", instruction_content())],
+    );
+    let mut report = select_token_policy(&request).expect("honest selection skips");
+    assert_eq!(report.applied.len(), 0);
+    assert_eq!(report.skipped[0].reason, SkipReason::Rejected);
+
+    // Forge a content change on the skipped transform's target.
+    report.sealed_payload.manifest.static_instructions[0]
+        .content
+        .push_str(" FORGED");
+    resync_sealed(&mut report);
+    let error = recheck_final_serialization(&request, &report)
+        .expect_err("changed target of a skipped transform must be rejected");
+    assert!(
+        matches!(&error, TokenPolicySelectorError::ProtectedFieldChanged(field) if field == "instruction_content"),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn revoked_transform_cannot_be_replayed_as_applied() {
+    let approved_request = apply_one_recovery_request();
+    let report = select_token_policy(&approved_request).expect("approved selection");
+    assert_eq!(report.applied[0].transform_id, "t1");
+
+    // The same report is presented against a policy that revoked t1.
+    let mut revoked_request = approved_request.clone();
+    revoked_request.policy.transforms[0].approval = ApprovalStatus::Revoked;
+    revoked_request.policy.transforms[0].approval_reference = None;
+
+    let error = recheck_final_serialization(&revoked_request, &report)
+        .expect_err("a revoked transform must not verify as applied");
+    assert!(
+        matches!(&error, TokenPolicySelectorError::ReportMismatch(message) if message.contains("not eligible")),
+        "unexpected error: {error:?}"
+    );
+}
+
+#[test]
+fn wrong_recovery_handle_ids_are_rejected() {
+    // Mutating the applied record's handle id.
+    let request = apply_one_recovery_request();
+    let mut report = select_token_policy(&request).expect("selection");
+    report.applied[0].recovery_handle_id = "handle:forged".into();
+    let error = recheck_final_serialization(&request, &report).unwrap_err();
+    assert!(
+        matches!(&error, TokenPolicySelectorError::RecoveryHandleMismatch(_)),
+        "unexpected: {error:?}"
+    );
+
+    // Mutating the handle record's own id while the applied id stays valid.
+    let mut report = select_token_policy(&request).expect("selection");
+    report.recovery_handles[0].id = "handle:forged".into();
+    let error = recheck_final_serialization(&request, &report).unwrap_err();
+    assert!(
+        matches!(&error, TokenPolicySelectorError::RecoveryHandleMissing(_)),
+        "unexpected: {error:?}"
+    );
+}
+
+#[test]
+fn swapped_before_and_after_digests_are_rejected() {
+    let request = apply_one_recovery_request();
+    let mut report = select_token_policy(&request).expect("selection");
+    let before = report.applied[0].span.before_digest;
+    let after = report.applied[0].span.after_digest;
+    report.applied[0].span.before_digest = after;
+    report.applied[0].span.after_digest = before;
+    let error = recheck_final_serialization(&request, &report).unwrap_err();
+    assert!(
+        matches!(&error, TokenPolicySelectorError::ReportMismatch(message) if message.contains("before span")),
+        "unexpected: {error:?}"
+    );
+}
+
+#[test]
+fn extra_bytes_around_a_recovery_reference_token_are_rejected() {
+    let request = apply_one_recovery_request();
+    let mut report = select_token_policy(&request).expect("selection");
+    assert_eq!(
+        report.sealed_payload.manifest.static_instructions[0].content,
+        "[recovery:handle:t1]"
+    );
+    report.sealed_payload.manifest.static_instructions[0]
+        .content
+        .push_str(" extra");
+    let bytes = report.sealed_payload.manifest.static_instructions[0]
+        .content
+        .as_bytes()
+        .to_vec();
+    report.applied[0].span.after_digest = digest_bytes(&bytes);
+    report.applied[0].span.after_byte_length = bytes.len() as u64;
+    resync_sealed(&mut report);
+    let error = recheck_final_serialization(&request, &report).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            TokenPolicySelectorError::RecoveryHandleTokenMissing(_)
+        ) || matches!(&error, TokenPolicySelectorError::ReportMismatch(_)),
+        "unexpected: {error:?}"
+    );
+}
+
+#[test]
+fn duplicate_transform_targets_are_rejected_so_exact_output_cannot_be_chained() {
+    // Two transforms targeting the same component would make the baseline ->
+    // final mapping a chain; the exact-output check recomputes a single
+    // transform from the original, so the policy validator forbids the
+    // ambiguity up front.
+    let first = approved_transform(
+        "t1",
+        TransformKind::RecoveryReference,
+        instruction_target(),
+        "cap:compact",
+    );
+    let second = approved_transform(
+        "t2",
+        TransformKind::CollapseWhitespace,
+        instruction_target(),
+        "cap:compact",
+    );
+    let request = selection_request(
+        vec![first, second],
+        vec![retained("orig:instruction", instruction_content())],
+    );
+    let error = select_token_policy(&request).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            TokenPolicySelectorError::DuplicateTransformTarget(_)
+        ),
+        "unexpected: {error:?}"
+    );
+}
+
+#[test]
+fn forged_applied_transform_for_unknown_policy_id_is_rejected() {
+    let request = apply_one_recovery_request();
+    let mut report = select_token_policy(&request).expect("selection");
+    report.applied[0].transform_id = "t-ghost".into();
+    // Keep partition accounting consistent by renaming the handle too is not
+    // enough: the applied id must exist in the policy.
+    let error = recheck_final_serialization(&request, &report).unwrap_err();
+    // The partition check rejects an id absent from the policy; even if
+    // partition accounting were forged consistently, the per-record policy
+    // lookup rejects it as an unknown applied transform.
+    assert!(
+        matches!(&error, TokenPolicySelectorError::ReportMismatch(message)
+            if message.contains("transform partition") || message.contains("unknown applied transform")),
+        "unexpected: {error:?}"
+    );
+}

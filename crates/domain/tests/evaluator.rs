@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use arma_domain::{
-    AcceptanceHarness, AgentBudget, AgentBus, AgentBusError, AgentCapability, AgentId, AttemptId,
-    BaselineSnapshot, CandidateError, CandidatePatch, CapabilityLease, ComparisonBudget,
-    ComparisonCharge, CompetitiveRace, EvaluationInput, EvaluationRequest, EvaluatorError,
-    HarnessProbe, IndependentEvaluator, ProbeExpect, QualityDimension, QualityFloor, RaceContract,
-    SCORE_SCALE, Selection, Sha256Digest, SnapshotFile, SpawnedAgent, SwarmConflictPolicy,
-    SwarmCoordinator, SwarmGlobalCaps, SwarmOpen, SwarmPlan, SwarmPlanKind, SwarmReservationLedger,
-    SwarmSeat, SwarmSelectionCriteria, SwarmStateClass, SwarmStopCondition, UtcTimestamp,
+    AcceptanceHarness, AgentBudget, AgentBus, AgentId, AttemptId, BaselineSnapshot, CandidateError,
+    CandidatePatch, CapabilityLease, ComparisonBudget, ComparisonCharge, CompetitiveRace,
+    EvaluationInput, EvaluationRequest, EvaluatorError, HarnessProbe, IndependentEvaluator,
+    ProbeExpect, QualityDimension, QualityFloor, RaceContract, SCORE_SCALE, Selection,
+    Sha256Digest, SnapshotFile, SpawnedAgent, SwarmConflictPolicy, SwarmCoordinator,
+    SwarmGlobalCaps, SwarmOpen, SwarmPlan, SwarmPlanKind, SwarmReservationLedger, SwarmSeat,
+    SwarmSelectionCriteria, SwarmStateClass, SwarmStopCondition, UtcTimestamp,
     candidate_workspace_digest, coordinator_capabilities, digest_payload,
 };
 use serde::Deserialize;
@@ -639,17 +639,15 @@ fn evaluator_read_stays_inside_the_requested_slot() {
     assert!(!snapshot.files.contains_key("tests/answer.rs"));
     assert!(!format!("{snapshot:?}").contains("note-1"));
     assert!(!format!("{snapshot:?}").contains(&before[1].workspace_key));
+    // Worker leases carry Act now, but a worker is still not the
+    // coordinator identity for slot reads.
     assert!(matches!(
         race.read_slot(&field.bus, lease(&field, 0), at(NOW), 0),
-        Err(CandidateError::Bus(AgentBusError::MissingCapability(
-            AgentCapability::Act
-        )))
+        Err(CandidateError::CandidateCannotCompare)
     ));
     assert!(matches!(
         race.read_slot(&field.bus, lease(&field, 1), at(NOW), 0),
-        Err(CandidateError::Bus(AgentBusError::MissingCapability(
-            AgentCapability::Act
-        )))
+        Err(CandidateError::CandidateCannotCompare)
     ));
 }
 
@@ -697,9 +695,9 @@ fn uncharged_workspace_is_not_scored() {
             lease(&field, 0),
             at(NOW),
         ),
-        Err(EvaluatorError::Candidate(CandidateError::Bus(
-            AgentBusError::MissingCapability(AgentCapability::Act)
-        )))
+        Err(EvaluatorError::Candidate(
+            CandidateError::CandidateCannotCompare
+        ))
     ));
 }
 

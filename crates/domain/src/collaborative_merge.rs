@@ -100,6 +100,8 @@ impl CollaborativeMerge {
 
     /// Reject the entire batch if a worker, path, dependency, or base is wrong.
     /// An empty batch completes a unit whose work requires no file changes.
+    /// Submission is a mutating swarm action, so the worker lease must carry
+    /// [`AgentCapability::Act`] in addition to holding the unit's slot.
     pub fn submit(
         &mut self,
         coordinator: &SwarmCoordinator,
@@ -110,7 +112,7 @@ impl CollaborativeMerge {
         patches: &[CollaborativePatch],
     ) -> Result<(), MergeError> {
         coordinator.authorize_merge_session(self.session)?;
-        let worker = bus.authorize_capability(lease, now, AgentCapability::Read)?;
+        let worker = bus.authorize_capability(lease, now, AgentCapability::Act)?;
         let owner = self
             .graph()
             .owner(unit)

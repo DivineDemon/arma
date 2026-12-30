@@ -722,7 +722,7 @@ fn attempts_are_unique_workspaces_are_isolated_and_agents_cannot_self_spawn() {
     assert_ne!(first.identity.id, second.identity.id);
     assert_ne!(first.identity.id, coordinator_agent.id);
     assert_ne!(second.identity.id, coordinator_agent.id);
-    assert!(!first.lease.capabilities.contains(&AgentCapability::Act));
+    assert!(first.lease.capabilities.contains(&AgentCapability::Act));
     assert!(first.lease.capabilities.contains(&AgentCapability::Send));
     assert_eq!(first.lease.capabilities, worker_capabilities());
     assert_eq!(bus.message_count(), 0);

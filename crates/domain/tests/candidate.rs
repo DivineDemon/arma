@@ -565,6 +565,8 @@ fn fixture_produces_competing_patches_without_contamination() {
             AgentCapability::Send
         )))
     ));
+    // Worker leases carry Act now, but a worker is still not the
+    // coordinator identity: coordinator-only race operations reject it.
     assert!(matches!(
         race.charge_evaluation(
             &field.bus,
@@ -572,15 +574,11 @@ fn fixture_produces_competing_patches_without_contamination() {
             at(NOW),
             charge(0, 1, 1, left.workspace_digest)
         ),
-        Err(CandidateError::Bus(AgentBusError::MissingCapability(
-            AgentCapability::Act
-        )))
+        Err(CandidateError::CandidateCannotCompare)
     ));
     assert!(matches!(
         race.evaluations(&field.bus, &field.agents[1].lease, at(NOW), 0),
-        Err(CandidateError::Bus(AgentBusError::MissingCapability(
-            AgentCapability::Act
-        )))
+        Err(CandidateError::CandidateCannotCompare)
     ));
 }
 
@@ -792,4 +790,86 @@ fn open_rejects_non_race_incomplete_field_and_unbounded_budget() {
         CompetitiveRace::open(&field.plan, &tampered, baseline, contract, budget),
         Err(CandidateError::WorkspaceKeyMismatch { slot: 0 })
     ));
+}
+
+#[test]
+fn worker_lease_with_act_is_still_denied_every_coordinator_race_operation() {
+    let field = spawn_pair(100, 40);
+    let mut race = CompetitiveRace::open(
+        &field.plan,
+        &field.agents,
+        BaselineSnapshot { files: Vec::new() },
+        RaceContract {
+            acceptance: "shared contract".into(),
+        },
+        ComparisonBudget {
+            tokens: 10,
+            spend_pico_usd: 10,
+            evaluations: 4,
+        },
+    )
+    .unwrap();
+
+    let worker0 = &field.agents[0].lease;
+    let worker1 = &field.agents[1].lease;
+    // The capability that used to be missing is now present...
+    assert!(worker0.capabilities.contains(&AgentCapability::Act));
+    assert!(worker1.capabilities.contains(&AgentCapability::Act));
+    // ...and the lease is genuinely the live slot owner: its worker view works.
+    let ctx0 = race
+        .context(&field.bus, worker0, at(NOW))
+        .expect("worker may read its own context");
+    assert_eq!(ctx0.slot, 0);
+
+    // Every coordinator-only race operation rejects the Act-bearing worker
+    // with the identity/lease separation error, not a capability error.
+    let charge_req = charge(0, 1, 1, ctx0.workspace_digest);
+    assert!(matches!(
+        race.charge_evaluation(&field.bus, worker0, at(NOW), charge_req),
+        Err(CandidateError::CandidateCannotCompare)
+    ));
+    assert!(matches!(
+        race.charge_evaluation(&field.bus, worker1, at(NOW), charge_req),
+        Err(CandidateError::CandidateCannotCompare)
+    ));
+    assert!(matches!(
+        race.evaluations(&field.bus, worker0, at(NOW), 0),
+        Err(CandidateError::CandidateCannotCompare)
+    ));
+    assert!(matches!(
+        race.evaluations(&field.bus, worker1, at(NOW), 0),
+        Err(CandidateError::CandidateCannotCompare)
+    ));
+    // A worker cannot read its own slot through the coordinator path, nor a
+    // peer's slot.
+    for (lease, slot) in [(worker0, 0u32), (worker0, 1), (worker1, 0), (worker1, 1)] {
+        assert!(
+            matches!(
+                race.read_slot(&field.bus, lease, at(NOW), slot),
+                Err(CandidateError::CandidateCannotCompare)
+            ),
+            "worker must not read slot {slot} via coordinator path"
+        );
+    }
+
+    // Positive controls: the coordinator lease performs the same operations,
+    // proving the rejection is identity-based and the race is correctly built.
+    assert!(
+        race.evaluations(&field.bus, &field.coordinator, at(NOW), 0)
+            .unwrap()
+            .is_empty()
+    );
+    let slot = race
+        .read_slot(&field.bus, &field.coordinator, at(NOW), 0)
+        .unwrap();
+    assert_eq!(slot.slot, 0);
+    let sealed = race
+        .charge_evaluation(
+            &field.bus,
+            &field.coordinator,
+            at(NOW),
+            charge(0, 1, 1, ctx0.workspace_digest),
+        )
+        .expect("coordinator lease may charge the slot");
+    assert_eq!(sealed.slot, 0);
 }

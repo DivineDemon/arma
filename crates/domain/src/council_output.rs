@@ -16,8 +16,11 @@
 //! [`CodeChangeGrant::ReadOnly`] admits no workspace writes. Any proposed
 //! write is [`CouncilOutputError::UnauthorizedWrite`] and is absent from the
 //! report. [`CodeChangeGrant::Authorized`] admits only the proposed writes,
-//! with blank and duplicate paths rejected. This function does not apply
-//! those writes and does not write the journal [`crate::DecisionRecord`].
+//! with blank, unsafe, and duplicate paths rejected. An admitted path is a
+//! canonical workspace-relative path without absolute roots, `.` or `..`
+//! components, empty components, backslashes, drive prefixes, or control
+//! characters. This function does not apply those writes and does not write
+//! the journal [`crate::DecisionRecord`].
 //! Material ADR persistence is [`crate::ArchitectureDecision`]. The records
 //! have no field for private
 //! reasoning.
@@ -184,6 +187,8 @@ pub enum CouncilOutputError {
     UnauthorizedWrite { path: String },
     #[error("proposed write path is blank")]
     BlankWritePath,
+    #[error("proposed write path {0:?} is not a safe workspace-relative path")]
+    InvalidWritePath(String),
     #[error("proposed write path {0} is listed more than once")]
     DuplicateWritePath(String),
 }
@@ -361,10 +366,7 @@ fn validate_writes(
     let mut seen = BTreeSet::new();
     let mut admitted = Vec::with_capacity(writes.len());
     for write in writes {
-        let path = write.path.trim().to_owned();
-        if path.is_empty() {
-            return Err(CouncilOutputError::BlankWritePath);
-        }
+        let path = canonical_write_path(&write.path)?;
         if !seen.insert(path.clone()) {
             return Err(CouncilOutputError::DuplicateWritePath(path));
         }
@@ -376,6 +378,33 @@ fn validate_writes(
         });
     }
     Ok(admitted)
+}
+
+fn canonical_write_path(raw: &str) -> Result<String, CouncilOutputError> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return Err(CouncilOutputError::BlankWritePath);
+    }
+    // Reject any control character, including NUL and newlines. Backslashes
+    // and colons are rejected so Windows separators, drive prefixes, and
+    // alternate data streams cannot change the meaning of a path.
+    if path.chars().any(char::is_control)
+        || path.contains('\\')
+        || path.contains(':')
+        || path.starts_with('/')
+    {
+        return Err(CouncilOutputError::InvalidWritePath(raw.to_owned()));
+    }
+    for component in path.split('/') {
+        if component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.trim() != component
+        {
+            return Err(CouncilOutputError::InvalidWritePath(raw.to_owned()));
+        }
+    }
+    Ok(path.to_owned())
 }
 
 fn evidence_digest(source: &EvidenceKind) -> Option<Sha256Digest> {

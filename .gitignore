@@ -25,3 +25,8 @@ __pycache__/
 .cursor/
 .claude/
 *.profraw
+
+# TLA+ TLC trace/state artifacts (specs themselves are tracked).
+specs/tla/*_TTrace_*
+specs/tla/states/
+specs/tla/**/states/

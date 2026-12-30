@@ -2130,3 +2130,371 @@ fn sample_request() -> LearningBoundaryRequest {
         heads: vec![head("other-head", project, scope, 1)],
     }
 }
+
+#[test]
+fn subject_whitespace_is_trimmed_for_head_lookup_consent_and_admitted_record() {
+    let project = ProjectId::generate();
+    let task = RootTaskId::generate();
+    let head = head("h", project, LessonScope::Global {}, 1);
+    let second = public_body("second version", LessonScope::Global {});
+    let mut proposal = propose(
+        "v2",
+        "  h  ",
+        PolicyField::LessonStatement,
+        LessonScope::Global {},
+        &second,
+        project,
+        Some(task),
+    );
+    proposal.version = version(2);
+    proposal.supersedes = Some(version(1));
+    let attributed = wrap(
+        ProposalChannel::ControlChannel,
+        project,
+        Some(task),
+        proposal,
+    );
+    let consent = {
+        let mut consent = grant(project, "  h  ");
+        consent.version = version(2);
+        consent
+    };
+    let report = judge(
+        vec![attributed],
+        vec![classes("v2", &second)],
+        vec![consent],
+        vec![head],
+    );
+    let lesson = admitted(&report, "v2");
+    assert_eq!(lesson.subject, "h");
+}
+
+#[test]
+fn padded_subject_is_a_duplicate_of_the_trimmed_subject() {
+    let project = ProjectId::generate();
+    let task = RootTaskId::generate();
+    let first = public_body("first version", LessonScope::Global {});
+    let second = public_body("second version", LessonScope::Global {});
+    let mut left = propose(
+        "p1",
+        "dup",
+        PolicyField::LessonStatement,
+        LessonScope::Global {},
+        &first,
+        project,
+        Some(task),
+    );
+    left.version = version(1);
+    let mut right = propose(
+        "p2",
+        " dup ",
+        PolicyField::LessonStatement,
+        LessonScope::Global {},
+        &second,
+        project,
+        Some(task),
+    );
+    right.version = version(1);
+    let request = LearningBoundaryRequest {
+        schema_version: SchemaVersion::V1,
+        as_of: at(AS_OF),
+        protected: snapshot(),
+        proposals: vec![
+            wrap(ProposalChannel::ControlChannel, project, Some(task), left),
+            wrap(ProposalChannel::ControlChannel, project, Some(task), right),
+        ],
+        classifications: vec![classes("p1", &first), classes("p2", &second)],
+        consents: Vec::new(),
+        heads: Vec::new(),
+    };
+    assert!(matches!(
+        judge_learning_boundary(&request),
+        Err(LearningBoundaryError::DuplicateSubject(_))
+    ));
+}
+
+#[test]
+fn cross_project_consent_is_rejected_even_beside_local_decisions() {
+    let project = ProjectId::generate();
+    let other = ProjectId::generate();
+    let task = RootTaskId::generate();
+    let body = public_body("share the formatter", LessonScope::Global {});
+    let subject = "cross";
+    let proposal = wrap(
+        ProposalChannel::ControlChannel,
+        project,
+        Some(task),
+        propose(
+            subject,
+            subject,
+            PolicyField::LessonStatement,
+            LessonScope::Global {},
+            &body,
+            project,
+            Some(task),
+        ),
+    );
+
+    // A local grant beside a cross-project record is still a mismatch.
+    let mut consents = vec![grant(project, subject)];
+    consents.push(grant(other, subject));
+    let report = judge(
+        vec![proposal.clone()],
+        vec![classes(subject, &body)],
+        consents,
+        Vec::new(),
+    );
+    assert_eq!(reason(&report, subject), RejectionReason::ConsentMismatch);
+
+    // A local denial beside a cross-project record is still a mismatch.
+    let mut denied = grant(project, subject);
+    denied.decision = ConsentDecision::Denied;
+    let mut consents = vec![denied];
+    consents.push(grant(other, subject));
+    let report = judge(
+        vec![proposal.clone()],
+        vec![classes(subject, &body)],
+        consents,
+        Vec::new(),
+    );
+    assert_eq!(reason(&report, subject), RejectionReason::ConsentMismatch);
+
+    // A local expiry beside a cross-project record is still a mismatch.
+    let mut expired = grant(project, subject);
+    expired.expires_at = Some(at(AS_OF));
+    let mut consents = vec![expired];
+    consents.push(grant(other, subject));
+    let report = judge(
+        vec![proposal.clone()],
+        vec![classes(subject, &body)],
+        consents,
+        Vec::new(),
+    );
+    assert_eq!(reason(&report, subject), RejectionReason::ConsentMismatch);
+
+    // A cross-project record for another version is not a mismatch.
+    let mut foreign = grant(other, subject);
+    foreign.version = version(2);
+    let report = judge(
+        vec![proposal.clone()],
+        vec![classes(subject, &body)],
+        vec![grant(project, subject), foreign],
+        Vec::new(),
+    );
+    assert_eq!(admitted(&report, subject).scope, LessonScope::Global {});
+}
+
+// ---------------------------------------------------------------------------
+// Gauntlet 1.14: consent precedence, order independence, Unicode trimming.
+// ---------------------------------------------------------------------------
+
+fn consent_proposal(project: ProjectId, subject: &str) -> (AttributedProposal, Body) {
+    let task = RootTaskId::generate();
+    let body = public_body("share the formatter", LessonScope::Global {});
+    let proposal = wrap(
+        ProposalChannel::ControlChannel,
+        project,
+        Some(task),
+        propose(
+            "p-consent",
+            subject,
+            PolicyField::LessonStatement,
+            LessonScope::Global {},
+            &body,
+            project,
+            Some(task),
+        ),
+    );
+    (proposal, body)
+}
+
+fn all_permutations<T: Clone>(items: Vec<T>) -> Vec<Vec<T>> {
+    fn recurse<T: Clone>(mut remaining: Vec<T>, current: Vec<T>, out: &mut Vec<Vec<T>>) {
+        if remaining.is_empty() {
+            out.push(current);
+            return;
+        }
+        for i in 0..remaining.len() {
+            let mut next = current.clone();
+            let item = remaining.remove(i);
+            next.push(item.clone());
+            recurse(remaining.clone(), next, out);
+            remaining.insert(i, item);
+        }
+    }
+    let mut out = Vec::new();
+    recurse(items, Vec::new(), &mut out);
+    out
+}
+
+#[test]
+fn cross_project_mismatch_is_order_independent_and_beats_local_decisions() {
+    let project = ProjectId::generate();
+    let other = ProjectId::generate();
+    let (proposal, body) = consent_proposal(project, "subject-x");
+
+    let local_grant = grant(project, "subject-x");
+    let mut local_denied = grant(project, "subject-x");
+    local_denied.decision = ConsentDecision::Denied;
+    let mut local_expired = grant(project, "subject-x");
+    local_expired.expires_at = Some(at(AS_OF));
+    let foreign = grant(other, "subject-x");
+
+    // Every permutation of [grant, denied, foreign] must be a mismatch:
+    // a same-project decision earlier or later cannot pre-empt the foreign
+    // record, and the foreign record cannot be hidden by ordering.
+    for order in all_permutations(vec![
+        local_grant.clone(),
+        local_denied.clone(),
+        foreign.clone(),
+    ]) {
+        let report = judge(
+            vec![proposal.clone()],
+            vec![classes("p-consent", &body)],
+            order,
+            Vec::new(),
+        );
+        assert_eq!(
+            reason(&report, "p-consent"),
+            RejectionReason::ConsentMismatch,
+            "permutation must fail closed"
+        );
+    }
+
+    // Two-record orderings for each local decision.
+    for local in [&local_grant, &local_denied, &local_expired] {
+        for order in [
+            vec![local.clone(), foreign.clone()],
+            vec![foreign.clone(), local.clone()],
+        ] {
+            let report = judge(
+                vec![proposal.clone()],
+                vec![classes("p-consent", &body)],
+                order,
+                Vec::new(),
+            );
+            assert_eq!(
+                reason(&report, "p-consent"),
+                RejectionReason::ConsentMismatch
+            );
+        }
+    }
+}
+
+#[test]
+fn same_project_consent_precedence_table() {
+    let project = ProjectId::generate();
+    let (proposal, body) = consent_proposal(project, "precedence");
+
+    let valid = grant(project, "precedence");
+    let mut denied = grant(project, "precedence");
+    denied.decision = ConsentDecision::Denied;
+    let mut expired = grant(project, "precedence");
+    expired.expires_at = Some(at(AS_OF - 1));
+    let mut future = grant(project, "precedence");
+    future.recorded_at = at(AS_OF + 100);
+
+    let run = |consents: Vec<ConsentRecord>| {
+        judge(
+            vec![proposal.clone()],
+            vec![classes("p-consent", &body)],
+            consents,
+            Vec::new(),
+        )
+    };
+
+    // Denial beats a valid grant in either order.
+    for order in [
+        vec![denied.clone(), valid.clone()],
+        vec![valid.clone(), denied.clone()],
+    ] {
+        assert_eq!(
+            reason(&run(order), "p-consent"),
+            RejectionReason::ConsentDenied
+        );
+    }
+    // A valid grant admits.
+    let report = run(vec![valid.clone()]);
+    assert_eq!(admitted(&report, "p-consent").subject, "precedence");
+    // An expired-only grant is expired.
+    assert_eq!(
+        reason(&run(vec![expired.clone()]), "p-consent"),
+        RejectionReason::ConsentExpired
+    );
+    // A future-dated grant is not yet effective and contributes nothing.
+    assert_eq!(
+        reason(&run(vec![future.clone()]), "p-consent"),
+        RejectionReason::ConsentMissing
+    );
+    // No records at all.
+    assert_eq!(
+        reason(&run(Vec::new()), "p-consent"),
+        RejectionReason::ConsentMissing
+    );
+    // A valid grant beside an expired one still admits (grant wins).
+    let report = run(vec![expired, valid]);
+    assert_eq!(admitted(&report, "p-consent").subject, "precedence");
+}
+
+#[test]
+fn unicode_whitespace_subjects_trim_in_consent_head_and_admitted_lesson() {
+    let project = ProjectId::generate();
+    let task = RootTaskId::generate();
+
+    // Outer Unicode whitespace (NBSP, EM SPACE, IDEOGRAPHIC SPACE, tabs) is
+    // trimmed by str::trim on every subject boundary.
+    let padded = "\u{3000}\t  h  \u{00a0}\u{2003}";
+    let body = public_body("unicode trimmed subject", LessonScope::Global {});
+    let proposal = wrap(
+        ProposalChannel::ControlChannel,
+        project,
+        Some(task),
+        propose(
+            "u1",
+            padded,
+            PolicyField::LessonStatement,
+            LessonScope::Global {},
+            &body,
+            project,
+            Some(task),
+        ),
+    );
+    let consent = grant(project, padded);
+    let report = judge(
+        vec![proposal],
+        vec![classes("u1", &body)],
+        vec![consent],
+        Vec::new(),
+    );
+    let lesson = admitted(&report, "u1");
+    assert_eq!(lesson.subject, "h");
+
+    // Head lookup also trims: a v2 proposal with a padded subject finds the
+    // head whose subject is padded differently.
+    let second = public_body("second unicode version", LessonScope::Global {});
+    let mut v2 = propose(
+        "u2",
+        "  head-subject\u{3000}",
+        PolicyField::LessonStatement,
+        LessonScope::Global {},
+        &second,
+        project,
+        Some(task),
+    );
+    v2.version = version(2);
+    v2.supersedes = Some(version(1));
+    let v2 = wrap(ProposalChannel::ControlChannel, project, Some(task), v2);
+    let head = head("\u{00a0}head-subject  ", project, LessonScope::Global {}, 1);
+    let consent = {
+        let mut c = grant(project, "\u{2003}head-subject");
+        c.version = version(2);
+        c
+    };
+    let report = judge(
+        vec![v2],
+        vec![classes("u2", &second)],
+        vec![consent],
+        vec![head],
+    );
+    assert_eq!(admitted(&report, "u2").subject, "head-subject");
+}

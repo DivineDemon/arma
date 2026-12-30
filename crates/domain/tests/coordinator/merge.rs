@@ -267,3 +267,127 @@ fn completed_units_cannot_substitute_for_final_aggregate_verification() {
     );
     assert!(f.report_success().is_none());
 }
+
+#[test]
+fn submit_requires_act_and_slot_ownership() {
+    let mut f = Fixture::open();
+    let alpha = id("alpha");
+    // The owner slot with an Act lease submits successfully.
+    f.submit(0, &alpha, &[patch("src/alpha", None, "one")])
+        .unwrap();
+    // An Act lease for a non-owner slot is rejected.
+    assert!(matches!(
+        f.submit(1, &alpha, &[patch("src/alpha", None, "one")]),
+        Err(MergeError::WrongWorker { .. })
+    ));
+    // A Read-only lease is rejected by submit.
+    let mut read_caps = worker_capabilities();
+    read_caps.remove(&AgentCapability::Act);
+    let (_agent, read_lease) = enroll(&mut f.bus, NODE, read_caps);
+    assert!(matches!(
+        f.merge.submit(
+            &f.coordinator,
+            &f.bus,
+            &read_lease,
+            at(NOW),
+            &alpha,
+            &[patch("src/alpha", None, "one")]
+        ),
+        Err(MergeError::Bus(AgentBusError::MissingCapability(
+            AgentCapability::Act
+        )))
+    ));
+}
+
+#[test]
+fn act_worker_lease_submits_its_patch_but_cannot_run_coordinator_ops() {
+    let mut f = Fixture::open();
+    let alpha = id("alpha");
+
+    // The exact Act-bearing worker lease for slot 0.
+    let worker_lease = f.workers[0].lease.clone();
+    assert!(worker_lease.capabilities.contains(&AgentCapability::Act));
+    let worker_attempt = f.workers[0].identity.attempt_id;
+
+    // Positive: the same lease submits the patch owned by its slot.
+    f.merge
+        .submit(
+            &f.coordinator,
+            &f.bus,
+            &worker_lease,
+            at(NOW),
+            &alpha,
+            &[patch("src/alpha", None, "one")],
+        )
+        .expect("slot owner with Act submits its merge patch");
+
+    // Negative: every coordinator-only action rejects the worker identity
+    // even though the lease now carries Act.
+    let finalize = f
+        .merge
+        .finalize(&mut f.coordinator, &f.bus, &worker_lease, at(NOW));
+    assert!(
+        matches!(
+            finalize,
+            Err(MergeError::Coordinator(
+                CoordinatorError::CoordinatorLeaseRequired
+            ))
+        ),
+        "worker must not finalize the merge: {finalize:?}"
+    );
+
+    let spawn = f.coordinator.spawn(
+        &mut f.bus,
+        &mut f.ledger,
+        &worker_lease,
+        arma_domain::SpawnRequest {
+            slot: 99,
+            agent_id: AgentId::generate(),
+            attempt_id: AttemptId::generate(),
+            now: at(NOW),
+            expires_at: at(NOW + 60_000),
+        },
+    );
+    assert!(
+        matches!(spawn, Err(CoordinatorError::CoordinatorLeaseRequired)),
+        "worker must not spawn: {spawn:?}"
+    );
+
+    let release = f
+        .coordinator
+        .release_agent(&mut f.bus, &mut f.ledger, &worker_lease, 0, at(NOW));
+    assert!(
+        matches!(release, Err(CoordinatorError::CoordinatorLeaseRequired)),
+        "worker must not release agents: {release:?}"
+    );
+
+    let usage = f.coordinator.record_agent_usage(
+        &f.bus,
+        &mut f.ledger,
+        &worker_lease,
+        worker_attempt,
+        budget(1, 1),
+        at(NOW),
+    );
+    assert!(
+        matches!(usage, Err(CoordinatorError::CoordinatorLeaseRequired)),
+        "worker must not record coordinator usage: {usage:?}"
+    );
+
+    let converge = f.coordinator.converge(
+        &mut f.bus,
+        &mut f.ledger,
+        &worker_lease,
+        at(NOW),
+        SwarmObservation::default(),
+    );
+    assert!(
+        matches!(converge, Err(CoordinatorError::CoordinatorLeaseRequired)),
+        "worker must not converge/stop the swarm: {converge:?}"
+    );
+
+    // The rejected coordinator calls must not have mutated live state: both
+    // workers remain live and the alpha patch stays staged exactly once.
+    assert_eq!(f.coordinator.assignments().len(), 2);
+    assert!(f.merge.staged_files().contains_key("src/alpha"));
+}

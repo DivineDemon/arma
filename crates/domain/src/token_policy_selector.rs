@@ -18,11 +18,12 @@
 //! 2. Serialize the baseline manifest deterministically and record its byte
 //!    count and digest.
 //! 3. Evaluate transforms in deterministic id order. A transform is skipped
-//!    when it is unapproved, its capability is unknown or declared
-//!    unsupported, its evidence is insufficient, its target is absent, or
-//!    its original bytes are not retained. Unknown capability, insufficient
-//!    evidence and unavailable originals disable only the affected
-//!    transform.
+//!    when it is pending (`Unapproved`), rejected (`Rejected`), or revoked
+//!    (`Revoked`), its capability is unknown or declared unsupported, its
+//!    evidence is insufficient, its target is absent, or its original bytes
+//!    are not retained. Unknown capability, insufficient evidence and
+//!    unavailable originals disable only the affected transform. A skipped or
+//!    revoked transform never authorizes its target to change.
 //! 4. Apply eligible transforms in place. Each applied transform embeds a
 //!    recovery-handle token in the targeted component and records the
 //!    affected span, original digest and retained-original reference.
@@ -31,8 +32,12 @@
 //!    permission, data-classification, quota and headroom checks remain
 //!    authoritative and are re-validated against the final payload.
 //!    Protected manifest fields (identity, permissions, classification, tool
-//!    framing and component identities/names) must match the baseline.
-//!    Any drift, handle mismatch or check failure rejects the request.
+//!    framing and component identities/names) must match the baseline, and
+//!    only targets of applied transforms may change content. Each applied
+//!    transform must equal the exact deterministic output of
+//!    [`apply_transform_content`] for the original span and its bound
+//!    recovery-handle token. Any drift, handle mismatch or check failure
+//!    rejects the request.
 //!
 //! All input, output and error types use `serde` with
 //! `deny_unknown_fields`; ordering is deterministic and arithmetic is
@@ -135,6 +140,8 @@ impl EvidenceStrength {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SkipReason {
     Unapproved,
+    Rejected,
+    Revoked,
     UnknownCapability,
     UnsupportedCapability,
     InsufficientEvidence,
@@ -146,6 +153,8 @@ impl SkipReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Unapproved => "unapproved",
+            Self::Rejected => "rejected",
+            Self::Revoked => "revoked",
             Self::UnknownCapability => "unknown_capability",
             Self::UnsupportedCapability => "unsupported_capability",
             Self::InsufficientEvidence => "insufficient_evidence",
@@ -923,8 +932,11 @@ fn skip_reason(
     transform: &PolicyTransform,
     manifest: &PayloadManifest,
 ) -> Option<SkipReason> {
-    if transform.approval != ApprovalStatus::Approved {
-        return Some(SkipReason::Unapproved);
+    match transform.approval {
+        ApprovalStatus::Approved => {}
+        ApprovalStatus::Pending => return Some(SkipReason::Unapproved),
+        ApprovalStatus::Rejected => return Some(SkipReason::Rejected),
+        ApprovalStatus::Revoked => return Some(SkipReason::Revoked),
     }
     match request
         .policy
@@ -1056,14 +1068,15 @@ fn validate_all_checks(
 }
 
 fn validate_protected_fields(
-    request: &TokenPolicySelectionRequest,
     original: &PayloadManifest,
     final_manifest: &PayloadManifest,
+    applied: &[AppliedTransform],
 ) -> Result<(), TokenPolicySelectorError> {
-    // Components targeted by a policy transform may legitimately change
-    // content; only untouched components must be byte-stable.
+    // Only components targeted by an applied transform may change content.
+    // Skipped, rejected, or revoked transforms never legitimately mutate a
+    // component.
     let mut targeted = std::collections::BTreeSet::new();
-    for transform in &request.policy.transforms {
+    for transform in applied {
         targeted.insert(transform.target.id().to_string());
     }
     if original.actor != final_manifest.actor {
@@ -1256,13 +1269,19 @@ fn verify_report_records(
                 applied.transform_id
             )));
         }
+        let expected_handle_id = format!("handle:{}", applied.transform_id);
+        if applied.recovery_handle_id != expected_handle_id {
+            return Err(TokenPolicySelectorError::RecoveryHandleMismatch(
+                applied.recovery_handle_id.clone(),
+            ));
+        }
         let Some(handle) = report
             .recovery_handles
             .iter()
-            .find(|handle| handle.id == applied.recovery_handle_id)
+            .find(|handle| handle.id == expected_handle_id)
         else {
             return Err(TokenPolicySelectorError::RecoveryHandleMissing(
-                applied.recovery_handle_id.clone(),
+                expected_handle_id,
             ));
         };
         if !referenced_handles.insert(handle.id.clone()) {
@@ -1319,7 +1338,7 @@ fn verify_report_records(
                 applied.transform_id
             )));
         }
-        let expected_token = format!("[recovery:{}]", handle.id);
+        let expected_token = format!("[recovery:{expected_handle_id}]");
         if handle.token != expected_token {
             return Err(TokenPolicySelectorError::RecoveryHandleMismatch(
                 handle.id.clone(),
@@ -1336,6 +1355,19 @@ fn verify_report_records(
                 handle.id.clone(),
             ));
         }
+        let expected_content =
+            apply_transform_content(handle.kind, original_content, &expected_token);
+        if final_content != expected_content {
+            return Err(TokenPolicySelectorError::ReportMismatch(format!(
+                "transformed output for {}",
+                applied.transform_id
+            )));
+        }
+        let Some(expected_original) = find_retained_original(request, original_content) else {
+            return Err(TokenPolicySelectorError::RecoveryHandleOriginalUnavailable(
+                handle.id.clone(),
+            ));
+        };
         let Some(retained) = request
             .retained_originals
             .iter()
@@ -1345,7 +1377,8 @@ fn verify_report_records(
                 handle.id.clone(),
             ));
         };
-        if retained.digest != handle.original_digest
+        if handle.original_id != expected_original.id
+            || retained.digest != handle.original_digest
             || retained.byte_length != handle.original_byte_length
             || retained.bytes.as_slice() != original_bytes
         {
@@ -1597,7 +1630,7 @@ pub fn recheck_final_serialization(
     }
 
     validate_all_checks(&sealed.manifest, &request.payload.checks, recomputed_len)?;
-    validate_protected_fields(request, &request.payload.manifest, &sealed.manifest)?;
+    validate_protected_fields(&request.payload.manifest, &sealed.manifest, &report.applied)?;
     verify_report_records(request, report)?;
     if report.inference.baseline_calls != request.baseline_inference_calls
         || report.inference.selected_calls != request.baseline_inference_calls

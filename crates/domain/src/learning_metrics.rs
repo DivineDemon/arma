@@ -12,12 +12,17 @@
 //! and the evidence ids that must link exactly those observation ids.
 //!
 //! Validation is fail-closed: the schema version must be
-//! [`SchemaVersion::V1`]; set and observation ids must be non-blank and
-//! unique within a set, and set ids must be unique across sets; set
+//! [`SchemaVersion::V1`]; set and observation ids and evidence ids must be
+//! non-blank and contain no control characters; set and observation ids must
+//! be unique within a set, and set ids must be unique across sets; set
 //! versions must be positive;
 //! observation totals must be positive; success must not exceed total;
 //! cost must not exceed [`MAX_COST`]; and the evidence list of a set must
 //! contain exactly the observation ids of that set.
+//! Rollback arguments are rendered as POSIX shell words: simple identifiers
+//! stay unquoted, while any other printable id is single-quoted with embedded
+//! single quotes escaped. Flag values use `=` so an id that begins with `-`
+//! cannot be parsed as another option.
 //!
 //! All arithmetic is checked integer arithmetic. Success rates are exact
 //! basis points: `success * 10000 / sample_size`. Average cost per sample
@@ -233,10 +238,14 @@ pub enum LearningMetricsError {
     UnsupportedSchema(SchemaVersion),
     #[error("id {0} is blank")]
     BlankId(String),
+    #[error("id {0:?} contains a control character")]
+    InvalidId(String),
     #[error("id {0} is duplicated")]
     DuplicateId(String),
     #[error("evidence id {0} is blank")]
     BlankEvidence(String),
+    #[error("evidence id {0:?} contains a control character")]
+    InvalidEvidence(String),
     #[error("evidence id {0} is duplicated")]
     DuplicateEvidence(String),
     #[error("observation {0} has no evidence link")]
@@ -263,6 +272,10 @@ fn blank(value: &str) -> bool {
     value.trim().is_empty()
 }
 
+fn contains_control(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
 fn validate_request(request: &LearningMetricsRequest) -> Result<(), LearningMetricsError> {
     if request.schema_version != SchemaVersion::V1 {
         return Err(LearningMetricsError::UnsupportedSchema(
@@ -285,6 +298,9 @@ fn validate_set(set: &LearningMetricsSet) -> Result<(), LearningMetricsError> {
     if blank(&set.id) {
         return Err(LearningMetricsError::BlankId(set.id.clone()));
     }
+    if contains_control(&set.id) {
+        return Err(LearningMetricsError::InvalidId(set.id.clone()));
+    }
     if set.version == 0 {
         return Err(LearningMetricsError::InvalidVersion {
             id: set.id.clone(),
@@ -295,6 +311,9 @@ fn validate_set(set: &LearningMetricsSet) -> Result<(), LearningMetricsError> {
     for observation in &set.observations {
         if blank(&observation.id) {
             return Err(LearningMetricsError::BlankId(observation.id.clone()));
+        }
+        if contains_control(&observation.id) {
+            return Err(LearningMetricsError::InvalidId(observation.id.clone()));
         }
         if !observation_ids.insert(observation.id.clone()) {
             return Err(LearningMetricsError::DuplicateId(observation.id.clone()));
@@ -322,6 +341,9 @@ fn validate_set(set: &LearningMetricsSet) -> Result<(), LearningMetricsError> {
     for evidence in &set.evidence {
         if blank(evidence) {
             return Err(LearningMetricsError::BlankEvidence(evidence.clone()));
+        }
+        if contains_control(evidence) {
+            return Err(LearningMetricsError::InvalidEvidence(evidence.clone()));
         }
         if !evidence_ids.insert(evidence.clone()) {
             return Err(LearningMetricsError::DuplicateEvidence(evidence.clone()));
@@ -419,10 +441,34 @@ fn compare_verdicts(base: &MetricSummary, candidate: &MetricSummary) -> Comparis
     ComparisonVerdict::NoImprovement
 }
 
+fn shell_word(value: &str) -> String {
+    if !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/' | b':')
+        })
+    {
+        return value.to_owned();
+    }
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('\'');
+    for character in value.chars() {
+        if character == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(character);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
 fn rollback_command(baseline: &LearningMetricsSet, candidate: &LearningMetricsSet) -> String {
     format!(
-        "rollback --from candidate --to baseline --baseline-id {} --baseline-version {} --candidate-id {} --candidate-version {}",
-        baseline.id, baseline.version, candidate.id, candidate.version
+        "rollback --from candidate --to baseline --baseline-id={} --baseline-version={} --candidate-id={} --candidate-version={}",
+        shell_word(&baseline.id),
+        baseline.version,
+        shell_word(&candidate.id),
+        candidate.version
     )
 }
 
@@ -640,4 +686,120 @@ pub fn render_learning_metrics_report(report: &LearningMetricsReport) -> String 
         None => push_line(&mut out, "rollback: none"),
     }
     out
+}
+
+#[cfg(test)]
+mod shell_quote_tests {
+    use super::shell_word;
+
+    /// Reference decoder for the exact POSIX word grammar emitted by
+    /// [`shell_word`]: either one run of unquoted safe bytes, or a sequence of
+    /// single-quoted segments with the canonical `'\''` quote escape. Returns
+    /// `None` if the word contains an unquoted shell metacharacter or an
+    /// unterminated quote.
+    fn decode_shell_word(word: &str) -> Option<String> {
+        let chars: Vec<char> = word.chars().collect();
+        let mut out = String::new();
+        let mut quoted = false;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if quoted {
+                if c == '\'' {
+                    quoted = false;
+                } else {
+                    out.push(c);
+                }
+                i += 1;
+            } else if c == '\'' {
+                quoted = true;
+                i += 1;
+            } else if c == '\\' && chars.get(i + 1) == Some(&'\'') {
+                out.push('\'');
+                i += 2;
+            } else if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':') {
+                out.push(c);
+                i += 1;
+            } else {
+                // An unquoted metacharacter would be interpreted by the shell.
+                return None;
+            }
+        }
+        (!quoted).then_some(out)
+    }
+
+    #[test]
+    fn every_ascii_byte_round_trips_through_a_single_shell_word() {
+        for byte in 0u8..=127 {
+            let value = (byte as char).to_string();
+            let encoded = shell_word(&value);
+            assert_eq!(
+                decode_shell_word(&encoded).as_deref(),
+                Some(value.as_str()),
+                "byte {byte:#04x} ({value:?}) encoded as {encoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_listed_metacharacter_is_neutralized_in_context() {
+        let metacharacters = [
+            ';', '`', '$', '(', ')', '{', '}', '[', ']', '|', '&', '<', '>', '*', '?', '!', '#',
+            '~', '"', '\'', '\\', ' ', '\n', '\r', '\t',
+        ];
+        for c in metacharacters {
+            for value in [
+                c.to_string(),
+                format!("a{c}b"),
+                format!("{c}{c}{c}"),
+                format!("prefix {c} middle {c} suffix"),
+            ] {
+                let encoded = shell_word(&value);
+                let decoded = decode_shell_word(&encoded)
+                    .unwrap_or_else(|| panic!("unsafe word {encoded:?} for {value:?}"));
+                assert_eq!(decoded, value, "encoding {encoded:?}");
+                // Any character that is not in the unquoted-safe alphabet must
+                // not appear outside a quoted region. The decoder above already
+                // rejects such a word; assert the encoder actually quoted it.
+                if value.bytes().any(|b| {
+                    !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/' | b':'))
+                }) {
+                    assert!(
+                        encoded.contains('\''),
+                        "dangerous value {value:?} was left unquoted: {encoded:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn randomized_strings_round_trip_and_never_have_unquoted_metacharacters() {
+        // Deterministic LCG over an alphabet dense in shell metacharacters,
+        // quotes, whitespace and non-ASCII text.
+        let alphabet: Vec<char> = [
+            'a', 'Z', '0', '_', '-', '.', '/', ':', ';', '`', '$', '(', ')', '{', '}', '[', ']',
+            '|', '&', '<', '>', '*', '?', '!', '#', '~', '"', '\'', '\\', ' ', '\t', '\n', 'é',
+            '＼',
+        ]
+        .into_iter()
+        .collect();
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let len = (next() % 24) as usize;
+            let value: String = (0..len)
+                .map(|_| alphabet[(next() as usize) % alphabet.len()])
+                .collect();
+            let encoded = shell_word(&value);
+            let decoded = decode_shell_word(&encoded)
+                .unwrap_or_else(|| panic!("unsafe word {encoded:?} for {value:?}"));
+            assert_eq!(decoded, value);
+        }
+    }
 }

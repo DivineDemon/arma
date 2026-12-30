@@ -40,13 +40,17 @@
 //! body. The harness classification is authoritative: bytes it marks public
 //! are copied, and this function does not run a second secret scanner.
 //!
+//! Subjects are canonicalized by trimming surrounding whitespace for duplicate
+//! detection, head lookup, consent matching, and the admitted lesson record.
+//!
 //! Global publication also needs a matching [`ConsentRecord`] for the source
 //! project, subject, and version. Consent is not read from the lesson text. A
 //! denial wins over a grant. A denial does not expire. A grant counts only
 //! after it has started and before it expires. An omitted expiry does not
 //! expire. Project scope does not require consent and is not visible to
-//! another project. A consent record for the same subject and version under
-//! another project is a mismatch and is rejected even beside a local grant.
+//! another project. A consent record for the same canonical subject and
+//! version under another project is a mismatch; it is rejected before any
+//! local denial, grant, or expiry decision and never contributes to one.
 //! Scope is fixed for an existing subject. Version 1 has no
 //! predecessor. A later version names the current head. The evidence digest is
 //! the original body.
@@ -673,7 +677,7 @@ pub fn judge_learning_boundary(
     let heads: BTreeMap<&str, &LessonHead> = request
         .heads
         .iter()
-        .map(|head| (head.subject.as_str(), head))
+        .map(|head| (head.subject.trim(), head))
         .collect();
     let classes: BTreeMap<&str, &[ClassifiedSpan]> = request
         .classifications
@@ -685,7 +689,7 @@ pub fn judge_learning_boundary(
     let mut admitted = Vec::new();
     for item in &request.proposals {
         let class_spans = classes.get(item.proposal.id.as_str()).copied();
-        let head = heads.get(item.proposal.subject.as_str()).copied();
+        let head = heads.get(item.proposal.subject.trim()).copied();
         let (disposition, lesson) =
             decide(request.as_of, item, class_spans, head, &request.consents);
         decisions.push(ProposalDecision {
@@ -723,26 +727,24 @@ fn validate_request(request: &LearningBoundaryRequest) -> Result<(), LearningBou
                 item.proposal.id.clone(),
             ));
         }
-        if !blank(&item.proposal.subject) && !subjects.insert(item.proposal.subject.as_str()) {
-            return Err(LearningBoundaryError::DuplicateSubject(
-                item.proposal.subject.clone(),
-            ));
+        let subject = item.proposal.subject.trim();
+        if !subject.is_empty() && !subjects.insert(subject) {
+            return Err(LearningBoundaryError::DuplicateSubject(subject.to_owned()));
         }
     }
     let mut head_subjects = BTreeSet::new();
     for head in &request.heads {
-        if blank(&head.subject) {
+        let subject = head.subject.trim();
+        if subject.is_empty() {
             return Err(LearningBoundaryError::BlankHeadSubject);
         }
-        if !head_subjects.insert(head.subject.as_str()) {
-            return Err(LearningBoundaryError::DuplicateHead(head.subject.clone()));
+        if !head_subjects.insert(subject) {
+            return Err(LearningBoundaryError::DuplicateHead(subject.to_owned()));
         }
         if let LessonScope::Project { project } = head.scope
             && project != head.project
         {
-            return Err(LearningBoundaryError::InconsistentHead(
-                head.subject.clone(),
-            ));
+            return Err(LearningBoundaryError::InconsistentHead(subject.to_owned()));
         }
     }
     let mut classified = BTreeSet::new();
@@ -849,7 +851,7 @@ fn decide(
     let confirmed = authority.confirms_user_instruction();
     accepted(AdmittedLesson {
         id: proposal.id.clone(),
-        subject: proposal.subject.clone(),
+        subject: proposal.subject.trim().to_owned(),
         version: proposal.version,
         supersedes: proposal.supersedes,
         scope: proposal.requested_scope,
@@ -875,17 +877,18 @@ fn require_consent(
     version: NonZeroU32,
     as_of: UtcTimestamp,
 ) -> Result<(), RejectionReason> {
-    let mut saw_other_project = false;
+    let subject = subject.trim();
     let mut saw_denied = false;
     let mut saw_expired = false;
     let mut saw_grant = false;
     for consent in consents {
-        if consent.subject != subject || consent.version != version {
+        if consent.subject.trim() != subject || consent.version != version {
             continue;
         }
         if consent.project != project {
-            saw_other_project = true;
-            continue;
+            // Another project's consent is never evidence for this project.
+            // Reject the mismatch before considering any local decision.
+            return Err(RejectionReason::ConsentMismatch);
         }
         match consent.decision {
             // A denial wins over a grant and does not expire, including a future timestamp.
@@ -903,9 +906,6 @@ fn require_consent(
     }
     if saw_denied {
         return Err(RejectionReason::ConsentDenied);
-    }
-    if saw_other_project {
-        return Err(RejectionReason::ConsentMismatch);
     }
     if saw_grant {
         return Ok(());
