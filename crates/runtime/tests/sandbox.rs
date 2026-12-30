@@ -1869,13 +1869,14 @@ with urllib.request.urlopen(req, timeout=3) as resp:
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
-            let mut buf = [0u8; 64];
-            let n1 = stream.read(&mut buf).unwrap();
-            assert_eq!(&buf[..n1], b"CLIENT-HELLO\n");
+            let mut hello = [0u8; b"CLIENT-HELLO\n".len()];
+            stream.read_exact(&mut hello).unwrap();
+            assert_eq!(&hello, b"CLIENT-HELLO\n");
             stream.write_all(b"SERVER-HELLO\n").unwrap();
             stream.flush().unwrap();
-            let n2 = stream.read(&mut buf).unwrap();
-            assert_eq!(&buf[..n2], b"APP-FRAME\n");
+            let mut frame = [0u8; b"APP-FRAME\n".len()];
+            stream.read_exact(&mut frame).unwrap();
+            assert_eq!(&frame, b"APP-FRAME\n");
             stream.write_all(b"APP-ACK\n").unwrap();
             stream.flush().unwrap();
         });
@@ -1908,12 +1909,28 @@ try:
 except urllib.error.HTTPError as e:
     assert e.code == 403, f"expected 403 on plaintext HTTP downgrade, got {{e.code}}"
 
+def recv_until(sock, marker):
+    buf = b""
+    while marker not in buf:
+        chunk = sock.recv(1024)
+        assert chunk, f"unexpected EOF waiting for {{marker!r}}, got {{buf!r}}"
+        buf += chunk
+    return buf
+
+def recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        assert chunk, f"unexpected EOF, wanted {{n}} bytes, got {{buf!r}}"
+        buf += chunk
+    return buf
+
 # 3. CONNECT to ungranted port is denied with 403
 with socket.create_connection((phost, pport), timeout=2) as s:
     s.sendall(
         f"CONNECT 127.0.0.1:{{ungranted_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{ungranted_port}}\r\n\r\n".encode("ascii")
     )
-    resp = s.recv(1024).decode("latin1")
+    resp = recv_until(s, b"\r\n\r\n").decode("latin1")
     assert resp.startswith("HTTP/1.1 403 "), f"expected 403 for ungranted CONNECT, got {{resp!r}}"
 
 # 4. Granted Https CONNECT tunnel streams bidirectionally end-to-end
@@ -1929,9 +1946,9 @@ with socket.create_connection((phost, pport), timeout=3) as s:
     assert hdr.startswith(b"HTTP/1.1 200 "), f"expected 200 CONNECT, got {{hdr!r}}"
 
     s.sendall(b"CLIENT-HELLO\n")
-    assert s.recv(64) == b"SERVER-HELLO\n"
+    assert recv_exact(s, len(b"SERVER-HELLO\n")) == b"SERVER-HELLO\n"
     s.sendall(b"APP-FRAME\n")
-    assert s.recv(64) == b"APP-ACK\n"
+    assert recv_exact(s, len(b"APP-ACK\n")) == b"APP-ACK\n"
 "#,
             tunnel_port = tunnel_port.get(),
             ungranted_port = post_srv.port.get(),
