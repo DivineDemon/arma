@@ -297,4 +297,33 @@ fn invalid_arguments_diagnostic_never_echoes_secret_values() {
     );
     assert!(detail.contains("unknown field"));
     assert_eq!(effects.load(Ordering::Relaxed), 0);
+
+    // Dotted JWT secret as an unknown key must never partially leak via rfind('.').
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.JWT_SECRET_PAYLOAD_ABC.SIGNATURE_XYZ";
+    let jwt_args = format!(r#"{{"amount":1,"{jwt}":true}}"#);
+    match registry.invoke(
+        request(ToolCallId::generate(), jwt_args.as_bytes()),
+        context,
+    ) {
+        Err(ToolError::InvalidArguments(detail)) => {
+            assert!(!detail.contains("eyJhbGci"), "JWT header leaked: {detail}");
+            assert!(
+                !detail.contains("JWT_SECRET_PAYLOAD"),
+                "JWT payload leaked: {detail}"
+            );
+            assert!(
+                !detail.contains("SIGNATURE_XYZ"),
+                "JWT sig leaked: {detail}"
+            );
+        }
+        other => panic!("expected InvalidArguments, got {:?}", other.err()),
+    }
+
+    // Raw invalid UTF-8 continuation byte must not underflow/panic.
+    match registry.invoke(request(ToolCallId::generate(), b"\x80"), context) {
+        Err(ToolError::InvalidArguments(detail)) => {
+            assert!(!detail.is_empty());
+        }
+        other => panic!("expected InvalidArguments, got {:?}", other.err()),
+    }
 }

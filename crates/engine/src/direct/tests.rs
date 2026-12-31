@@ -298,7 +298,14 @@ async fn round_limit_prevents_effects_and_malformed_arguments_reach_typed_decode
         ].into(),
         inspect: &mut |messages| {
             if let [_, _, tool] = messages {
-                assert_eq!(result(tool, "malformed"), json!({"ok":false,"error":"invalid_arguments"}));
+                let value = result(tool, "malformed");
+                assert_eq!(value["ok"], json!(false));
+                assert_eq!(value["error"], json!("invalid_arguments"));
+                let detail = value["detail"]
+                    .as_str()
+                    .expect("sanitized invalid_arguments detail must be surfaced");
+                assert!(detail.contains("duplicate field"), "got: {detail}");
+                assert!(!detail.contains("result.txt"), "value leaked: {detail}");
             }
         },
     };

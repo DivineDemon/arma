@@ -495,14 +495,34 @@ fn patch_binary_base_keeps_raw_byte_offsets() {
     assert_eq!(result.bytes, expected_bytes.len());
 }
 
+fn backdate_stale(path: &Path) {
+    let past = rustix::fs::Timespec {
+        tv_sec: 1_000_000_000,
+        tv_nsec: 0,
+    };
+    let times = rustix::fs::Timestamps {
+        last_access: past,
+        last_modification: past,
+    };
+    rustix::fs::utimensat(
+        rustix::fs::CWD,
+        path,
+        &times,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .unwrap();
+}
+
 #[test]
 fn cleanup_removes_stale_stage_files_and_keeps_other_entries() {
     let fixture = fixture();
     let dir = &fixture.directory;
     fs::write(dir.join("keep.txt"), b"keep").unwrap();
     fs::write(dir.join(".arma-write-stale"), b"stale").unwrap();
+    backdate_stale(&dir.join(".arma-write-stale"));
     fs::create_dir_all(dir.join("nested")).unwrap();
     fs::write(dir.join("nested/.arma-write-nested"), b"nested").unwrap();
+    backdate_stale(&dir.join("nested/.arma-write-nested"));
     fs::write(dir.join("nested/keep2.txt"), b"keep2").unwrap();
     // A symlink posing as a stage entry is unlinked itself (via the confined
     // parent fd) but its out-of-tree target is never followed or removed.
@@ -555,6 +575,7 @@ fn cleanup_removes_a_stage_after_its_writer_unlocks() {
     let dir = &fixture.directory;
     let stage = dir.join(".arma-write-lifecycle");
     fs::write(&stage, b"held-then-freed").unwrap();
+    backdate_stale(&stage);
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -585,6 +606,7 @@ fn cleanup_skips_stage_files_under_excluded_directories() {
     // A stage outside the excluded prefix is still cleaned.
     let visible_stage = dir.join(".arma-write-visible");
     fs::write(&visible_stage, b"x").unwrap();
+    backdate_stale(&visible_stage);
 
     fixture.root.cleanup_stale_stages().unwrap();
 
@@ -625,7 +647,9 @@ fn cleanup_leaves_stage_files_held_by_a_live_writer() {
         .open(&stage)
         .unwrap();
     rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    backdate_stale(&stage);
     fs::write(dir.join(".arma-write-stale"), b"stale").unwrap();
+    backdate_stale(&dir.join(".arma-write-stale"));
     fixture.root.cleanup_stale_stages().unwrap();
     assert!(stage.exists(), "stage held by a live writer must be left");
     assert!(!dir.join(".arma-write-stale").exists());
@@ -2081,4 +2105,227 @@ fn delete_vs_rename_on_the_same_path_leaves_exactly_one_outcome() {
         );
         let _ = r1;
     });
+}
+
+// ---------------------------------------------------------------------------
+// S0.3 adversarial reproducers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rename_requires_read_grant_on_source() {
+    let fixture = fixture();
+    fs::write(fixture.directory.join("secret.txt"), b"top-secret").unwrap();
+    let write_only = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        fixture.subject,
+        Grants {
+            read: vec![fixture.root.path().join("public")],
+            write: vec![fixture.root.path().into()],
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+    let result = fixture.root.rename_path(
+        Path::new("secret.txt"),
+        Path::new("public/stolen.txt"),
+        &write_only,
+        fixture.subject,
+    );
+    assert!(
+        matches!(result, Err(EditError::Path(PathError::Permission(_)))),
+        "rename without Effect::Read on source must be denied, got {result:?}"
+    );
+    assert!(fixture.directory.join("secret.txt").exists());
+}
+
+#[test]
+fn rename_blocks_multi_component_excluded_ancestor_and_nested_git_or_hardlinks() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("repo");
+    fs::create_dir_all(directory.join(".git")).unwrap();
+    fs::create_dir_all(directory.join("private/secrets")).unwrap();
+    fs::write(directory.join("private/secrets/key.txt"), b"secret").unwrap();
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(
+        subject.project_id,
+        &directory,
+        vec![PathBuf::from("private/secrets")],
+    )
+    .unwrap();
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            read: vec![root.path().into()],
+            write: vec![root.path().into()],
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+
+    // 1. Multi-component excluded ancestor: renaming `private` -> `public` would unmask `private/secrets`.
+    let r = root.rename_path(Path::new("private"), Path::new("public"), &policy, subject);
+    assert!(
+        matches!(r, Err(EditError::Path(PathError::Excluded))),
+        "renaming ancestor of multi-component exclusion must be rejected: {r:?}"
+    );
+    assert!(directory.join("private/secrets/key.txt").exists());
+    assert!(!directory.join("public").exists());
+
+    // 2. Directory containing nested `.git` must be rejected.
+    fs::create_dir_all(directory.join("subrepo/.git")).unwrap();
+    let r = root.rename_path(
+        Path::new("subrepo"),
+        Path::new("moved-subrepo"),
+        &policy,
+        subject,
+    );
+    assert!(
+        matches!(r, Err(EditError::Path(PathError::RepositoryBoundary))),
+        "renaming dir with nested .git must be rejected: {r:?}"
+    );
+
+    // 3. Directory containing protected `.env` must be rejected.
+    fs::create_dir_all(directory.join("app")).unwrap();
+    fs::write(directory.join("app/.env"), b"SECRET=1").unwrap();
+    let r = root.rename_path(Path::new("app"), Path::new("app2"), &policy, subject);
+    assert!(
+        matches!(r, Err(EditError::Path(PathError::Excluded))),
+        "renaming dir containing .env must be rejected: {r:?}"
+    );
+
+    // 4. Hardlinked regular file (nlink > 1) must be rejected by both rename and delete.
+    let outside = temp.path().join("outside-hardlink");
+    fs::write(&outside, b"shared").unwrap();
+    fs::hard_link(&outside, directory.join("linked.txt")).unwrap();
+    assert!(matches!(
+        root.rename_path(
+            Path::new("linked.txt"),
+            Path::new("moved-link.txt"),
+            &policy,
+            subject
+        ),
+        Err(EditError::Path(PathError::InvalidFile))
+    ));
+    assert!(matches!(
+        root.delete_file(Path::new("linked.txt"), None, &policy, subject),
+        Err(EditError::Path(PathError::InvalidFile))
+    ));
+
+    // 5. Special file (Unix socket) must be rejected by both delete and rename.
+    let sock_path = directory.join("ipc.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+    assert!(matches!(
+        root.delete_file(Path::new("ipc.sock"), None, &policy, subject),
+        Err(EditError::Path(PathError::InvalidFile))
+    ));
+    assert!(matches!(
+        root.rename_path(
+            Path::new("ipc.sock"),
+            Path::new("ipc2.sock"),
+            &policy,
+            subject
+        ),
+        Err(EditError::Path(PathError::InvalidFile))
+    ));
+}
+
+#[test]
+fn mkdir_parents_succeeds_with_narrow_subtree_write_grant_and_preserves_existing_mode() {
+    let fixture = fixture();
+    let existing = fixture.directory.join("src");
+    fs::create_dir(&existing).unwrap();
+    fs::set_permissions(&existing, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Narrow grant: write is permitted ONLY under `src/sub`, NOT on `src`.
+    let narrow = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        fixture.subject,
+        Grants {
+            read: vec![fixture.root.path().into()],
+            write: vec![fixture.root.path().join("src/sub")],
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+
+    let created = fixture
+        .root
+        .create_directory(Path::new("src/sub/deep"), true, &narrow, fixture.subject)
+        .unwrap();
+    assert!(created.created);
+    assert!(fixture.directory.join("src/sub/deep").is_dir());
+    assert_eq!(
+        fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+        0o700,
+        "existing ancestor mode must not be clobbered"
+    );
+}
+
+#[test]
+fn concurrent_stage_writes_and_cleanup_stale_stages_have_zero_spurious_failures() {
+    let fixture = fixture();
+    // Seed backdated crash-left stage files so cleanup actively unlinks entries
+    // while live writers are creating/renaming stages in the same directory.
+    for i in 0..20 {
+        let stale = fixture.directory.join(format!(".arma-write-old-{i}"));
+        fs::write(&stale, b"crashed").unwrap();
+        backdate_stale(&stale);
+    }
+
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    struct StopGuard<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    thread::scope(|scope| {
+        let cleaner = scope.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                fixture.root.cleanup_stale_stages().unwrap();
+            }
+            // Final pass after writers finish.
+            fixture.root.cleanup_stale_stages().unwrap();
+        });
+        let _guard = StopGuard(&stop);
+        for i in 0..60 {
+            let name = format!("f-{i}.txt");
+            let data = format!("payload-{i}");
+            fixture
+                .root
+                .write_file(
+                    Path::new(&name),
+                    None,
+                    data.as_bytes(),
+                    &fixture.policy,
+                    fixture.subject,
+                )
+                .unwrap();
+        }
+        drop(_guard);
+        cleaner.join().unwrap();
+    });
+
+    for i in 0..20 {
+        assert!(
+            !fixture
+                .directory
+                .join(format!(".arma-write-old-{i}"))
+                .exists(),
+            "backdated stale stage {i} must be cleaned"
+        );
+    }
+    for i in 0..60 {
+        assert_eq!(
+            fs::read(fixture.directory.join(format!("f-{i}.txt"))).unwrap(),
+            format!("payload-{i}").as_bytes()
+        );
+    }
 }

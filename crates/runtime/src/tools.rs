@@ -53,6 +53,14 @@ pub trait ToolHandler: Send + Sync + 'static {
     type Request: DeserializeOwned;
     type Response: Serialize;
 
+    /// Optional compile-time allowlist of schema field names safe to surface
+    /// in [`ToolError::InvalidArguments`] diagnostics. When supplied, only
+    /// object keys in this allowlist may appear in reconstructed field paths;
+    /// untrusted JSON or map keys are never echoed.
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+
     fn invoke(
         &self,
         request: Self::Request,
@@ -138,11 +146,28 @@ const ARG_FIELD_SEGMENT_MAX_BYTES: usize = 64;
 /// a structural field path reconstructed from the input. Attacker-controlled
 /// identifiers (unknown/duplicate fields and variants) are dropped rather
 /// than echoed.
-fn invalid_arguments(error: serde_json::Error, arguments: &[u8]) -> ToolError {
-    ToolError::InvalidArguments(sanitize_argument_error(&error, arguments))
+fn invalid_arguments(
+    error: serde_json::Error,
+    arguments: &[u8],
+    allowed_fields: Option<&[&str]>,
+) -> ToolError {
+    ToolError::InvalidArguments(sanitize_argument_error_with_allowlist(
+        &error,
+        arguments,
+        allowed_fields,
+    ))
 }
 
+#[cfg(test)]
 fn sanitize_argument_error(error: &serde_json::Error, arguments: &[u8]) -> String {
+    sanitize_argument_error_with_allowlist(error, arguments, None)
+}
+
+fn sanitize_argument_error_with_allowlist(
+    error: &serde_json::Error,
+    arguments: &[u8],
+    allowed_fields: Option<&[&str]>,
+) -> String {
     let raw = error.to_string();
     let (label, path_mode) = classify_argument_error(&raw, error.classify());
     let mut detail = String::from(label);
@@ -154,10 +179,15 @@ fn sanitize_argument_error(error: &serde_json::Error, arguments: &[u8]) -> Strin
     );
 
     let field = match path_mode {
-        PathMode::Structural => json_field_path(arguments, error.line(), error.column()),
-        PathMode::DropFinalSegment => json_field_path(arguments, error.line(), error.column())
-            .map(|path| strip_last_segment(&path)),
-        PathMode::TrustedIdentifier => trusted_backtick_identifier(&raw),
+        PathMode::Structural => json_field_frames(arguments, error.line(), error.column())
+            .map(|frames| render_field_path(&frames, allowed_fields)),
+        PathMode::DropFinalSegment => json_field_frames(arguments, error.line(), error.column())
+            .map(|mut frames| {
+                pop_final_path_frame(&mut frames);
+                render_field_path(&frames, allowed_fields)
+            }),
+        PathMode::TrustedIdentifier => trusted_backtick_identifier(&raw)
+            .filter(|ident| allowed_fields.is_none_or(|allowed| allowed.contains(&ident.as_str()))),
         PathMode::None => None,
     };
     if let Some(field) = field.filter(|field| !field.is_empty()) {
@@ -243,11 +273,24 @@ fn bound_bytes(input: &str, max: usize) -> String {
     input[..end].to_owned()
 }
 
-/// Remove the trailing `.key` or `[index]` segment from a rendered path.
-fn strip_last_segment(path: &str) -> String {
-    match path.rfind(['.', '[']) {
-        Some(position) => path[..position].to_owned(),
-        None => String::new(),
+/// Structurally drop the innermost object key or array frame so an attacker-
+/// controlled unknown/duplicate field name (including dotted JWTs or keys
+/// containing brackets) is removed cleanly without string splitting.
+fn pop_final_path_frame(frames: &mut Vec<PathFrame>) {
+    while let Some(last) = frames.last_mut() {
+        match last {
+            PathFrame::Object { key: Some(_) } => {
+                *last = PathFrame::Object { key: None };
+                return;
+            }
+            PathFrame::Object { key: None } => {
+                frames.pop();
+            }
+            PathFrame::Array { .. } => {
+                frames.pop();
+                return;
+            }
+        }
     }
 }
 
@@ -272,8 +315,10 @@ fn position_to_offset(input: &[u8], line: usize, column: usize) -> usize {
         .map(|relative| line_start + relative)
         .unwrap_or(input.len());
     let mut offset = (line_start + column.saturating_sub(1)).min(line_end);
-    // Defensive UTF-8 boundary clamp (serde columns are byte-accurate).
-    while offset < input.len() && (input[offset] & 0xC0) == 0x80 {
+    // Defensive UTF-8 boundary clamp (serde columns are byte-accurate);
+    // guard `offset > 0` so leading continuation bytes (e.g. `b"\x80"`)
+    // never underflow.
+    while offset > 0 && offset < input.len() && (input[offset] & 0xC0) == 0x80 {
         offset -= 1;
     }
     offset
@@ -285,11 +330,10 @@ enum PathFrame {
     Array { index: usize },
 }
 
-/// Best-effort reconstruction of the JSON field path at the serde error
-/// location. The scan is structural only: it tracks object keys and array
-/// indices and never returns scalar values. Returns `None` when the input is
-/// too malformed to scan.
-fn json_field_path(input: &[u8], line: usize, column: usize) -> Option<String> {
+/// Best-effort reconstruction of the structural JSON frames at the serde error
+/// location. The scan tracks object keys and array indices and never returns
+/// scalar values. Returns `None` when the input is too malformed to scan.
+fn json_field_frames(input: &[u8], line: usize, column: usize) -> Option<Vec<PathFrame>> {
     let target = position_to_offset(input, line, column);
     let mut frames: Vec<PathFrame> = Vec::new();
     let mut index = 0usize;
@@ -320,7 +364,7 @@ fn json_field_path(input: &[u8], line: usize, column: usize) -> Option<String> {
                 if input.get(next) == Some(&b':')
                     && let Some(PathFrame::Object { key }) = frames.last_mut()
                 {
-                    *key = Some(sanitize_path_segment(&text));
+                    *key = Some(text);
                 }
                 index = after;
             }
@@ -344,7 +388,12 @@ fn json_field_path(input: &[u8], line: usize, column: usize) -> Option<String> {
             _ => break,
         }
     }
-    Some(render_field_path(&frames))
+    Some(frames)
+}
+
+#[cfg(test)]
+fn json_field_path(input: &[u8], line: usize, column: usize) -> Option<String> {
+    json_field_frames(input, line, column).map(|frames| render_field_path(&frames, None))
 }
 
 /// Return the interior (lossy UTF-8) and the offset just after the closing
@@ -364,19 +413,33 @@ fn scan_json_string(input: &[u8], start: usize) -> Option<(String, usize)> {
     None
 }
 
-fn sanitize_path_segment(segment: &str) -> String {
-    let cleaned: String = segment
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect();
-    bound_bytes(&cleaned, ARG_FIELD_SEGMENT_MAX_BYTES)
+/// Only allow strict lowercase ASCII snake_case schema identifiers (never
+/// JWTs, API tokens, dotted/hyphenated keys, or arbitrary untrusted map keys).
+fn is_safe_schema_identifier(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first == b'_')
+        && bytes.len() <= ARG_FIELD_SEGMENT_MAX_BYTES
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
-fn render_field_path(frames: &[PathFrame]) -> String {
+fn render_field_path(frames: &[PathFrame], allowed_fields: Option<&[&str]>) -> String {
     let mut path = String::new();
     for frame in frames {
         match frame {
             PathFrame::Object { key: Some(key) } => {
+                let permitted = is_safe_schema_identifier(key)
+                    && allowed_fields.is_none_or(|allowed| allowed.contains(&key.as_str()));
+                if !permitted {
+                    // Stop extending the path once we hit an untrusted or
+                    // non-allowlisted map/object key so arbitrary keys never
+                    // appear in diagnostics.
+                    break;
+                }
                 if !path.is_empty() {
                     path.push('.');
                 }
@@ -429,8 +492,9 @@ impl ToolRegistry {
             identity,
             schema_version,
             dispatch: Box::new(move |arguments, context| {
+                let allowed_fields = handler.diagnostic_field_names();
                 let request = serde_json::from_slice(arguments)
-                    .map_err(|error| invalid_arguments(error, arguments))?;
+                    .map_err(|error| invalid_arguments(error, arguments, allowed_fields))?;
                 let response = handler
                     .invoke(request, context)
                     .map_err(ToolError::Execution)?;
@@ -641,5 +705,50 @@ mod argument_diagnostic_tests {
         let bounded = bound_bytes(&text, 100);
         assert!(bounded.len() <= 100);
         assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn dotted_jwt_secret_key_never_leaks_and_allowlist_drops_untrusted_map_keys() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.SUPERSECRET_PAYLOAD_9999.SIG1234";
+        // Unknown dotted JWT key must be popped structurally as a single frame.
+        let json = format!(r#"{{"path":"x","start_line":1,"{jwt}":true}}"#);
+        let detail = detail_for::<FlatRequest>(&json);
+        assert!(!detail.contains("eyJhbGci"), "JWT header leaked: {detail}");
+        assert!(
+            !detail.contains("SUPERSECRET_PAYLOAD"),
+            "JWT payload leaked: {detail}"
+        );
+        assert!(!detail.contains("SIG1234"), "JWT sig leaked: {detail}");
+        assert!(detail.contains("unknown field"));
+
+        // Untrusted snake_case map key must never leak when allowlist is enforced.
+        #[derive(Deserialize, Debug)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct MapRequest {
+            env: HashMap<String, u32>,
+        }
+        let map_json = r#"{"env":{"secret_api_token_key":"not-a-number"}}"#;
+        let err = serde_json::from_str::<MapRequest>(map_json).unwrap_err();
+        let detail =
+            sanitize_argument_error_with_allowlist(&err, map_json.as_bytes(), Some(&["env"]));
+        assert!(
+            !detail.contains("secret_api_token_key"),
+            "untrusted map key leaked: {detail}"
+        );
+        assert!(
+            detail.contains("env"),
+            "allowlisted parent missing: {detail}"
+        );
+    }
+
+    #[test]
+    fn position_to_offset_handles_leading_utf8_continuation_byte_without_panic() {
+        assert_eq!(position_to_offset(b"\x80", 1, 1), 0);
+        assert_eq!(position_to_offset(b"\x80\x80", 1, 2), 0);
+        assert_eq!(position_to_offset(b"", 1, 1), 0);
+        let err = serde_json::from_slice::<FlatRequest>(b"\x80").unwrap_err();
+        let detail = sanitize_argument_error(&err, b"\x80");
+        assert!(!detail.is_empty());
     }
 }

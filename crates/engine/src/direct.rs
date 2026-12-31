@@ -452,15 +452,16 @@ fn scoped_call_id(attempt: AttemptId, native: &str) -> ToolCallId {
 }
 
 fn tool_rejection(error: ToolError) -> Result<Value, ToolLoopError> {
-    let code = match error {
-        ToolError::Denied(_) => "denied",
-        ToolError::UnknownTool => "unknown_tool",
-        ToolError::UnsupportedVersion => "unsupported_version",
-        ToolError::InvalidArguments(_) => "invalid_arguments",
-        ToolError::DuplicateCall => return Err(ToolLoopError::DuplicateCall),
-        _ => return Err(ToolLoopError::ToolUncertain),
-    };
-    Ok(json!({"ok":false, "error":code}))
+    match error {
+        ToolError::Denied(_) => Ok(json!({"ok": false, "error": "denied"})),
+        ToolError::UnknownTool => Ok(json!({"ok": false, "error": "unknown_tool"})),
+        ToolError::UnsupportedVersion => Ok(json!({"ok": false, "error": "unsupported_version"})),
+        ToolError::InvalidArguments(detail) => {
+            Ok(json!({"ok": false, "error": "invalid_arguments", "detail": detail}))
+        }
+        ToolError::DuplicateCall => Err(ToolLoopError::DuplicateCall),
+        _ => Err(ToolLoopError::ToolUncertain),
+    }
 }
 
 fn time_left(deadline: Instant) -> Result<Duration, ToolLoopError> {

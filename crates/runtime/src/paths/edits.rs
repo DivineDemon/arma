@@ -6,6 +6,7 @@ use std::{
     io::{Read, Write},
     num::NonZeroUsize,
     sync::{Arc, Mutex, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use arma_domain::{SchemaVersion, Sha256Digest};
@@ -22,6 +23,10 @@ use crate::{
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_EDITS: usize = 1024;
 pub(super) const STAGE_PREFIX: &str = ".arma-write-";
+/// Minimum age a crash-left `.arma-write-*` stage file must reach before
+/// [`ProjectRoot::cleanup_stale_stages`] removes it. Protects the window
+/// between `openat` and `flock` on platforms without atomic `O_EXLOCK`.
+pub const STAGE_STALE_MIN_AGE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
 pub enum EditError {
@@ -317,8 +322,10 @@ impl ProjectRoot {
         let name = file_name(&path)?;
         let initial =
             entry(&parent, name)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        if file_type(&initial) == FileType::Directory {
-            return Err(PathError::InvalidFile.into());
+        match file_type(&initial) {
+            FileType::RegularFile => regular(&initial)?,
+            FileType::Symlink => {}
+            _ => return Err(PathError::InvalidFile.into()),
         }
 
         // Digest verification reuses the edit machinery: it requires a
@@ -346,30 +353,23 @@ impl ProjectRoot {
         if !same_file(reference, &current) {
             return Err(EditError::Conflict);
         }
-        if file_type(&current) == FileType::Directory {
-            return Err(PathError::InvalidFile.into());
+        match file_type(&current) {
+            FileType::RegularFile => regular(&current)?,
+            FileType::Symlink if verified.is_none() => {}
+            _ => return Err(PathError::InvalidFile.into()),
         }
 
-        // For digest-guarded deletes, re-read the live bytes and compare them
-        // to the verified base, mirroring the replacement path in
-        // `edit_file`, so an in-place mutation after verification cannot be
-        // deleted under a stale digest.
-        if let Some(base) = &verified {
-            let current_file = self.open_read(&path, policy, subject)?;
-            let opened = unix::fstat(&current_file).map_err(os_error)?;
-            if !same_file(&current, &opened)
-                || !same_file(&base.stat, &current)
-                || base.stat.st_mode != current.st_mode
-            {
-                return Err(EditError::Conflict);
-            }
-            let mut current_bytes = Vec::new();
-            current_file
-                .take((MAX_FILE_BYTES + 1) as u64)
-                .read_to_end(&mut current_bytes)?;
-            if current_bytes.len() > MAX_FILE_BYTES || current_bytes != base.bytes {
-                return Err(EditError::Conflict);
-            }
+        // For digest-guarded deletes, verify the inode metadata is unchanged
+        // since `edit_base` (which already read and hashed the file under the
+        // held per-path local + process locks) without a redundant second full
+        // read.
+        if let Some(base) = &verified
+            && (base.stat.st_mode != current.st_mode
+                || base.stat.st_size != current.st_size
+                || base.stat.st_mtime != current.st_mtime
+                || base.stat.st_mtime_nsec != current.st_mtime_nsec)
+        {
+            return Err(EditError::Conflict);
         }
 
         // `unlinkat` never follows the final symlink, so a swapped-in link
@@ -384,8 +384,9 @@ impl ProjectRoot {
     }
 
     /// Confined no-clobber rename/move. Both paths are normalized, authorized
-    /// for write, and locked together in a single global key order, so two
-    /// renames sharing paths cannot deadlock on inverted lock order.
+    /// (`Read` + `Write` on `from`, `Write` on `to`), checked against excluded
+    /// ancestors/descendants, and locked together in a single global key order,
+    /// so two renames sharing paths cannot deadlock on inverted lock order.
     pub fn rename_path(
         &self,
         from: &Path,
@@ -395,8 +396,12 @@ impl ProjectRoot {
     ) -> Result<RenameResult, EditError> {
         let from = relative(from)?;
         let to = relative(to)?;
+        self.authorize(&from, policy, subject, |path| Effect::Read(path))?;
         self.authorize(&from, policy, subject, |path| Effect::Write(path))?;
         self.authorize(&to, policy, subject, |path| Effect::Write(path))?;
+        if self.has_excluded_descendant(&from) || self.has_excluded_descendant(&to) {
+            return Err(PathError::Excluded.into());
+        }
         self.verify_root()?;
 
         let keys = vec![
@@ -404,6 +409,66 @@ impl ProjectRoot {
             path_lock_key(&self.path, &to),
         ];
         with_sorted_path_locks(&keys, || self.rename_locked(&from, &to))
+    }
+
+    fn verify_renameable_directory(&self, dir_rel: &Path) -> Result<(), PathError> {
+        const MAX_SCAN_DEPTH: usize = 64;
+        const MAX_SCAN_ENTRIES: usize = 65_536;
+
+        let root_fd = self.check_directory_path(dir_rel)?;
+        let mut visited = 0usize;
+        let mut stack: Vec<(PathBuf, OwnedFd, usize)> = vec![(dir_rel.to_path_buf(), root_fd, 0)];
+
+        while let Some((cur_rel, cur_fd, depth)) = stack.pop() {
+            if depth > MAX_SCAN_DEPTH {
+                return Err(PathError::Unconfined);
+            }
+            let dir_iter = unix::Dir::read_from(&cur_fd).map_err(os_error)?;
+            for item in dir_iter {
+                let item = item.map_err(os_error)?;
+                let name_bytes = item.file_name().to_bytes();
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                visited = visited.saturating_add(1);
+                if visited > MAX_SCAN_ENTRIES {
+                    return Err(PathError::Unconfined);
+                }
+                let name = OsStr::from_bytes(name_bytes);
+                let Some(stat) = entry(&cur_fd, name)? else {
+                    continue;
+                };
+                if name == OsStr::new(".git") {
+                    return Err(PathError::RepositoryBoundary);
+                }
+                let entry_rel = cur_rel.join(name);
+                if protected_name(name)
+                    || self.is_excluded_prefix(&entry_rel)
+                    || self.has_excluded_descendant(&entry_rel)
+                {
+                    return Err(PathError::Excluded);
+                }
+                match file_type(&stat) {
+                    FileType::RegularFile => regular(&stat)?,
+                    FileType::Directory => {
+                        let child_fd = platform::open_confined(
+                            &self.directory,
+                            &entry_rel,
+                            DIRECTORY,
+                            Mode::empty(),
+                        )?;
+                        self.check_location(&child_fd, &entry_rel)?;
+                        if entry(&child_fd, OsStr::new(".git"))?.is_some() || is_bare(&child_fd)? {
+                            return Err(PathError::RepositoryBoundary);
+                        }
+                        stack.push((entry_rel, child_fd, depth + 1));
+                    }
+                    FileType::Symlink => return Err(PathError::Unconfined),
+                    _ => return Err(PathError::InvalidFile),
+                }
+            }
+        }
+        Ok(())
     }
 
     fn rename_locked(&self, from: &Path, to: &Path) -> Result<RenameResult, EditError> {
@@ -416,6 +481,12 @@ impl ProjectRoot {
         // The source must exist; lstat does not follow a source symlink.
         let source_stat = entry(&source_parent, source_name)?
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        match file_type(&source_stat) {
+            FileType::RegularFile => regular(&source_stat)?,
+            FileType::Symlink => {}
+            FileType::Directory => self.verify_renameable_directory(from)?,
+            _ => return Err(PathError::InvalidFile.into()),
+        }
 
         // rename(2) treats identical paths as a successful no-op.
         if from == to {
@@ -550,31 +621,33 @@ impl ProjectRoot {
             prefix.push(component);
             let is_leaf = index == last;
 
-            // Every created/visited prefix stays authorized and excluded-free.
-            self.authorize(&prefix, policy, subject, |path| Effect::Write(path))?;
+            // Every visited ancestor must remain excluded-free; write
+            // authorization is only required for components that actually need
+            // to be created (so narrow subtree write grants like `src/sub`
+            // work when `src` already exists).
+            self.check_exclusions(&prefix)?;
 
             let parent = self.check_parents(&prefix)?;
             let name = file_name(&prefix)?;
             match entry(&parent, name)? {
                 None => {
-                    match unix::mkdirat(&parent, name, DIRECTORY_MODE) {
-                        Ok(()) => {
-                            if is_leaf {
-                                leaf_created = true;
-                            }
-                        }
+                    self.authorize(&prefix, policy, subject, |path| Effect::Write(path))?;
+                    let created_here = match unix::mkdirat(&parent, name, DIRECTORY_MODE) {
+                        Ok(()) => true,
                         // A concurrent creator won the race. The directory is
-                        // still the confined one we are about to verify.
-                        Err(Errno::EXIST) => {
-                            if is_leaf {
-                                leaf_created = false;
-                            }
-                        }
+                        // still the confined one we are about to verify, and
+                        // we must NOT fchmod it (preserving existing mode).
+                        Err(Errno::EXIST) => false,
                         Err(error) => return Err(os_error(error).into()),
+                    };
+                    if is_leaf {
+                        leaf_created = created_here;
                     }
                     let directory = self.check_directory_path(&prefix)?;
-                    unix::fchmod(&directory, DIRECTORY_MODE).map_err(os_error)?;
-                    unix::fsync(&parent).map_err(os_error)?;
+                    if created_here {
+                        unix::fchmod(&directory, DIRECTORY_MODE).map_err(os_error)?;
+                        unix::fsync(&parent).map_err(os_error)?;
+                    }
                 }
                 Some(stat) => {
                     if file_type(&stat) != FileType::Directory {
@@ -716,16 +789,26 @@ struct Stage<'a> {
 impl<'a> Stage<'a> {
     fn new(parent: &'a OwnedFd) -> Result<Self, EditError> {
         let name = format!("{STAGE_PREFIX}{}", Uuid::new_v4());
-        let file = unix::openat(
-            parent,
-            &name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(os_error)?;
+        #[cfg(target_os = "macos")]
+        let flags = {
+            // Darwin `<sys/fcntl.h>`: `#define O_EXLOCK 0x00000020`
+            const DARWIN_O_EXLOCK: u32 = 0x20;
+            OFlags::WRONLY
+                | OFlags::CREATE
+                | OFlags::EXCL
+                | OFlags::CLOEXEC
+                | OFlags::NONBLOCK
+                | OFlags::from_bits_retain(DARWIN_O_EXLOCK)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+
+        let file = unix::openat(parent, &name, flags, Mode::RUSR | Mode::WUSR).map_err(os_error)?;
         // Hold an exclusive nonblocking lock for the stage's lifetime.
-        // Cleanup can then tell a live stage (lock held) from a
-        // crash-left stage (no lock held) and only remove the latter.
+        // On macOS `O_EXLOCK` acquires it atomically with creation; on Linux
+        // we lock immediately and `cleanup_stale_stages` enforces a minimum
+        // staleness age to protect the openat->flock window.
+        #[cfg(not(target_os = "macos"))]
         if let Err(error) = unix::flock(&file, unix::FlockOperation::NonBlockingLockExclusive) {
             let _ = unix::unlinkat(parent, &name, AtFlags::empty());
             return Err(os_error(error).into());
@@ -1088,6 +1171,10 @@ impl ToolHandler for WriteTool {
     type Request = WriteRequest;
     type Response = EditResult;
 
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        Some(&["path", "expected", "kind", "sha256", "content"])
+    }
+
     fn invoke(
         &self,
         request: WriteRequest,
@@ -1111,6 +1198,10 @@ impl ToolHandler for PatchTool {
     type Request = PatchRequest;
     type Response = EditResult;
 
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        Some(&["path", "sha256", "edits", "start", "end", "replacement"])
+    }
+
     fn invoke(
         &self,
         request: PatchRequest,
@@ -1129,6 +1220,17 @@ impl ToolHandler for PatchTool {
 impl ToolHandler for AnchoredEditTool {
     type Request = AnchoredEditRequest;
     type Response = EditResult;
+
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        Some(&[
+            "path",
+            "sha256",
+            "start_line",
+            "end_line",
+            "anchor_sha256",
+            "replacement",
+        ])
+    }
 
     fn invoke(
         &self,
@@ -1152,6 +1254,10 @@ impl ToolHandler for DeleteTool {
     type Request = DeleteRequest;
     type Response = DeleteResult;
 
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        Some(&["path", "sha256", "expected"])
+    }
+
     fn invoke(
         &self,
         request: DeleteRequest,
@@ -1170,6 +1276,10 @@ impl ToolHandler for RenameTool {
     type Request = RenameRequest;
     type Response = RenameResult;
 
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        Some(&["from", "source", "to", "destination"])
+    }
+
     fn invoke(
         &self,
         request: RenameRequest,
@@ -1184,6 +1294,10 @@ impl ToolHandler for RenameTool {
 impl ToolHandler for MkdirTool {
     type Request = MkdirRequest;
     type Response = MkdirResult;
+
+    fn diagnostic_field_names(&self) -> Option<&'static [&'static str]> {
+        Some(&["path", "parents", "recursive"])
+    }
 
     fn invoke(
         &self,
@@ -1335,13 +1449,26 @@ mod cleanup_live_stage_tests {
         let stale = dir.path().join(format!("{STAGE_PREFIX}crash-left"));
         std::fs::write(&stale, b"stale").unwrap();
 
-        // Cleanup while the current operation's Stage is alive and locked.
-        root.cleanup_stale_stages().unwrap();
+        // Cleanup with zero min_age while the current operation's Stage is alive and locked.
+        root.cleanup_stale_stages_older_than(Duration::ZERO)
+            .unwrap();
         assert!(
             dir.path().join(&live_name).exists(),
             "the live stage must be protected by its flock"
         );
         assert!(!stale.exists(), "an unheld stale stage must be removed");
+
+        // Fresh unlocked stage younger than STAGE_STALE_MIN_AGE is spared by default cleanup.
+        let fresh = dir.path().join(format!("{STAGE_PREFIX}brand-new"));
+        std::fs::write(&fresh, b"fresh").unwrap();
+        root.cleanup_stale_stages().unwrap();
+        assert!(
+            fresh.exists(),
+            "brand-new unlocked stage must be spared during staleness grace window"
+        );
+        root.cleanup_stale_stages_older_than(Duration::ZERO)
+            .unwrap();
+        assert!(!fresh.exists());
 
         // Dropping the stage performs its normal unlink.
         drop(stage);
@@ -1354,7 +1481,8 @@ mod cleanup_live_stage_tests {
         let stage_dir = dir.path().join(format!("{STAGE_PREFIX}dir"));
         std::fs::create_dir_all(stage_dir.join("inside")).unwrap();
         std::fs::write(stage_dir.join("inside/data.txt"), b"x").unwrap();
-        root.cleanup_stale_stages().unwrap();
+        root.cleanup_stale_stages_older_than(Duration::ZERO)
+            .unwrap();
         assert!(
             stage_dir.exists(),
             "a stage-prefixed directory must be skipped, not removed"
@@ -1368,19 +1496,27 @@ mod cleanup_live_stage_tests {
 // ---------------------------------------------------------------------------
 
 impl ProjectRoot {
-    /// Remove `.arma-write-*` stage entries left behind by crashed writers.
+    /// Remove `.arma-write-*` stage entries left behind by crashed writers
+    /// that are older than [`STAGE_STALE_MIN_AGE`].
     ///
     /// Directories inside the project are enumerated through confined
     /// project handles. A regular-file stage is removed only when no live
-    /// writer holds an exclusive flock on it; a stage symlink is unlinked
+    /// writer holds an exclusive flock on it and its modification time is at
+    /// least [`STAGE_STALE_MIN_AGE`] in the past; a stage symlink is unlinked
     /// itself (never followed); a stage-prefixed directory is skipped and
-    /// never recursed into.
+    /// never recursed into; protected and excluded directories are skipped.
     ///
     /// The traversal stack holds relative paths only: each directory is
     /// re-opened and re-confined when popped, so the scan never retains one
     /// file descriptor per discovered directory (which could exhaust the
     /// process descriptor limit on large trees).
     pub fn cleanup_stale_stages(&self) -> Result<(), PathError> {
+        self.cleanup_stale_stages_older_than(STAGE_STALE_MIN_AGE)
+    }
+
+    /// Variant of [`ProjectRoot::cleanup_stale_stages`] with an explicit
+    /// minimum staleness age.
+    pub fn cleanup_stale_stages_older_than(&self, min_age: Duration) -> Result<(), PathError> {
         let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
         while let Some(rel) = stack.pop() {
             let fd = match self.check_directory_path(&rel) {
@@ -1392,59 +1528,67 @@ impl ProjectRoot {
                 Err(error) if crate::project_tools::unavailable(&error) => continue,
                 Err(error) => return Err(error),
             };
-            cleanup_stage_directory(&rel, &fd, &mut stack)?;
+            self.cleanup_stage_directory(&rel, &fd, min_age, &mut stack)?;
         }
         Ok(())
     }
-}
 
-fn cleanup_stage_directory(
-    rel: &Path,
-    fd: &OwnedFd,
-    stack: &mut Vec<PathBuf>,
-) -> Result<(), PathError> {
-    let dir_iter = unix::Dir::read_from(fd).map_err(os_error)?;
-    for item in dir_iter {
-        let item = item.map_err(os_error)?;
-        let name_bytes = item.file_name().to_bytes();
-        if name_bytes == b"." || name_bytes == b".." {
-            continue;
-        }
-        let name = OsStr::from_bytes(name_bytes);
-        // Stat the entry without following symlinks to classify it.
-        let Some(stat) = entry(fd, name)? else {
-            continue;
-        };
-        let kind = file_type(&stat);
-        if name_bytes.starts_with(STAGE_PREFIX.as_bytes()) {
-            match kind {
-                // Crash-left regular stage files: remove only when unheld.
-                FileType::RegularFile => {
-                    remove_stage_file(fd, name, &stat)?;
-                }
-                // A symlink stage is removed itself via the confined parent
-                // fd; unlinkat never follows it, so an out-of-tree target is
-                // untouched.
-                FileType::Symlink => {
-                    remove_stage_link(fd, name)?;
-                }
-                // Stage-prefixed directories, fifos, sockets, and devices are
-                // neither removed nor recursed into.
-                _ => {}
+    fn cleanup_stage_directory(
+        &self,
+        rel: &Path,
+        fd: &OwnedFd,
+        min_age: Duration,
+        stack: &mut Vec<PathBuf>,
+    ) -> Result<(), PathError> {
+        let dir_iter = unix::Dir::read_from(fd).map_err(os_error)?;
+        for item in dir_iter {
+            let item = item.map_err(os_error)?;
+            let name_bytes = item.file_name().to_bytes();
+            if name_bytes == b"." || name_bytes == b".." {
+                continue;
             }
-            continue;
-        }
-        if kind == FileType::Directory {
-            let child_rel = if rel.as_os_str().is_empty() {
-                PathBuf::from(name)
-            } else {
-                rel.join(name)
+            let name = OsStr::from_bytes(name_bytes);
+            // Stat the entry without following symlinks to classify it.
+            let Some(stat) = entry(fd, name)? else {
+                continue;
             };
-            // Re-confined and opened when popped from the stack.
-            stack.push(child_rel);
+            let kind = file_type(&stat);
+            if name_bytes.starts_with(STAGE_PREFIX.as_bytes()) {
+                match kind {
+                    // Crash-left regular stage files: remove only when unheld
+                    // and older than `min_age`.
+                    FileType::RegularFile => {
+                        remove_stage_file(fd, name, &stat, min_age)?;
+                    }
+                    // A symlink stage is removed itself via the confined parent
+                    // fd; unlinkat never follows it, so an out-of-tree target is
+                    // untouched.
+                    FileType::Symlink => {
+                        remove_stage_link(fd, name)?;
+                    }
+                    // Stage-prefixed directories, fifos, sockets, and devices are
+                    // neither removed nor recursed into.
+                    _ => {}
+                }
+                continue;
+            }
+            if kind == FileType::Directory {
+                let child_rel = if rel.as_os_str().is_empty() {
+                    PathBuf::from(name)
+                } else {
+                    rel.join(name)
+                };
+                // Skip protected names (e.g. `.git`, `.arma`, `.ssh`) and
+                // excluded subtrees without opening or descending into them.
+                if protected_name(name) || self.is_excluded_prefix(&child_rel) {
+                    continue;
+                }
+                // Re-confined and opened when popped from the stack.
+                stack.push(child_rel);
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Unlink a stage symlink itself. The operation is confined to `dir_fd` and
@@ -1461,10 +1605,33 @@ fn remove_stage_link(dir_fd: &OwnedFd, name: &OsStr) -> Result<(), PathError> {
     }
 }
 
+fn stat_is_older_than(stat: &Stat, min_age: Duration) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    let Ok(mtime_secs) = u64::try_from(stat.st_mtime) else {
+        return true;
+    };
+    let mtime_nanos = u32::try_from(stat.st_mtime_nsec).unwrap_or(0);
+    let Some(mtime) = UNIX_EPOCH.checked_add(Duration::new(mtime_secs, mtime_nanos)) else {
+        return false;
+    };
+    match SystemTime::now().duration_since(mtime) {
+        Ok(age) => age >= min_age,
+        Err(_) => false,
+    }
+}
+
 /// Try to remove the stage file `name` in directory `dir_fd`. Returns
 /// `true` when the file was unlinked; returns `false` when the stage is
-/// held by a live writer (flock would block) or was replaced/vanished.
-fn remove_stage_file(dir_fd: &OwnedFd, name: &OsStr, expected: &Stat) -> Result<bool, PathError> {
+/// held by a live writer (flock would block), younger than `min_age`, or
+/// was replaced/vanished.
+fn remove_stage_file(
+    dir_fd: &OwnedFd,
+    name: &OsStr,
+    expected: &Stat,
+    min_age: Duration,
+) -> Result<bool, PathError> {
     // Open without following a replaced symlink and without blocking on a
     // swapped FIFO; the inode check below also rejects any swapped entry.
     let file = match unix::openat(
@@ -1485,14 +1652,20 @@ fn remove_stage_file(dir_fd: &OwnedFd, name: &OsStr, expected: &Stat) -> Result<
         // leave it.
         return Ok(false);
     }
+    if !stat_is_older_than(&opened, min_age) {
+        return Ok(false);
+    }
     match unix::flock(&file, unix::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {
-            // No live writer holds this stage; remove it.
+            // Keep the exclusive flock held across `unlinkat` so no concurrent
+            // actor can lock or swap the entry before removal completes.
+            let removed = match unix::unlinkat(dir_fd, name, AtFlags::empty()) {
+                Ok(()) => true,
+                Err(Errno::NOENT) => false,
+                Err(error) => return Err(os_error(error)),
+            };
             drop(file);
-            if let Err(error) = unix::unlinkat(dir_fd, name, AtFlags::empty()) {
-                return Err(os_error(error));
-            }
-            Ok(true)
+            Ok(removed)
         }
         Err(error) if error == Errno::WOULDBLOCK => Ok(false),
         Err(error) => Err(os_error(error)),

@@ -568,6 +568,16 @@ impl ProjectRoot {
             .iter()
             .any(|prefix| folded.len() >= prefix.len() && folded[..prefix.len()] == prefix[..])
     }
+
+    pub(crate) fn has_excluded_descendant(&self, path: &Path) -> bool {
+        if self.excluded_folded.is_empty() {
+            return false;
+        }
+        let folded = fold_path_components(path);
+        self.excluded_folded
+            .iter()
+            .any(|prefix| prefix.len() > folded.len() && prefix[..folded.len()] == folded[..])
+    }
 }
 
 pub(crate) fn relative(path: &Path) -> Result<PathBuf, PathError> {
