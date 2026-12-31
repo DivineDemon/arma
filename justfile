@@ -24,7 +24,7 @@ lint:
 
 # Verify default-off and per-provider feature combinations compile cleanly.
 features:
-    {{cargo_env}} {{cargo}} check --workspace --no-default-features --locked
+    {{cargo_env}} {{cargo}} check --workspace --no-default-features --all-targets --locked
     for feat in codex opencode antigravity openrouter; do \
         {{cargo_env}} {{cargo}} check -p arma-providers --no-default-features --features "$feat" --all-targets --locked; \
         {{cargo_env}} {{cargo}} check -p arma-cli --no-default-features --features "$feat" --all-targets --locked; \
