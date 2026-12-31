@@ -2,6 +2,7 @@ use std::{
     env,
     fs::{self, File},
     num::NonZeroU32,
+    os::unix::process::CommandExt,
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -9,7 +10,10 @@ use std::{
 
 use crate::{
     permissions::{Command, Denial, Grants, Operation, PermissionPolicy, Subject},
-    subprocess::{Cancellation, Limits, Outcome, ProcessEvidence, SupervisorError},
+    subprocess::{
+        Cancellation, Limits, Outcome, PipedProcess, ProcessEvidence, ProcessGroup,
+        STDERR_TAIL_LIMIT, SupervisorError, TERMINATION_GRACE,
+    },
 };
 use arma_domain::{
     AttemptId, EvidenceSource, LeaseId, ProjectId, Provenance, RootTaskId, UtcTimestamp,
@@ -17,7 +21,7 @@ use arma_domain::{
 use arma_store::StateDirs;
 use rustix::{
     fs::{FlockOperation, flock},
-    process::Signal,
+    process::{Pid, Signal, test_kill_process},
 };
 
 const GROUP_SCRIPT: &str = r#"
@@ -144,7 +148,9 @@ fn timeout_terminates_the_leader_and_descendant_and_keeps_diagnostics() {
         &Cancellation::default(),
     );
     assert_eq!(evidence.outcome, Outcome::TimedOut);
-    assert_eq!(evidence.exit.unwrap().signal, Some(Signal::KILL.as_raw()));
+    // SIGTERM is delivered first; this shell does not trap it, so the
+    // leader is terminated by a signal rather than exiting normally.
+    assert!(evidence.exit.unwrap().signal.is_some());
     assert_group_cleaned(directory.path(), &evidence);
 }
 
@@ -166,7 +172,9 @@ fn cancellation_terminates_the_leader_and_descendant_and_keeps_diagnostics() {
         )
     });
     assert_eq!(evidence.outcome, Outcome::Cancelled);
-    assert_eq!(evidence.exit.unwrap().signal, Some(Signal::KILL.as_raw()));
+    // SIGTERM is delivered first; this shell does not trap it, so the
+    // leader is terminated by a signal rather than exiting normally.
+    assert!(evidence.exit.unwrap().signal.is_some());
     assert_group_cleaned(directory.path(), &evidence);
 }
 
@@ -280,4 +288,399 @@ fn output_at_the_limit_is_preserved_without_a_marker() {
     assert_eq!(evidence.stderr.content(), b"short");
     assert!(!evidence.stdout.truncated());
     assert!(!evidence.stderr.truncated());
+}
+
+// ---------------------------------------------------------------------------
+// Todo 2.1 hardening tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn piped_process_captures_bounded_stderr_tail() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = "i=0; while [ $i -lt 10000 ]; do printf 'err-%s\\n' \"$i\" >&2; i=$((i+1)); done; printf 'stdout-done\\n'";
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", script]).current_dir(directory.path());
+    let (mut process, _input, _output) = PipedProcess::spawn(command).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(process.leader_exited(), Ok(true)) {
+        assert!(Instant::now() < deadline, "leader did not exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let tail = process.stderr_tail();
+    assert!(tail.truncated());
+    assert_eq!(tail.content().len(), STDERR_TAIL_LIMIT);
+    let text = String::from_utf8_lossy(tail.content()).into_owned();
+    assert!(
+        text.contains("err-9999"),
+        "tail should retain the last stderr bytes: {text}"
+    );
+}
+
+#[test]
+fn terminate_gives_sigterm_a_chance_to_exit_cleanly() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "trap 'exit 0' TERM; sleep 5"])
+        .process_group(0);
+    let child = command.spawn().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let mut group = ProcessGroup::new(child);
+    let started = Instant::now();
+    let exit = group.terminate().unwrap();
+    assert_eq!(exit.code, Some(0));
+    assert!(started.elapsed() < TERMINATION_GRACE + Duration::from_millis(500));
+}
+
+#[test]
+fn terminate_kills_a_sigterm_ignoring_child_after_the_grace() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' TERM; while :; do sleep 5; done"])
+        .process_group(0);
+    let child = command.spawn().unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let mut group = ProcessGroup::new(child);
+    let started = Instant::now();
+    let exit = group.terminate().unwrap();
+    assert_eq!(exit.signal, Some(Signal::KILL.as_raw()));
+    assert!(started.elapsed() >= TERMINATION_GRACE);
+}
+
+#[test]
+fn terminate_after_the_leader_exited_still_reaps_cleanly() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "exit 5"]).process_group(0);
+    let child = command.spawn().unwrap();
+    let pid = Pid::from_child(&child);
+    thread::sleep(Duration::from_millis(200));
+    let mut group = ProcessGroup::new(child);
+    let exit = group.terminate().unwrap();
+    assert_eq!(exit.code, Some(5));
+    assert!(test_kill_process(pid).is_err(), "leader must be reaped");
+    // Idempotent: a second terminate returns the recorded exit.
+    assert_eq!(group.terminate().unwrap(), exit);
+}
+
+#[test]
+fn drop_offloads_the_blocking_terminate() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' TERM; while :; do sleep 5; done"])
+        .process_group(0);
+    let child = command.spawn().unwrap();
+    let pid = Pid::from_child(&child);
+    // Wait for the TERM-ignore trap to be installed so the detached reaper
+    // is forced through the full grace before SIGKILL.
+    thread::sleep(Duration::from_millis(300));
+    let group = ProcessGroup::new(child);
+    let started = Instant::now();
+    drop(group);
+    let drop_elapsed = started.elapsed();
+    // Drop must return promptly, well below the termination grace. A
+    // synchronous Drop running the new terminate sequence would block for
+    // at least TERMINATION_GRACE on this TERM-ignoring leader.
+    assert!(
+        drop_elapsed < TERMINATION_GRACE,
+        "Drop blocked for {drop_elapsed:?}; termination was not offloaded"
+    );
+    // The child is reaped shortly after the drop.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while test_kill_process(pid).is_ok() {
+        assert!(Instant::now() < deadline, "child was not reaped after drop");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // And it stays gone (no delayed second reap / pid reuse flake window).
+    assert!(test_kill_process(pid).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn terminate_kills_setsid_escaped_descendants() {
+    // setsid(1) from util-linux is required on Linux.
+    if !Path::new("/usr/bin/setsid").exists() && !Path::new("/bin/setsid").exists() {
+        panic!("setsid is required on Linux");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let pidfile = directory.path().join("escaped.pid");
+    // The direct child runs /bin/sh, which uses setsid to spawn an
+    // escaped grandchild that outlives the process group.
+    let script = format!(
+        "setsid /bin/sh -c 'echo $$ > {}; sleep 30' &\nwait\n",
+        pidfile.display()
+    );
+    let script_path = directory.path().join("escape.sh");
+    fs::write(&script_path, script).unwrap();
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg(&script_path);
+    let (mut process, _input, _output) = PipedProcess::spawn(command).unwrap();
+    // Wait for the escaped descendant to publish its pid.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pidfile.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "escaped descendant did not start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let pid_text = fs::read_to_string(&pidfile).unwrap();
+    let escaped: u32 = pid_text.trim().parse().unwrap();
+    // Terminate while the leader is still alive.
+    process.terminate().unwrap();
+    // The escaped descendant must be dead.
+    let escaped_pid = Pid::from_raw(escaped as i32).expect("valid escaped pid");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while test_kill_process(escaped_pid).is_ok() {
+        assert!(Instant::now() < deadline, "escaped descendant still alive");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn terminate_kills_term_ignoring_setsid_descendant_after_leader_dies_in_grace() {
+    // Regression: once the leader exits, the kernel reparents its children,
+    // so a second fresh `/proc` walk in the SIGKILL phase could lose a
+    // setsid-escaped descendant that ignored SIGTERM. The implementation
+    // snapshots descendant PIDs while the leader is still alive and signals
+    // that stable set in both phases.
+    if !Path::new("/usr/bin/setsid").exists() && !Path::new("/bin/setsid").exists() {
+        panic!("setsid is required on Linux");
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let pidfile = directory.path().join("escaped-ignoring.pid");
+    // The escaped sh ignores TERM and stays alive reparented to init once the
+    // leader (which is blocked in `wait` and dies from the group SIGTERM)
+    // exits during the grace window.
+    let script = format!(
+        "setsid /bin/sh -c 'trap \"\" TERM; echo $$ > {}; while :; do sleep 1; done' &\nwait\n",
+        pidfile.display()
+    );
+    let script_path = directory.path().join("escape-ignore.sh");
+    fs::write(&script_path, script).unwrap();
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg(&script_path);
+    let (mut process, _input, _output) = PipedProcess::spawn(command).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !pidfile.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "escaped descendant did not start"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let escaped: u32 = fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let escaped_pid = Pid::from_raw(escaped as i32).expect("valid escaped pid");
+
+    // Leader is still alive (blocked in `wait`) when terminate snapshots the
+    // tree; the group TERM kills the leader during the grace while the
+    // escaped sh ignores TERM.
+    process.terminate().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while test_kill_process(escaped_pid).is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "TERM-ignoring escaped descendant survived SIGKILL/reparenting"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gauntlet adversarial cases (Todo 2.1 verification)
+// ---------------------------------------------------------------------------
+
+/// Number of matching `pgrep -f` processes; `None` when pgrep(1) is absent
+/// or returns an unexpected status so callers can skip portably.
+fn pgrep_match_count(pattern: &str) -> Option<usize> {
+    let output = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(pattern)
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0) => Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count(),
+        ),
+        // pgrep exits 1 when nothing matched.
+        Some(1) => Some(0),
+        _ => None,
+    }
+}
+
+#[test]
+fn piped_process_floods_stderr_without_blocking_and_terminates_promptly() {
+    let directory = tempfile::tempdir().unwrap();
+    let ready = directory.path().join("flood-ready");
+    // 8 MiB is far beyond any pipe buffer. The leader ignores TERM after
+    // the flood so terminate must run the full grace then SIGKILL.
+    let script = r#"
+trap '' TERM
+dd if=/dev/zero bs=1048576 count=8 2>/dev/null | tr '\000' 'x' >&2
+printf '\nTAIL_SENTINEL_ARMA21\n' >&2
+: > "$ARMA_FLOOD_READY"
+while :; do sleep 1; done
+"#;
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", script])
+        .env("PATH", "/bin:/usr/bin")
+        .env("ARMA_FLOOD_READY", &ready)
+        .current_dir(directory.path());
+    let (mut process, _stdin, _stdout) = PipedProcess::spawn(command).unwrap();
+
+    // The child must be able to push many MiB through the stderr pipe. If
+    // the drain thread were missing or stopped draining, writes would block
+    // once the pipe filled and the ready file would never appear.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "multi-MiB stderr flood blocked the child (drain not running?)"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let started = Instant::now();
+    let exit = process.terminate().expect("terminate under stderr flood");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < TERMINATION_GRACE + Duration::from_secs(2),
+        "terminate was not prompt under stderr flood: {elapsed:?}"
+    );
+    assert_eq!(
+        exit.signal,
+        Some(Signal::KILL.as_raw()),
+        "TERM-ignoring flood leader must be SIGKILLed: {exit:?}"
+    );
+
+    let tail = process.stderr_tail();
+    assert!(tail.truncated(), "flood tail must be marked truncated");
+    assert_eq!(tail.content().len(), STDERR_TAIL_LIMIT);
+    let text = String::from_utf8_lossy(tail.content());
+    assert!(
+        text.contains("TAIL_SENTINEL_ARMA21"),
+        "tail must retain the final bytes, got: {text:?}"
+    );
+}
+
+#[test]
+fn sigterm_grace_runs_cleanup_handler_before_sigkill() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("term-handled");
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "trap 'printf handled > \"$ARMA_TERM_MARKER\"; exit 0' TERM; \
+             while :; do sleep 1; done",
+        ])
+        .env("ARMA_TERM_MARKER", &marker)
+        .process_group(0);
+    let child = command.spawn().unwrap();
+    // Let the trap install.
+    thread::sleep(Duration::from_millis(300));
+    let mut group = ProcessGroup::new(child);
+
+    let started = Instant::now();
+    let exit = group.terminate().unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(
+        exit.code,
+        Some(0),
+        "TERM handler should exit 0 rather than be killed: {exit:?}"
+    );
+    assert!(elapsed < TERMINATION_GRACE + Duration::from_millis(500));
+    let contents = fs::read_to_string(&marker).expect("TERM handler must write marker");
+    assert_eq!(contents, "handled");
+}
+
+#[test]
+fn process_group_terminate_reaps_nested_sleep_descendant() {
+    // pgrep(1) is the portable leftover-process canary. Skip only on a host
+    // where it is missing/unusable (the existing flock fixture covers the
+    // same property without pgrep).
+    if pgrep_match_count("__arma21_no_such_pattern__").is_none() {
+        eprintln!("pgrep unavailable; skipping nested-sleep canary");
+        return;
+    }
+
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    // A unique, long sleep duration identifies this test's `sleep` even
+    // when the suite runs many tests in parallel.
+    let secs =
+        1_000_000 + (nanos % 1_000_000) + SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pattern = format!("sleep {secs}$");
+
+    // Root sh -> intermediate sh -> long `sleep`, all in root's group
+    // (non-interactive shells do not enable job control).
+    let script = format!("sh -c 'sleep {secs} & wait' &\nwait\n");
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", &script]).process_group(0);
+    let child = command.spawn().unwrap();
+    let mut group = ProcessGroup::new(child);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pgrep_match_count(&pattern).unwrap_or(0) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "nested sleep descendant never appeared"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let exit = group.terminate().unwrap();
+    assert!(
+        exit.signal.is_some(),
+        "group leader should be terminated by signal: {exit:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match pgrep_match_count(&pattern) {
+            Some(0) => break,
+            Some(count) => assert!(
+                Instant::now() < deadline,
+                "{count} matching sleep descendant(s) survived terminate"
+            ),
+            // pgrep stopped working; the flock-based fixture is the primary
+            // guarantee, so do not fail the run on tooling loss.
+            None => break,
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn explicit_terminate_then_drop_is_safe_and_idempotent() {
+    let mut command = std::process::Command::new("/bin/sleep");
+    command.arg("30").process_group(0);
+    let child = command.spawn().unwrap();
+    let pid = Pid::from_child(&child);
+    let mut group = ProcessGroup::new(child);
+
+    let first = group.terminate().unwrap();
+    assert!(first.signal.is_some(), "sleep should die from SIGTERM");
+    // A second explicit terminate returns the cached exit, no double reap.
+    assert_eq!(group.terminate().unwrap(), first);
+    // Drop after explicit terminate must be a no-op (child already taken and
+    // reaped): no detached reaper, no panic.
+    drop(group);
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        test_kill_process(pid).is_err(),
+        "reaped child must remain gone after drop"
+    );
 }

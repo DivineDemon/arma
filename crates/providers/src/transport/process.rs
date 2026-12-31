@@ -67,7 +67,7 @@ impl ProcessTransport {
     }
 
     /// Force-stop the process group and reap its leader.
-    pub fn terminate(self) -> Result<ProcessExit, TransportError> {
+    pub fn terminate(mut self) -> Result<ProcessExit, TransportError> {
         drop(self.sender);
         drop(self.receiver);
         Ok(self.process.terminate()?)
