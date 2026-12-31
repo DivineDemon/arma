@@ -24,7 +24,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -41,6 +41,7 @@ import {
   SITE_CONFIG,
   WORKSPACE_CRATES,
 } from "@/lib/site";
+import { cn } from "@/lib/utils";
 
 const PIPELINE_STEPS = [
   { step: "01", label: "CLI / Local Control", detail: "Explicit grants & spend policy" },
@@ -193,7 +194,7 @@ export default function HomePage() {
                 </div>
 
                 {/* Live animated 1-bit Bayer radar & emblem visual stage (no text overlay) */}
-                <div className="relative flex flex-1 min-h-[260px] items-center justify-center bg-background overflow-hidden">
+                <div className="relative flex flex-1 min-h-65 items-center justify-center bg-background overflow-hidden">
                   <DitherCanvas
                     mode="reticle"
                     pixelScale={3}
@@ -771,7 +772,7 @@ export default function HomePage() {
                 <DitherCanvas mode="horizon" pixelScale={3} />
               </div>
 
-              <div className="grid w-full items-center gap-8 p-7 sm:p-10 lg:grid-cols-[minmax(0,1fr)_420px]">
+              <div className="w-full flex flex-col p-7 sm:p-10 gap-8">
                 <div className="min-w-0 space-y-2.5">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-signal">
                     <GitPullRequest className="size-3.5" />
@@ -797,21 +798,19 @@ export default function HomePage() {
                     className="h-11 w-full"
                     label="Run Dry-Run"
                   />
-                  <Button
-                    asChild
-                    variant="outline"
-                    size="lg"
-                    className="h-11 w-full"
+                  <a
+                    href={GITHUB_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={cn(buttonVariants({
+                      variant: "outline",
+                      size: "lg",
+                      className: "w-full"
+                    }))}
                   >
-                    <a
-                      href={GITHUB_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <span>Contribute</span>
-                      <ArrowUpRight className="size-4 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                    </a>
-                  </Button>
+                    <span>Contribute</span>
+                    <ArrowUpRight className="size-4 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                  </a>
                 </div>
               </div>
             </div>
