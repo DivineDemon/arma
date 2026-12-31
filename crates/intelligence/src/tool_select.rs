@@ -269,7 +269,16 @@ pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
                 "required": ["path"],
                 "properties": {
                     "path": { "type": "string" },
-                    "start_line": { "type": "integer", "minimum": 1 }
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "First 1-based line to return (inclusive). Defaults to 1."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional last 1-based line to return (inclusive). Must be >= start_line. When omitted, lines are returned from start_line until the response item/byte budget is reached."
+                    }
                 },
                 "additionalProperties": false
             }),

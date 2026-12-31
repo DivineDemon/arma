@@ -1,10 +1,11 @@
 use std::{
     fs,
     num::NonZeroU32,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Barrier},
     thread,
+    time::Duration,
 };
 
 use arma_domain::{
@@ -206,4 +207,283 @@ fn competing_writes_with_the_same_base_commit_once() {
     });
     let bytes = fs::read(fixture.directory.join("file")).unwrap();
     assert!(bytes == b"first" || bytes == b"second");
+}
+
+#[test]
+fn patch_rejects_offsets_inside_multibyte_characters_without_mutation() {
+    let fixture = fixture();
+    let target = Path::new("utf8.txt");
+    let text = "éa🦀b";
+    let base = text.as_bytes();
+    fs::write(fixture.directory.join(target), base).unwrap();
+    let expected = hash(base);
+    let patch = |sha, edits: &[ByteEdit]| {
+        fixture
+            .root
+            .patch_file(target, sha, edits, &fixture.policy, fixture.subject)
+    };
+
+    let e_start = text.find('é').unwrap();
+    let e_inside = e_start + 1;
+    assert!(!text.is_char_boundary(e_inside));
+    let crab_start = text.find('🦀').unwrap();
+    let crab_inside = crab_start + 1;
+    let crab_last_continuation = crab_start + 3;
+    assert!(!text.is_char_boundary(crab_inside));
+    assert!(!text.is_char_boundary(crab_last_continuation));
+
+    // Start lands inside `é`.
+    assert!(matches!(
+        patch(expected, &[edit(e_inside, e_inside, "X")]),
+        Err(EditError::InvalidPatch)
+    ));
+    // End lands inside `🦀`.
+    assert!(matches!(
+        patch(expected, &[edit(0, crab_inside, "X")]),
+        Err(EditError::InvalidPatch)
+    ));
+    // Both boundaries valid but the end cuts the final byte of `🦀`.
+    assert!(matches!(
+        patch(expected, &[edit(e_start, crab_last_continuation, "Z")]),
+        Err(EditError::InvalidPatch)
+    ));
+
+    // Rejected patches never mutate the file.
+    assert_eq!(fs::read(fixture.directory.join(target)).unwrap(), base);
+
+    // A boundary-aligned edit succeeds and preserves the remaining characters.
+    let result = patch(expected, &[edit(0, 2, "E")]).unwrap();
+    let expected_bytes = "Ea🦀b".as_bytes();
+    assert_eq!(
+        fs::read(fixture.directory.join(target)).unwrap(),
+        expected_bytes
+    );
+    assert_eq!(result.sha256, hash(expected_bytes));
+    assert_eq!(result.bytes, expected_bytes.len());
+}
+
+#[test]
+fn same_path_writes_block_on_held_lock_but_unrelated_paths_do_not() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    fs::write(dir.join("same"), b"same-base").unwrap();
+    fs::write(dir.join("other"), b"other-base").unwrap();
+
+    let same_lock = edits::path_write_lock_file(&dir.join("same"));
+    let other_lock = edits::path_write_lock_file(&dir.join("other"));
+    assert_ne!(same_lock, other_lock);
+    // Lock artifacts live outside the project tree.
+    assert!(!same_lock.starts_with(dir));
+    assert!(
+        same_lock
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("arma-write-")
+    );
+
+    // Simulate another process/handle holding the cross-process lock for `same`.
+    fs::create_dir_all(same_lock.parent().unwrap()).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&same_lock)
+        .unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+
+    thread::scope(|scope| {
+        let blocked = scope.spawn(|| {
+            fixture.root.write_file(
+                Path::new("same"),
+                Some(hash(b"same-base")),
+                b"same-new",
+                &fixture.policy,
+                fixture.subject,
+            )
+        });
+
+        // Give the writer time to reach the lock; a correct per-path lock must
+        // keep it blocked rather than completing the write.
+        thread::sleep(Duration::from_millis(250));
+        assert!(
+            !blocked.is_finished(),
+            "same-path writer must block while the path lock is held"
+        );
+
+        // An unrelated path uses a different lock and must commit immediately.
+        fixture
+            .root
+            .write_file(
+                Path::new("other"),
+                Some(hash(b"other-base")),
+                b"other-new",
+                &fixture.policy,
+                fixture.subject,
+            )
+            .unwrap();
+        assert_eq!(fs::read(dir.join("other")).unwrap(), b"other-new");
+
+        // Release the held lock; the blocked same-path writer then commits.
+        drop(held);
+        let result = blocked.join().unwrap();
+        assert!(result.is_ok(), "blocked write: {:?}", result.err());
+        assert_eq!(fs::read(dir.join("same")).unwrap(), b"same-new");
+    });
+
+    // No lock files are ever created inside the project tree.
+    assert!(!fs::read_dir(dir).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".lock")
+    }));
+}
+
+#[test]
+fn distinct_paths_write_concurrently_and_all_commit() {
+    let fixture = fixture();
+    let count = 8;
+    for index in 0..count {
+        fs::write(fixture.directory.join(format!("file-{index}")), b"base").unwrap();
+    }
+    let barrier = Barrier::new(count);
+    let run = |index: usize, content: &[u8]| {
+        barrier.wait();
+        fixture.root.write_file(
+            Path::new(&format!("file-{index}")),
+            Some(hash(b"base")),
+            content,
+            &fixture.policy,
+            fixture.subject,
+        )
+    };
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for index in 0..count {
+            handles.push(scope.spawn(move || run(index, format!("content-{index}").as_bytes())));
+        }
+        for (index, handle) in handles.into_iter().enumerate() {
+            let result = handle.join().unwrap();
+            assert!(result.is_ok(), "write {index} failed: {:?}", result.err());
+            assert_eq!(
+                fs::read(fixture.directory.join(format!("file-{index}"))).unwrap(),
+                format!("content-{index}").as_bytes()
+            );
+        }
+    });
+}
+
+#[test]
+fn patch_utf8_boundary_matrix_matches_reference_splice() {
+    let fixture = fixture();
+    let target = Path::new("utf8.txt");
+    let bases = ["éa🦀b", "中xé", "aé🦀中b\nc", "plain", "é"];
+    for base in bases {
+        let bytes = base.as_bytes();
+        let text = std::str::from_utf8(bytes).unwrap();
+        let expected = hash(bytes);
+        for start in 0..=bytes.len() {
+            for end in start..=bytes.len() {
+                fs::write(fixture.directory.join(target), bytes).unwrap();
+                let edits = [edit(start, end, "R")];
+                let outcome = fixture.root.patch_file(
+                    target,
+                    expected,
+                    &edits,
+                    &fixture.policy,
+                    fixture.subject,
+                );
+                if text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    let result = outcome.expect("boundary edit must succeed");
+                    let mut expected_content = String::new();
+                    expected_content.push_str(&text[..start]);
+                    expected_content.push('R');
+                    expected_content.push_str(&text[end..]);
+                    assert_eq!(
+                        fs::read(fixture.directory.join(target)).unwrap(),
+                        expected_content.as_bytes()
+                    );
+                    assert_eq!(result.sha256, hash(expected_content.as_bytes()));
+                    assert_eq!(result.bytes, expected_content.len());
+                } else {
+                    assert!(
+                        matches!(outcome, Err(EditError::InvalidPatch)),
+                        "offset {start}..{end} in {base:?} must be rejected"
+                    );
+                    assert_eq!(fs::read(fixture.directory.join(target)).unwrap(), bytes);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lock_directory_is_per_user() {
+    let fixture = fixture();
+    let target = Path::new("locked.txt");
+    let lock = edits::path_write_lock_file(&fixture.directory.join(target));
+    let lock_dir = lock.parent().unwrap();
+    let dir_name = lock_dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        dir_name.starts_with("arma-write-locks-"),
+        "lock directory must be per-user, got {dir_name}"
+    );
+}
+
+#[test]
+fn lock_file_symlink_is_rejected() {
+    let fixture = fixture();
+    let target = Path::new("b.txt");
+    // Compute the lock path for the target without creating anything.
+    let lock = edits::path_write_lock_file(&fixture.directory.join(target));
+    let lock_dir = lock.parent().unwrap();
+    fs::create_dir_all(lock_dir).unwrap();
+    // Replace the (not yet existing) lock file with a symlink to a decoy.
+    let decoy = tempfile::tempdir().unwrap();
+    let decoy_file = decoy.path().join("decoy");
+    fs::write(&decoy_file, b"decoy").unwrap();
+    fs::set_permissions(&decoy_file, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&decoy_file, &lock).unwrap();
+
+    // The write must fail at lock acquisition and must not touch the
+    // symlink target or create the target file.
+    let result = fixture
+        .root
+        .write_file(target, None, b"x", &fixture.policy, fixture.subject);
+    let error = match &result {
+        Err(error) => error,
+        Ok(_) => panic!("symlinked lock file must be rejected"),
+    };
+    assert!(
+        matches!(error, EditError::Io(_)),
+        "expected an I/O error from the symlinked lock file, got {error}"
+    );
+    assert_eq!(fs::read(&decoy_file).unwrap(), b"decoy");
+    assert!(!fixture.directory.join(target).exists());
+}
+
+#[test]
+fn patch_binary_base_keeps_raw_byte_offsets() {
+    let fixture = fixture();
+    let target = Path::new("bin.dat");
+    let base = b"a\x00b\xffc";
+    fs::write(fixture.directory.join(target), base).unwrap();
+    // The base is not valid UTF-8, so offsets are raw bytes: an offset
+    // inside a multi-byte-looking sequence is not a character boundary.
+    let edits = [edit(1, 2, "X")];
+    let result = fixture
+        .root
+        .patch_file(target, hash(base), &edits, &fixture.policy, fixture.subject)
+        .unwrap();
+    let expected_bytes = b"aXb\xffc";
+    assert_eq!(
+        fs::read(fixture.directory.join(target)).unwrap(),
+        expected_bytes
+    );
+    assert_eq!(result.sha256, hash(expected_bytes));
+    assert_eq!(result.bytes, expected_bytes.len());
 }

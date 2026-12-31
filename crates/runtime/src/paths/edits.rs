@@ -1,6 +1,11 @@
 //! Same-directory atomic replacement under the project write boundary.
 
-use std::io::{Read, Write};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    io::{Read, Write},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 use arma_domain::{SchemaVersion, Sha256Digest};
 use serde::{Deserialize, Serialize};
@@ -90,15 +95,25 @@ impl ProjectRoot {
         self.authorize(&path, policy, subject, |path| Effect::Write(path))?;
         self.verify_root()?;
 
-        // A fresh open description serializes edits across independent
-        // handles and processes that use this boundary.
-        let lock =
-            platform::open_confined(&self.directory, Path::new("."), DIRECTORY, Mode::empty())?;
-        unix::flock(&lock, unix::FlockOperation::LockExclusive).map_err(os_error)?;
+        // Per-path serialization. The in-process mutex orders threads in this
+        // handle/process; the flock on a stable lock file outside the project
+        // tree orders independent handles and processes. Only this one path
+        // lock is ever held, so two path locks are never nested (no lock-order
+        // deadlock). The confinement/TOCTOU checks below are independent of it.
+        let lock_key = path_lock_key(&self.path, &path);
+        let local_lock = local_path_mutex(&lock_key);
+        let _local_guard = local_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _process_lock = acquire_process_lock(&lock_key)?;
+
         let parent = self.check_parents(&path)?;
         let name = file_name(&path)?;
+        // The base digest is verified exactly once here.
         let base = self.edit_base(&parent, &path, name, policy, subject, expected)?;
         let content = change(base.as_ref().map_or(&[], |base| base.bytes.as_slice()))?;
+        // The resulting content is hashed exactly once; the digest is reused
+        // for EditResult and is never recomputed after staging or rename.
         let result = EditResult {
             path: path.clone(),
             sha256: digest(&content),
@@ -114,15 +129,40 @@ impl ProjectRoot {
         ) {
             return Err(EditError::Conflict);
         }
-        let current = self.edit_base(&refreshed, &path, name, policy, subject, expected)?;
-        match (base, current) {
-            (Some(base), Some(current))
-                if same_file(&base.stat, &current.stat)
-                    && base.stat.st_mode == current.stat.st_mode =>
-            {
+
+        match base.as_ref() {
+            Some(base) => {
+                // Replacement path: re-open the target after staging and make
+                // sure the directory entry still names the same inode with the
+                // same mode and unchanged bytes. The expected digest was
+                // already verified in `edit_base`; comparing the re-read bytes
+                // to the verified base detects swap/in-place mutation without
+                // hashing the same base a second time.
+                let current_stat = entry(&refreshed, name)?.ok_or(EditError::Conflict)?;
+                regular(&current_stat)?;
+                let current_file = self.open_read(&path, policy, subject)?;
+                let opened = unix::fstat(&current_file).map_err(os_error)?;
+                if !same_file(&current_stat, &opened)
+                    || !same_file(&base.stat, &current_stat)
+                    || base.stat.st_mode != current_stat.st_mode
+                {
+                    return Err(EditError::Conflict);
+                }
+                let mut current_bytes = Vec::new();
+                current_file
+                    .take((MAX_FILE_BYTES + 1) as u64)
+                    .read_to_end(&mut current_bytes)?;
+                if current_bytes.len() > MAX_FILE_BYTES || current_bytes != base.bytes {
+                    return Err(EditError::Conflict);
+                }
                 unix::renameat(&parent, &stage.name, &refreshed, name).map_err(os_error)?;
             }
-            (None, None) => {
+            None => {
+                // Exclusive create path: the target must still be absent; the
+                // NOREPLACE rename is the atomic final guard against a race.
+                if entry(&refreshed, name)?.is_some() {
+                    return Err(EditError::Conflict);
+                }
                 match unix::renameat_with(
                     &parent,
                     &stage.name,
@@ -135,8 +175,12 @@ impl ProjectRoot {
                     Err(error) => return Err(os_error(error).into()),
                 }
             }
-            _ => return Err(EditError::Conflict),
         }
+
+        // Persist the directory entry change. `parent` and `refreshed` were
+        // just verified to be the same directory inode, so fsyncing the new
+        // parent fd makes both the create and replace renames durable.
+        unix::fsync(&refreshed).map_err(os_error)?;
         Ok(result)
     }
 
@@ -222,20 +266,232 @@ fn digest(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest(Sha256::digest(bytes).into())
 }
 
+// ---------------------------------------------------------------------------
+// Per-path write locking
+// ---------------------------------------------------------------------------
+//
+// Every target path gets its own lock key. In-process threads serialize on a
+// bounded map of per-key mutexes; independent handles/processes serialize on
+// an `flock`ed, content-addressed lock file under the OS temp directory. No
+// lock file is ever created inside the project tree. Each operation takes
+// exactly one path lock and never nests another, so there is no lock-order
+// deadlock.
+
+const PATH_LOCK_MAP_CAPACITY: usize = 4096;
+const LOCK_DIR_NAME: &str = "arma-write-locks";
+const LOCK_DIR_MODE: u32 = 0o700;
+const LOCK_FILE_MODE: u32 = 0o600;
+const LOCK_FILE_PREFIX: &str = "arma-write-";
+const LOCK_FILE_SUFFIX: &str = ".lock";
+
+static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+/// Stable absolute key for a project-relative target. The root is canonical and
+/// the relative path is normalized, but the leaf may not exist yet, so resolve
+/// the deepest existing ancestor before joining the missing tail.
+fn path_lock_key(root: &Path, relative: &Path) -> PathBuf {
+    canonicalize_deepest(&root.join(relative))
+}
+
+/// Canonicalize `path` when possible; for a not-yet-created leaf, canonicalize
+/// the deepest existing ancestor and re-append the missing components.
+fn canonicalize_deepest(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    let mut missing: Vec<OsString> = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if let Ok(canonical) = current.canonicalize() {
+            let mut key = canonical;
+            for component in missing.iter().rev() {
+                key.push(component);
+            }
+            return key;
+        }
+        let (Some(name), Some(parent)) = (current.file_name(), current.parent()) else {
+            return path.to_path_buf();
+        };
+        missing.push(name.to_owned());
+        current = parent.to_path_buf();
+    }
+}
+
+/// Location of the cross-process lock file for an absolute target path.
+///
+/// Exposed for tests and diagnostics; the file lives in the per-user OS temp
+/// lock directory, never inside the project.
+pub fn path_write_lock_file(target: &Path) -> PathBuf {
+    lock_file_for_key(&canonicalize_deepest(target))
+}
+
+fn lock_file_for_key(key: &Path) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(key.as_os_str().as_encoded_bytes());
+    let digest = hasher.finalize();
+    lock_directory_path().join(format!(
+        "{LOCK_FILE_PREFIX}{}{LOCK_FILE_SUFFIX}",
+        encode_hex(&digest)
+    ))
+}
+
+fn lock_directory_path() -> PathBuf {
+    // The lock directory is per-user: the uid suffix keeps processes of
+    // different users from sharing (or fighting over) the same lock
+    // directory on hosts where the OS temp dir is shared (for example /tmp
+    // on Linux).
+    std::env::temp_dir().join(format!("{LOCK_DIR_NAME}-{}", current_uid()))
+}
+
+fn current_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+fn ensure_lock_directory() -> Result<PathBuf, EditError> {
+    let directory = lock_directory_path();
+    match std::fs::create_dir(&directory) {
+        Ok(()) => {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(EditError::Io(error)),
+    }
+    validate_lock_directory(&directory)?;
+    Ok(directory)
+}
+
+/// Reject a lock directory that is a symlink or that is not owned by the
+/// active user with private permissions.
+fn validate_lock_directory(directory: &Path) -> Result<(), EditError> {
+    let meta = std::fs::symlink_metadata(directory)?;
+    if !meta.is_dir() {
+        return Err(lock_path_invalid("lock directory is not a directory"));
+    }
+    verify_lock_owner_and_mode(&meta, "lock directory", LOCK_DIR_MODE)?;
+    Ok(())
+}
+
+fn verify_lock_owner_and_mode(
+    meta: &std::fs::Metadata,
+    label: &str,
+    expected_mode: u32,
+) -> Result<(), EditError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if meta.uid() != current_uid() {
+        return Err(lock_path_invalid(&format!(
+            "{label} is not owned by the active user"
+        )));
+    }
+    if (meta.permissions().mode() & 0o777) != expected_mode {
+        return Err(lock_path_invalid(&format!(
+            "{label} must have mode {expected_mode:o}"
+        )));
+    }
+    Ok(())
+}
+
+fn lock_path_invalid(reason: &str) -> EditError {
+    EditError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, reason))
+}
+
+/// Open (creating if needed) and exclusively flock the per-path lock file.
+/// The returned [`File`] owns the flock and releases it when dropped.
+fn acquire_process_lock(key: &Path) -> Result<File, EditError> {
+    ensure_lock_directory()?;
+    let lock_file = lock_file_for_key(key);
+    let file = open_lock_file(&lock_file)?;
+    unix::flock(&file, unix::FlockOperation::LockExclusive).map_err(os_error)?;
+    Ok(file)
+}
+
+/// Open the lock file without following a symlink (`O_NOFOLLOW|O_CLOEXEC`)
+/// and only accept a regular file owned by the active user with mode 0600.
+fn open_lock_file(path: &Path) -> Result<File, EditError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600);
+    options.custom_flags(open_no_follow_flags());
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(lock_path_invalid("lock file is not a regular file"));
+    }
+    verify_lock_owner_and_mode(&meta, "lock file", LOCK_FILE_MODE)?;
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn open_no_follow_flags() -> i32 {
+    libc::O_NOFOLLOW | libc::O_CLOEXEC
+}
+
+#[cfg(target_os = "macos")]
+fn open_no_follow_flags() -> i32 {
+    0x100 | 0x1000000 // O_NOFOLLOW | O_CLOEXEC
+}
+
+/// Return the in-process mutex for a key, keeping the map bounded.
+///
+/// Idle entries (only the map's `Arc` remains) are evicted before insertion.
+/// If every slot is busy, an ephemeral mutex is returned for the new key; the
+/// cross-process flock still guarantees mutual exclusion, so correctness is
+/// retained and only the in-process fast path is lost for that overflow key.
+fn local_path_mutex(key: &Path) -> Arc<Mutex<()>> {
+    let locks = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = map.get(key) {
+        return existing.clone();
+    }
+    if map.len() >= PATH_LOCK_MAP_CAPACITY {
+        map.retain(|_, mutex| Arc::strong_count(mutex) > 1);
+    }
+    if map.len() >= PATH_LOCK_MAP_CAPACITY {
+        return Arc::new(Mutex::new(()));
+    }
+    let mutex = Arc::new(Mutex::new(()));
+    map.insert(key.to_path_buf(), mutex.clone());
+    mutex
+}
+
 fn apply(base: &[u8], edits: &[ByteEdit]) -> Result<Vec<u8>, EditError> {
     if edits.is_empty() || edits.len() > MAX_EDITS {
         return Err(EditError::InvalidPatch);
     }
+    // Patch offsets are byte offsets into text. When the base is valid UTF-8,
+    // every boundary must land on a character boundary; splicing inside a
+    // multi-byte character would corrupt the text (and panics str slicing).
+    // Non-UTF-8 (binary) bases retain raw byte-offset semantics.
+    let utf8_base = std::str::from_utf8(base).ok();
     let mut removed = 0;
     let mut inserted = 0usize;
     let mut end = 0;
     let mut previous_start = None;
     for edit in edits {
-        if edit.start < end
-            || edit.start > edit.end
-            || edit.end > base.len()
-            || previous_start == Some(edit.start)
-        {
+        let ordered = edit.start >= end;
+        let well_formed = edit.start <= edit.end && edit.end <= base.len();
+        let distinct_start = previous_start != Some(edit.start);
+        let char_boundaries = utf8_base.is_none_or(|text| {
+            text.is_char_boundary(edit.start) && text.is_char_boundary(edit.end)
+        });
+        if !ordered || !well_formed || !distinct_start || !char_boundaries {
             return Err(EditError::InvalidPatch);
         }
         removed += edit.end - edit.start;
@@ -345,4 +601,81 @@ pub fn register(
         SchemaVersion::V1,
         PatchTool(root),
     )
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn validate_lock_directory_rejects_symlink() {
+        let outer = tempfile::tempdir().unwrap();
+        let link = outer.path().join("link");
+        symlink(outer.path(), &link).unwrap();
+        assert!(validate_lock_directory(&link).is_err());
+    }
+
+    #[test]
+    fn validate_lock_directory_rejects_world_writable_dir() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("locks");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(validate_lock_directory(&path).is_err());
+    }
+
+    #[test]
+    fn validate_lock_directory_accepts_private_dir() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("locks");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(validate_lock_directory(&path).is_ok());
+    }
+
+    #[test]
+    fn open_lock_file_rejects_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"target").unwrap();
+        // A private-mode decoy: only a symlink-rejecting open can fail here.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("lock");
+        symlink(&target, &link).unwrap();
+        assert!(open_lock_file(&link).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"target");
+    }
+
+    #[test]
+    fn open_lock_file_creates_private_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let _file = open_lock_file(&path).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[cfg(test)]
+mod lock_eviction_tests {
+    use super::*;
+
+    #[test]
+    fn local_path_mutex_never_evicts_a_held_key() {
+        let held_key = PathBuf::from("/tmp/arma-gauntlet-held");
+        let held = local_path_mutex(&held_key);
+        // Saturate the bounded map with dummy keys; idle entries are evicted
+        // but the held key must survive because its Arc is still held.
+        for index in 0..(PATH_LOCK_MAP_CAPACITY * 2) {
+            let key = PathBuf::from(format!("/tmp/arma-gauntlet-dummy-{index}"));
+            local_path_mutex(&key);
+        }
+        let again = local_path_mutex(&held_key);
+        assert!(
+            Arc::ptr_eq(&again, &held),
+            "held key must not be evicted while in use"
+        );
+    }
 }
