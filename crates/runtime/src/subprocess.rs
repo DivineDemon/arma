@@ -1,22 +1,30 @@
 //! Supervision for an authorized direct invocation on Linux or macOS.
 //!
-//! Hardening overview (Todo 2.1):
+//! Hardening overview (Todo 2.1 / S0.4):
 //! - `PipedProcess::spawn` pipes stderr and drains it on a dedicated
 //!   thread, retaining only the last [`STDERR_TAIL_LIMIT`] bytes plus a
 //!   truncation flag. The tail is available via
 //!   `PipedProcess::stderr_tail`.
 //! - `ProcessGroup::terminate` sends SIGTERM to the process group first,
-//!   waits up to [`TERMINATION_GRACE`] for the leader to exit, then sends
-//!   SIGKILL and reaps the leader.
-//! - On Linux, descendants that escape the process group via
-//!   `setsid(2)` are discovered by walking `/proc` and are signaled as
-//!   well.
+//!   waits up to [`TERMINATION_GRACE`] via `waitid(NOHANG | EXITED | NOWAIT)`
+//!   so the leader pins its PID/PGID until after SIGKILL, then sends
+//!   SIGKILL to the group (and verified descendant tree) and reaps the
+//!   leader exactly once.
+//! - On Linux, descendants that escape the process group via `setsid(2)` are
+//!   discovered via `/proc` with `(Pid, starttime)` pinning against PID reuse.
+//! - On macOS, best-effort descendant tree cleanup uses `/bin/ps` with start
+//!   time pinning alongside the authoritative process-group signal.
+//! - Implicit `Drop` hands `(Child, StderrDrain, sandbox_guard)` to a
+//!   bounded background reaper pool so drop never blocks, never spawns
+//!   unbounded threads, and keeps sandbox guards alive until termination
+//!   finishes.
 //! - The sandbox trampoline stages apply `PR_SET_PDEATHSIG` (through the
 //!   safe rustix wrapper) to sandboxed launches; unsandboxed trusted
 //!   protocol children rely on the explicit group + descendant tree
 //!   reaper.
 
 use std::{
+    any::Any,
     fs::File,
     io::{self, Read},
     os::{
@@ -25,20 +33,19 @@ use std::{
     },
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 
-#[cfg(target_os = "linux")]
-use rustix::process::kill_process;
 use rustix::{
     event::{self, PollFd, PollFlags, Timespec},
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     io::Errno,
-    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
+    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid},
 };
 use thiserror::Error;
 
@@ -55,6 +62,10 @@ pub const TERMINATION_GRACE: Duration = Duration::from_millis(200);
 pub const STDERR_TAIL_LIMIT: usize = 16 * 1024;
 /// Maximum time `terminate` waits for the stderr drain thread to finish.
 const STDERR_DRAIN_JOIN: Duration = Duration::from_millis(500);
+/// Fixed worker count for the bounded background reaper pool used on drop.
+const REAPER_WORKERS: usize = 4;
+/// Maximum queued implicit-drop jobs before non-blocking `SIGKILL` fallback.
+const REAPER_QUEUE_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -452,10 +463,73 @@ impl StderrDrain {
     }
 }
 
+struct ReapJob {
+    child: Child,
+    stderr_drain: Option<StderrDrain>,
+    guard: Option<Box<dyn Any + Send>>,
+}
+
+#[cfg(test)]
+static REAPER_THREADS_SPAWNED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn reaper_sender() -> Option<&'static mpsc::SyncSender<ReapJob>> {
+    static REAPER: OnceLock<Option<mpsc::SyncSender<ReapJob>>> = OnceLock::new();
+    REAPER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel::<ReapJob>(REAPER_QUEUE_CAPACITY);
+            let rx = Arc::new(Mutex::new(rx));
+            let mut started = 0usize;
+            for idx in 0..REAPER_WORKERS {
+                let worker_rx = Arc::clone(&rx);
+                if thread::Builder::new()
+                    .name(format!("arma-process-reaper-{idx}"))
+                    .spawn(move || {
+                        loop {
+                            let job = {
+                                let guard = worker_rx
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                guard.recv()
+                            };
+                            let Ok(mut job) = job else {
+                                break;
+                            };
+                            let _ = terminate_process(&mut job.child);
+                            if let Some(drain) = &job.stderr_drain {
+                                join_stderr_drain(drain, STDERR_DRAIN_JOIN);
+                            }
+                            drop(job.stderr_drain.take());
+                            drop(job.guard.take());
+                        }
+                    })
+                    .is_ok()
+                {
+                    started += 1;
+                    #[cfg(test)]
+                    REAPER_THREADS_SPAWNED.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            (started > 0).then_some(tx)
+        })
+        .as_ref()
+}
+
+fn join_stderr_drain(drain: &StderrDrain, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !drain.join.is_finished() {
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(CHECK_INTERVAL);
+    }
+}
+
 pub(crate) struct ProcessGroup {
     child: Option<Child>,
     exit: Option<ProcessExit>,
     stderr_drain: Option<StderrDrain>,
+    guard: Option<Box<dyn Any + Send>>,
 }
 
 impl ProcessGroup {
@@ -464,7 +538,12 @@ impl ProcessGroup {
             child: Some(child),
             exit: None,
             stderr_drain: None,
+            guard: None,
         }
+    }
+
+    pub(crate) fn set_guard(&mut self, guard: Box<dyn Any + Send>) {
+        self.guard = Some(guard);
     }
 
     /// Take the child's stdin, stdout, and stderr handles.
@@ -507,18 +586,14 @@ impl ProcessGroup {
         let Some(pid) = self.pid() else {
             return Ok(true);
         };
-        match waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::NOHANG | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-        ) {
-            Ok(status) => Ok(status.is_some()),
-            Err(Errno::INTR) => Ok(false),
+        match leader_is_waitable(pid) {
+            Ok(exited) => Ok(exited),
             Err(error) => {
-                if error == Errno::CHILD {
+                if is_errno_child(&error) {
                     // The child is no longer ours; it was reaped elsewhere.
                     self.child = None;
                 }
-                Err(error.into())
+                Err(error)
             }
         }
     }
@@ -532,25 +607,20 @@ impl ProcessGroup {
                 None => Err(Errno::CHILD.into()),
             };
         }
-        // Take ownership of the child; the terminate sequence reaps it on
-        // every path.
+        // Take ownership of the child; `terminate_process` reaps it exactly
+        // once on every path, and we only drop `guard` after termination and
+        // stderr draining finish.
         let mut child = self.child.take().expect("owned child");
-        let (exit, kill_error) = match terminate_process(&mut child) {
-            Ok(exit) => (exit, None),
-            Err(error) => {
-                // A kill signal error must not leave a zombie: the
-                // sequence reaps the child even when it returns an
-                // error. Recover the recorded exit for idempotency.
-                match reap_process_exit(&mut child) {
-                    Ok(exit) => (exit, Some(error)),
-                    Err(reap_error) => return Err(reap_error),
-                }
-            }
+        let (reaped_exit, error) = terminate_process(&mut child);
+        if let Some(drain) = &self.stderr_drain {
+            join_stderr_drain(drain, STDERR_DRAIN_JOIN);
+        }
+        drop(self.guard.take());
+        let Some(exit) = reaped_exit else {
+            return Err(error.unwrap_or_else(|| Errno::CHILD.into()));
         };
-        // Stop (bounded) the stderr drain thread.
-        self.join_stderr_drain(STDERR_DRAIN_JOIN);
         self.exit = Some(exit);
-        match kill_error {
+        match error {
             Some(error) => Err(error),
             None => Ok(exit),
         }
@@ -559,7 +629,9 @@ impl ProcessGroup {
     /// Take the captured stderr tail, waiting (bounded) for the drain
     /// thread to finish first.
     fn take_stderr_tail(&mut self) -> OutputArtifact {
-        self.join_stderr_drain(STDERR_DRAIN_JOIN);
+        if let Some(drain) = &self.stderr_drain {
+            join_stderr_drain(drain, STDERR_DRAIN_JOIN);
+        }
         match self.stderr_drain.take() {
             Some(drain) => {
                 let tail = match drain.tail.lock() {
@@ -571,91 +643,92 @@ impl ProcessGroup {
             None => OutputArtifact::default(),
         }
     }
-
-    fn join_stderr_drain(&self, timeout: Duration) {
-        let Some(drain) = &self.stderr_drain else {
-            return;
-        };
-        let deadline = Instant::now() + timeout;
-        while !drain.join.is_finished() {
-            if Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(CHECK_INTERVAL);
-        }
-    }
 }
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         // FAST non-blocking safety action: if the child is still owned,
-        // move it into a detached thread that performs the blocking
-        // terminate (SIGTERM grace, SIGKILL, descendant tree kill, and
-        // reap). Drop returns promptly regardless of the grace period.
-        if self.child.is_none() {
+        // transfer `(child, stderr_drain, guard)` to the bounded background
+        // reaper pool so Drop returns promptly, never spawns unbounded
+        // threads, and keeps sandbox guards alive until termination finishes.
+        let Some(child) = self.child.take() else {
             return;
+        };
+        let pid = Pid::from_child(&child);
+        let mut job = ReapJob {
+            child,
+            stderr_drain: self.stderr_drain.take(),
+            guard: self.guard.take(),
+        };
+        if let Some(sender) = reaper_sender() {
+            match sender.try_send(job) {
+                Ok(()) => return,
+                Err(
+                    mpsc::TrySendError::Full(mut job) | mpsc::TrySendError::Disconnected(mut job),
+                ) => {
+                    // Fallback under queue saturation: non-blocking SIGKILL to
+                    // the group and best-effort non-blocking reap so we never
+                    // block a Tokio worker or spawn an unbounded thread.
+                    let _ = kill_process_group(pid, Signal::KILL);
+                    let _ = job.child.try_wait();
+                    drop(job);
+                    return;
+                }
+            }
         }
-        let child = self.child.take();
-        if let Some(child) = child {
-            let _ = thread::Builder::new()
-                .name("arma-process-group-drop".to_owned())
-                .spawn(move || {
-                    let mut group = ProcessGroup::new(child);
-                    let _ = group.terminate();
-                });
-        }
+        let _ = kill_process_group(pid, Signal::KILL);
+        let _ = job.child.try_wait();
+    }
+}
+
+/// Check whether `pid` has exited WITHOUT reaping it (`WNOWAIT`), keeping its
+/// PID and PGID pinned until after Phase 3 `SIGKILL` completes.
+fn leader_is_waitable(pid: Pid) -> io::Result<bool> {
+    match waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::NOHANG | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+    ) {
+        Ok(status) => Ok(status.is_some()),
+        Err(Errno::INTR) => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
 /// Terminate the child: SIGTERM the process group, wait up to
-/// [`TERMINATION_GRACE`] for the leader to exit, then SIGKILL the group
-/// and reap the leader.
-fn terminate_process(child: &mut Child) -> io::Result<ProcessExit> {
+/// [`TERMINATION_GRACE`] via `waitid(NOWAIT)` so the leader stays unreaped
+/// (pinning its PID/PGID), send SIGKILL to the group and verified descendant
+/// tree, and finally reap the leader exactly once.
+fn terminate_process(child: &mut Child) -> (Option<ProcessExit>, Option<io::Error>) {
     // The child was spawned with `process_group(0)`, so the process
     // group id equals the leader pid.
     let pid = Pid::from_child(child);
     let mut kill_error: Option<io::Error> = None;
-    // Snapshot the descendant tree while the leader is still alive. When the
-    // leader exits, the kernel immediately reparents its children to a
-    // subreaper/init, after which a fresh `/proc` walk rooted at the leader
-    // can no longer reconstruct the tree. Retaining these PIDs lets the
-    // SIGKILL phase still reach setsid-escaped descendants. (PID reuse between
-    // snapshot and signal is the documented best-effort residual.)
-    #[cfg(target_os = "linux")]
-    let mut descendant_tree = descendant_pids(pid);
-    // Phase 1: SIGTERM to the process group, then (on Linux) to every
-    // descendant of the leader so setsid-escaped children are signaled.
-    if let Err(error) = signal_process_group(pid, Signal::TERM, child) {
+
+    // Snapshot the descendant tree (with start-time signatures against PID
+    // reuse) while the leader is still alive. When the leader exits, the
+    // kernel reparents its children to a subreaper/init, after which a fresh
+    // walk rooted at the leader can no longer reconstruct the tree.
+    let mut descendant_tree = descendant_entries(pid);
+
+    // Phase 1: SIGTERM to the process group, then to verified descendants so
+    // setsid-escaped children are signaled.
+    if let Err(error) = signal_process_group(pid, Signal::TERM) {
         kill_error = Some(error);
     }
-    #[cfg(target_os = "linux")]
-    signal_descendant_pids(&descendant_tree, Signal::TERM);
-    // Phase 2: grace. Poll the leader with `try_wait` (NOHANG) until it
-    // is reaped or the grace elapses. A wait error must not skip the
-    // SIGKILL phase below: an interrupted wait is retried, while any other
-    // error is recorded so the sequence still force-kills and reaps.
+    signal_descendant_entries(&descendant_tree, Signal::TERM);
+
+    // Phase 2: grace. Poll the leader with `waitid(NOHANG | EXITED | NOWAIT)`
+    // so it remains an unreaped zombie (pinning its PID/PGID) through Phase 3.
     let mut wait_error: Option<io::Error> = None;
-    #[cfg(target_os = "linux")]
-    let mut leader_reaped_in_grace = false;
+    let mut leader_exited_in_grace = false;
     let deadline = Instant::now() + TERMINATION_GRACE;
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                #[cfg(target_os = "linux")]
-                {
-                    leader_reaped_in_grace = true;
-                }
+        match leader_is_waitable(pid) {
+            Ok(true) => {
+                leader_exited_in_grace = true;
                 break;
             }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    break;
-                }
-                thread::sleep(CHECK_INTERVAL);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                // waitpid(2) was interrupted by a signal; keep polling
-                // until the bounded grace elapses.
+            Ok(false) => {
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -667,51 +740,43 @@ fn terminate_process(child: &mut Child) -> io::Result<ProcessExit> {
             }
         }
     }
-    // Phase 3: SIGKILL to the process group (and, on Linux, the
-    // descendant tree).
-    if let Err(error) = signal_process_group(pid, Signal::KILL, child)
+
+    // Phase 3: SIGKILL to the process group and verified descendant tree.
+    // Because the leader is still unreaped, its PID/PGID cannot be recycled.
+    if let Err(error) = signal_process_group(pid, Signal::KILL)
         && kill_error.is_none()
     {
         kill_error = Some(error);
     }
-    #[cfg(target_os = "linux")]
-    {
-        // Refresh the tree only while the leader is still a valid root: if the
-        // grace loop already reaped it, its PID may be recycled and a fresh
-        // walk could target an unrelated process's subtree. The original
-        // snapshot entries still cover children reparented after that exit.
-        if !leader_reaped_in_grace {
-            for extra in descendant_pids(pid) {
-                if !descendant_tree.contains(&extra) {
-                    descendant_tree.push(extra);
-                }
+    if !leader_exited_in_grace {
+        for extra in descendant_entries(pid) {
+            if !descendant_tree
+                .iter()
+                .any(|existing| existing.pid == extra.pid)
+            {
+                descendant_tree.push(extra);
             }
         }
-        signal_descendant_pids(&descendant_tree, Signal::KILL);
     }
+    signal_descendant_entries(&descendant_tree, Signal::KILL);
+
     // Phase 4: reap the leader (exactly once).
-    let exit = reap_process_exit(child)?;
-    if let Some(error) = kill_error.or(wait_error) {
-        return Err(error);
+    match reap_process_exit(child) {
+        Ok(exit) => (Some(exit), kill_error.or(wait_error)),
+        Err(reap_error) => (None, Some(reap_error)),
     }
-    Ok(exit)
 }
 
 /// Send `sig` to the process group of `pid`, preserving the macOS PERM
-/// retry quirk: Darwin can skip an exiting leader before waitid reports
-/// it as waitable, so retry group delivery while the final drain window
-/// is open.
-fn signal_process_group(pid: Pid, sig: Signal, child: &mut Child) -> io::Result<()> {
+/// retry quirk without reaping the leader early: Darwin can report EPERM for
+/// an exiting leader before `waitid(NOWAIT)` reports it as waitable.
+fn signal_process_group(pid: Pid, sig: Signal) -> io::Result<()> {
     let signal_started = Instant::now();
     loop {
         match kill_process_group(pid, sig) {
             Ok(()) | Err(Errno::SRCH) => return Ok(()),
             Err(Errno::PERM) if cfg!(target_os = "macos") => {
-                if child
-                    .try_wait()
-                    .map(|status| status.is_some())
-                    .unwrap_or(false)
-                {
+                if leader_is_waitable(pid).unwrap_or(false) {
                     return Ok(());
                 }
                 if signal_started.elapsed() >= FINAL_DRAIN {
@@ -772,26 +837,36 @@ fn is_errno_child(error: &io::Error) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Linux-only setsid() escape containment
+// Descendant tree discovery & PID-reuse protection for setsid() escapes
 // ---------------------------------------------------------------------------
 
+struct DescendantEntry {
+    pid: Pid,
+    #[cfg(target_os = "linux")]
+    starttime: u64,
+    #[cfg(target_os = "macos")]
+    start_sig: String,
+}
+
 #[cfg(target_os = "linux")]
-fn proc_ppid(pid: Pid) -> Option<u32> {
+fn proc_ppid_and_starttime(pid: Pid) -> Option<(u32, u64)> {
     let path = format!("/proc/{pid}/stat");
     let content = std::fs::read_to_string(path).ok()?;
     // The comm field is parenthesized and may contain spaces; the fields
-    // after the last ')' start with the process state.
+    // after the last ')' start with field 3 (state).
+    // index 0 = state (3), index 1 = ppid (4), ..., index 19 = starttime (22).
     let close = content.rfind(')')?;
     let rest = &content[close + 1..];
     let mut fields = rest.split_whitespace();
     let _state = fields.next()?;
     let ppid = fields.next()?.parse::<u32>().ok()?;
-    Some(ppid)
+    let starttime = fields.nth(17)?.parse::<u64>().ok()?;
+    Some((ppid, starttime))
 }
 
 #[cfg(target_os = "linux")]
-fn descendant_pids(root: Pid) -> Vec<Pid> {
-    let mut entries: Vec<(Pid, u32)> = Vec::new();
+fn descendant_entries(root: Pid) -> Vec<DescendantEntry> {
+    let mut entries: Vec<(Pid, u32, u64)> = Vec::new();
     let Ok(list) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -806,18 +881,95 @@ fn descendant_pids(root: Pid) -> Vec<Pid> {
         let Some(pid) = Pid::from_raw(raw as i32) else {
             continue;
         };
-        if let Some(ppid) = proc_ppid(pid) {
-            entries.push((pid, ppid));
+        if let Some((ppid, starttime)) = proc_ppid_and_starttime(pid) {
+            entries.push((pid, ppid, starttime));
         }
     }
-    let mut result: Vec<Pid> = Vec::new();
+    let mut result: Vec<DescendantEntry> = Vec::new();
     let mut seen: std::collections::HashSet<Pid> = std::collections::HashSet::new();
     seen.insert(root);
     let mut queue: Vec<Pid> = vec![root];
     while let Some(pid) = queue.pop() {
-        for (candidate, ppid) in &entries {
+        for &(candidate, ppid, starttime) in &entries {
+            if ppid == pid.as_raw_pid() as u32 && seen.insert(candidate) {
+                result.push(DescendantEntry {
+                    pid: candidate,
+                    starttime,
+                });
+                queue.push(candidate);
+            }
+        }
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn signal_descendant_entries(entries: &[DescendantEntry], sig: Signal) {
+    for entry in entries {
+        // Verify starttime still matches before signaling to prevent hitting a
+        // recycled PID after the original descendant exited.
+        if let Some((_, current_start)) = proc_ppid_and_starttime(entry.pid)
+            && current_start == entry.starttime
+        {
+            let _ = kill_process(entry.pid, sig);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_table() -> Vec<(Pid, u32, String)> {
+    let Ok(output) = Command::new("/bin/ps")
+        .env_clear()
+        .args(["-axo", "pid=,ppid=,lstart="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let mut parts = trimmed.split_whitespace();
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Some(ppid_str) = parts.next() else {
+            continue;
+        };
+        let (Ok(raw_pid), Ok(ppid)) = (pid_str.parse::<i32>(), ppid_str.parse::<u32>()) else {
+            continue;
+        };
+        let Some(pid) = Pid::from_raw(raw_pid) else {
+            continue;
+        };
+        let start_sig = parts.collect::<Vec<_>>().join(" ");
+        if start_sig.is_empty() {
+            continue;
+        }
+        rows.push((pid, ppid, start_sig));
+    }
+    rows
+}
+
+#[cfg(target_os = "macos")]
+fn descendant_entries(root: Pid) -> Vec<DescendantEntry> {
+    let rows = macos_process_table();
+    let mut result: Vec<DescendantEntry> = Vec::new();
+    let mut seen: std::collections::HashSet<Pid> = std::collections::HashSet::new();
+    seen.insert(root);
+    let mut queue: Vec<Pid> = vec![root];
+    while let Some(pid) = queue.pop() {
+        for (candidate, ppid, start_sig) in &rows {
             if *ppid == pid.as_raw_pid() as u32 && seen.insert(*candidate) {
-                result.push(*candidate);
+                result.push(DescendantEntry {
+                    pid: *candidate,
+                    start_sig: start_sig.clone(),
+                });
                 queue.push(*candidate);
             }
         }
@@ -825,31 +977,42 @@ fn descendant_pids(root: Pid) -> Vec<Pid> {
     result
 }
 
-/// Signal a snapshot of descendant PIDs (they may have escaped the process
-/// group via `setsid(2)`, or been reparented after an early leader exit).
-/// Individual signaling failures are ignored; the group signal is
-/// authoritative for group members and ESRCH is expected for PIDs that exited.
-#[cfg(target_os = "linux")]
-fn signal_descendant_pids(pids: &[Pid], sig: Signal) {
-    for pid in pids {
-        let _ = kill_process(*pid, sig);
+#[cfg(target_os = "macos")]
+fn signal_descendant_entries(entries: &[DescendantEntry], sig: Signal) {
+    if entries.is_empty() {
+        return;
+    }
+    let current = macos_process_table();
+    for entry in entries {
+        if current
+            .iter()
+            .any(|(pid, _, start_sig)| *pid == entry.pid && *start_sig == entry.start_sig)
+        {
+            let _ = kill_process(entry.pid, sig);
+        }
     }
 }
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn descendant_entries(_root: Pid) -> Vec<DescendantEntry> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn signal_descendant_entries(_entries: &[DescendantEntry], _sig: Signal) {}
 
 /// Pipes for an already authorized protocol process.
 ///
 /// Prefer calling [`PipedProcess::terminate`] explicitly: it terminates and
-/// reaps the process group (including descendants in the group/tree) and only
-/// then tears down the attached OS sandbox guard or egress proxy. On an
-/// implicit drop, [`ProcessGroup`]'s own `Drop` spawns a detached best-effort
-/// reaper and returns immediately, so guard/proxy teardown may race the final
-/// SIGKILL/reap; kernel containment and the fail-closed proxy still apply.
+/// reaps the process group (including descendants in the group/tree), joins
+/// the bounded stderr drain, and only then tears down the attached OS sandbox
+/// guard or egress proxy. On an implicit drop, [`ProcessGroup`]'s `Drop`
+/// transfers ownership of the child, stderr drain, and sandbox guard to the
+/// bounded background reaper pool so the guard stays alive until termination
+/// finishes (falling back to non-blocking `SIGKILL` only under extreme queue
+/// saturation).
 pub struct PipedProcess {
     group: ProcessGroup,
-    // On explicit `terminate` the group is reaped before this is taken/dropped.
-    // On implicit drop the group's detached reaper may still be running when
-    // this guard tears down; see the struct docs.
-    _sandbox_guard: Option<Box<crate::sandbox::NativeLaunchGuard>>,
 }
 
 impl PipedProcess {
@@ -868,7 +1031,7 @@ impl PipedProcess {
 
     fn spawn_inner(
         mut command: Command,
-        sandbox_guard: Option<Box<crate::sandbox::NativeLaunchGuard>>,
+        sandbox_guard: Option<Box<dyn Any + Send>>,
     ) -> io::Result<(Self, ChildStdin, ChildStdout)> {
         if !std::path::Path::new(command.get_program()).is_absolute() {
             return Err(io::Error::new(
@@ -890,6 +1053,9 @@ impl PipedProcess {
                 .process_group(0)
                 .spawn()?,
         );
+        if let Some(guard) = sandbox_guard {
+            group.set_guard(guard);
+        }
         let (input, output, stderr) = group.take_child_stdio()?;
         let input = input.ok_or_else(|| io::Error::other("missing child stdin"))?;
         let output = output.ok_or_else(|| io::Error::other("missing child stdout"))?;
@@ -898,22 +1064,13 @@ impl PipedProcess {
         let stderr = stderr.ok_or_else(|| io::Error::other("missing child stderr"))?;
         let drain = StderrDrain::spawn(stderr)?;
         group.set_stderr_drain(drain);
-        Ok((
-            Self {
-                group,
-                _sandbox_guard: sandbox_guard,
-            },
-            input,
-            output,
-        ))
+        Ok((Self { group }, input, output))
     }
 
     /// Terminate the process group and reap the leader. The stderr drain
-    /// thread is stopped (bounded) as part of this.
+    /// thread is stopped (bounded) before any attached sandbox guard drops.
     pub fn terminate(&mut self) -> io::Result<ProcessExit> {
-        let result = self.group.terminate();
-        drop(self._sandbox_guard.take());
-        result
+        self.group.terminate()
     }
 
     /// Take the captured stderr tail (bounded to the last

@@ -96,7 +96,7 @@ fn limits(timeout: Duration) -> Limits {
     }
 }
 
-fn eventually(timeout: Duration, condition: impl Fn() -> bool) {
+fn eventually(timeout: Duration, mut condition: impl FnMut() -> bool) {
     let started = Instant::now();
     while !condition() {
         assert!(started.elapsed() < timeout, "condition timed out");
@@ -683,4 +683,149 @@ fn explicit_terminate_then_drop_is_safe_and_idempotent() {
         test_kill_process(pid).is_err(),
         "reaped child must remain gone after drop"
     );
+}
+
+// ---------------------------------------------------------------------------
+// S0.4 adversarial regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn leader_stays_pinned_until_sigkill_kills_term_ignoring_sibling() {
+    let directory = tempfile::tempdir().unwrap();
+    let sibling_lock = directory.path().join("sibling-lock");
+    let sibling_ready = directory.path().join("sibling-ready");
+    let sibling_script = format!(
+        "trap '' TERM\n\
+         /bin/sh -c 'trap \"\" TERM; : > {ready}; while :; do /bin/sleep 5; done' &\n\
+         while [ ! -f {ready} ]; do /bin/sleep 0.01; done\n\
+         /bin/sh -c 'exec 9>{lock}; /bin/sleep 15' &\n\
+         exit 0\n",
+        ready = sibling_ready.display(),
+        lock = sibling_lock.display(),
+    );
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", &sibling_script]).process_group(0);
+    let child = command.spawn().unwrap();
+    let pid = Pid::from_child(&child);
+    let mut group = ProcessGroup::new(child);
+
+    // Wait for leader to exit into zombie state (unreaped!).
+    eventually(Duration::from_secs(3), || {
+        group.leader_exited().unwrap_or(false)
+    });
+    // Leader PID must still be pinned (kill -0 succeeds on zombie) before terminate.
+    assert!(
+        test_kill_process(pid).is_ok(),
+        "exited leader must remain waitable (unreaped) until terminate finishes"
+    );
+    let exit = group.terminate().unwrap();
+    assert_eq!(exit.code, Some(0));
+    assert!(
+        test_kill_process(pid).is_err(),
+        "leader must be reaped after terminate"
+    );
+    // Entire process group must be gone after Phase 3 SIGKILL.
+    eventually(Duration::from_secs(2), || {
+        rustix::process::test_kill_process_group(pid).is_err()
+    });
+}
+
+#[test]
+fn implicit_piped_process_drop_keeps_guard_alive_until_child_exits() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct ExitCheckGuard {
+        pid: Pid,
+        guard_dropped: Arc<AtomicBool>,
+        child_gone_when_dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for ExitCheckGuard {
+        fn drop(&mut self) {
+            let gone = test_kill_process(self.pid).is_err();
+            self.child_gone_when_dropped.store(gone, Ordering::SeqCst);
+            self.guard_dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "trap '' TERM; while :; do sleep 5; done"]);
+    let (mut process, _stdin, _stdout) = PipedProcess::spawn(command).unwrap();
+    let pid = process.group.pid().expect("live child pid");
+    thread::sleep(Duration::from_millis(250));
+
+    let guard_dropped = Arc::new(AtomicBool::new(false));
+    let child_gone_when_dropped = Arc::new(AtomicBool::new(false));
+    process.group.set_guard(Box::new(ExitCheckGuard {
+        pid,
+        guard_dropped: Arc::clone(&guard_dropped),
+        child_gone_when_dropped: Arc::clone(&child_gone_when_dropped),
+    }));
+
+    let started = Instant::now();
+    drop(process);
+    assert!(
+        started.elapsed() < TERMINATION_GRACE,
+        "implicit PipedProcess::drop must not block on grace period"
+    );
+
+    eventually(Duration::from_secs(5), || {
+        guard_dropped.load(Ordering::SeqCst)
+    });
+    assert!(
+        child_gone_when_dropped.load(Ordering::SeqCst),
+        "sandbox guard must stay alive until child termination and reap complete"
+    );
+}
+
+#[test]
+fn rapid_drop_loop_uses_bounded_reaper_threads() {
+    let mut pids = Vec::new();
+    for _ in 0..24 {
+        let mut command = std::process::Command::new("/bin/sleep");
+        command.arg("30").process_group(0);
+        let child = command.spawn().unwrap();
+        pids.push(Pid::from_child(&child));
+        drop(ProcessGroup::new(child));
+    }
+    let spawned = super::REAPER_THREADS_SPAWNED.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        spawned <= super::REAPER_WORKERS,
+        "reaper spawned {spawned} threads, expected <= {}",
+        super::REAPER_WORKERS
+    );
+    eventually(Duration::from_secs(10), || {
+        pids.iter().all(|pid| test_kill_process(*pid).is_err())
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn terminate_kills_setsid_escaped_descendant_on_macos() {
+    let directory = tempfile::tempdir().unwrap();
+    let pidfile = directory.path().join("escaped.pid");
+    let py_code = format!(
+        "import os, pathlib, time; \
+         pid = os.fork(); \
+         (os.setsid(), pathlib.Path({pidfile:?}).write_text(str(os.getpid())), time.sleep(30)) if pid == 0 else time.sleep(30)"
+    );
+    let mut command = std::process::Command::new("/usr/bin/python3");
+    command.args(["-c", &py_code]);
+    let (mut process, _input, _output) = PipedProcess::spawn(command).unwrap();
+    eventually(Duration::from_secs(5), || pidfile.exists());
+    let escaped: i32 = fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let escaped_pid = Pid::from_raw(escaped).expect("valid escaped pid");
+    assert!(test_kill_process(escaped_pid).is_ok());
+
+    process.terminate().unwrap();
+    eventually(Duration::from_secs(5), || {
+        test_kill_process(escaped_pid).is_err()
+    });
 }
