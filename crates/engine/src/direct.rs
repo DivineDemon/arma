@@ -456,7 +456,7 @@ fn tool_rejection(error: ToolError) -> Result<Value, ToolLoopError> {
         ToolError::Denied(_) => "denied",
         ToolError::UnknownTool => "unknown_tool",
         ToolError::UnsupportedVersion => "unsupported_version",
-        ToolError::InvalidArguments => "invalid_arguments",
+        ToolError::InvalidArguments(_) => "invalid_arguments",
         ToolError::DuplicateCall => return Err(ToolLoopError::DuplicateCall),
         _ => return Err(ToolLoopError::ToolUncertain),
     };

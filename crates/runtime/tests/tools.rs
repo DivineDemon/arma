@@ -135,10 +135,20 @@ fn rejects_unknown_unauthorized_unregistered_versions_and_invalid_arguments_befo
         br#"{"amount":2}{}"#,
     ] {
         let malformed_id = ToolCallId::generate();
-        assert!(matches!(
-            registry.invoke(request(malformed_id, invalid), context),
-            Err(ToolError::InvalidArguments)
-        ));
+        match registry.invoke(request(malformed_id, invalid), context) {
+            Err(ToolError::InvalidArguments(detail)) => {
+                assert!(
+                    detail.contains("missing field")
+                        || detail.contains("invalid type")
+                        || detail.contains("invalid value")
+                        || detail.contains("unknown field")
+                        || detail.contains("duplicate field")
+                        || detail.contains("trailing"),
+                    "structured serde detail expected, got: {detail}"
+                );
+            }
+            other => panic!("expected InvalidArguments, got {:?}", other.err()),
+        }
         assert!(matches!(
             registry.invoke(request(malformed_id, valid), context),
             Err(ToolError::DuplicateCall)
@@ -186,4 +196,105 @@ fn concurrent_duplicate_is_admitted_only_once() {
         );
     });
     assert_eq!(effects.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn call_tracker_is_bounded_and_evicts_the_oldest() {
+    let (registry, _effects, policy, subject) = setup();
+    let context = ToolContext {
+        policy: &policy,
+        subject,
+    };
+    let cap = arma_runtime::tools::MAX_TRACKED_CALL_IDS;
+    let first = ToolCallId::generate();
+    // Fill the retained window with distinct ids.
+    for index in 0..cap {
+        let id = if index == 0 {
+            first
+        } else {
+            ToolCallId::generate()
+        };
+        registry
+            .invoke(request(id, br#"{"amount":1}"#), context)
+            .unwrap();
+    }
+    // The first id is still retained: duplicates are rejected.
+    assert!(matches!(
+        registry.invoke(request(first, br#"{"amount":1}"#), context),
+        Err(ToolError::DuplicateCall)
+    ));
+    // A new id evicts the oldest (the first id).
+    let newest = ToolCallId::generate();
+    registry
+        .invoke(request(newest, br#"{"amount":1}"#), context)
+        .unwrap();
+    // The evicted oldest id can be reused.
+    registry
+        .invoke(request(first, br#"{"amount":1}"#), context)
+        .unwrap();
+}
+
+#[test]
+fn invalid_arguments_diagnostic_never_echoes_secret_values() {
+    let (registry, effects, policy, subject) = setup();
+    let context = ToolContext {
+        policy: &policy,
+        subject,
+    };
+    // A secret-like string placed in a numeric field makes serde echo the
+    // offending string value in its raw Display.
+    let secret = "sk-live-9f8e7d6c5b4a_SECRETVALUE_0123456789";
+    let arguments = format!(r#"{{"amount":"{secret}"}}"#);
+    let error = match registry.invoke(
+        request(ToolCallId::generate(), arguments.as_bytes()),
+        context,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("a secret-typed numeric field must be rejected"),
+    };
+    let detail = match &error {
+        ToolError::InvalidArguments(detail) => detail.clone(),
+        other => panic!("expected InvalidArguments, got {other:?}"),
+    };
+    // Neither the structured detail nor the public Display/Debug may leak.
+    assert!(!detail.contains(secret), "detail leaked secret: {detail}");
+    assert!(
+        !error.to_string().contains(secret),
+        "Display leaked secret: {}",
+        error
+    );
+    assert!(
+        !format!("{error:?}").contains(secret),
+        "Debug leaked secret"
+    );
+    // The diagnostic must still be actionable: field + location + category.
+    assert!(detail.contains("amount"), "field not named: {detail}");
+    assert!(detail.contains("line 1"), "location missing: {detail}");
+    assert!(
+        detail.contains("invalid type"),
+        "category missing: {detail}"
+    );
+    assert!(detail.len() <= 220, "detail not bounded: {}", detail.len());
+    // Decode failure happens before any handler effect.
+    assert_eq!(effects.load(Ordering::Relaxed), 0);
+
+    // A secret used as an unknown field NAME must also be dropped.
+    let arguments = format!(r#"{{"amount":1,"{secret}":true}}"#);
+    let error = match registry.invoke(
+        request(ToolCallId::generate(), arguments.as_bytes()),
+        context,
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("unknown field must be rejected"),
+    };
+    let detail = match error {
+        ToolError::InvalidArguments(detail) => detail,
+        other => panic!("expected InvalidArguments, got {other:?}"),
+    };
+    assert!(
+        !detail.contains(secret),
+        "unknown-field name leaked: {detail}"
+    );
+    assert!(detail.contains("unknown field"));
+    assert_eq!(effects.load(Ordering::Relaxed), 0);
 }

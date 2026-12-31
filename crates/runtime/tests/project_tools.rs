@@ -1,4 +1,4 @@
-use std::{fs, num::NonZeroU32, os::unix::fs::symlink, sync::Arc};
+use std::{fs, num::NonZeroU32, os::unix::fs::symlink, path::PathBuf, sync::Arc};
 
 use arma_domain::{
     AttemptId, LeaseId, ProjectId, RootTaskId, SchemaVersion, Sha256Digest, ToolCallId,
@@ -17,6 +17,7 @@ struct Fixture {
     registry: ToolRegistry,
     policy: PermissionPolicy,
     subject: Subject,
+    root_path: PathBuf,
 }
 
 impl Fixture {
@@ -46,6 +47,7 @@ impl Fixture {
             },
         )
         .unwrap();
+        let root_path = root.path().to_path_buf();
         let mut registry = ToolRegistry::default();
         project_tools::register(&mut registry, root, digest).unwrap();
         Self {
@@ -53,7 +55,32 @@ impl Fixture {
             registry,
             policy,
             subject,
+            root_path,
         }
+    }
+
+    /// Invoke a tool with an alternative policy (used to test narrow
+    /// directory grants).
+    fn invoke_with_policy(
+        &self,
+        policy: &PermissionPolicy,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, ToolError> {
+        self.registry
+            .invoke(
+                ToolRequest {
+                    id: ToolCallId::generate(),
+                    name,
+                    schema_version: SchemaVersion::V1,
+                    arguments: &serde_json::to_vec(&args).unwrap(),
+                },
+                ToolContext {
+                    policy,
+                    subject: self.subject,
+                },
+            )
+            .map(|response| response.result().clone())
     }
 
     fn write(&self, path: &str, bytes: impl AsRef<[u8]>) {
@@ -634,4 +661,234 @@ fn read_validates_utf8_only_for_lines_selected_for_output() {
     assert_eq!(inside["lines"]["items"], json!([]));
     assert_eq!(inside["returned_lines"], 0);
     assert!(inside["first_byte_offset"].is_null());
+}
+
+#[test]
+fn gitignore_rules_apply_under_a_full_grant_and_survive_a_narrow_directory_grant() {
+    let project = Fixture::new();
+    project.write(".gitignore", "*.log\n/build\n");
+    project.write("src/.gitignore", "generated/\n");
+    project.write("debug.log", "x");
+    project.write("build/out.txt", "x");
+    project.write("src/generated/a.txt", "x");
+    project.write("src/keep.txt", "x");
+    // Full grant: the root .gitignore rules apply.
+    let listed = project.invoke("list", json!({})).unwrap();
+    let paths: Vec<String> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        paths,
+        [".gitignore", "src", "src/.gitignore", "src/keep.txt"]
+    );
+    // Narrow grant: only `src/` is readable, so the root .gitignore is
+    // denied; the walk must not error and the src/.gitignore rules apply.
+    let narrow = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        project.subject,
+        Grants {
+            read: vec![project.root_path.join("src")],
+            tool: ["read", "search", "list"]
+                .map(|name| project_tools::identity(name, Sha256Digest([9; 32])))
+                .into(),
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+    let listed = project
+        .invoke_with_policy(&narrow, "list", json!({"directory": "src"}))
+        .unwrap();
+    let paths: Vec<String> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        paths,
+        ["src/.gitignore".to_owned(), "src/keep.txt".to_owned()]
+    );
+}
+
+#[test]
+fn search_truncates_overlong_match_lines() {
+    let project = Fixture::new();
+    // Line 1 has the query near the start; line 2 has it near the end.
+    // Each line is well over 20 KiB.
+    let head = format!("needle {}", "h".repeat(30_000));
+    let tail = format!("{} needle", "t".repeat(30_000));
+    project.write("big.txt", format!("{head}\n{tail}\n"));
+    let found = project
+        .invoke("search", json!({"query": "needle"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["line"], 1);
+    assert_eq!(items[1]["line"], 2);
+    assert_eq!(items[0]["path"], "big.txt");
+    for item in items {
+        let text = item["text"].as_str().unwrap();
+        assert!(
+            text.contains("needle"),
+            "the bounded snippet must retain the match: {text}"
+        );
+        assert!(
+            text.ends_with("…"),
+            "truncated snippet must carry an ellipsis marker"
+        );
+        assert!(text.len() <= 1024 + "…".len(), "snippet must be bounded");
+        // The JSON string must be valid UTF-8 (it came from a &str).
+        assert!(!text.contains('\u{FFFD}'));
+    }
+    // The near-end match must keep the query even though the line prefix does
+    // not contain it.
+    let second = items[1]["text"].as_str().unwrap();
+    assert!(second.contains("needle"));
+    assert!(second.starts_with('…'));
+    assert_eq!(found["truncated"], true);
+}
+
+#[test]
+fn nested_gitignore_slash_patterns_are_rooted_at_their_own_directory() {
+    let project = Fixture::new();
+    // Root rules: an explicitly anchored pattern and a slash-containing
+    // pattern (anchored to the ignore file's directory even without a leading
+    // slash), plus a basename glob.
+    project.write(".gitignore", "/build\nsrc/generated/\n*.log\n");
+    // Nested rules: an anchored-to-src pattern and a slash path inside src.
+    project.write("src/.gitignore", "/local.txt\nsub/deep.txt\n");
+    // Root-level files.
+    project.write("build/out.txt", "x"); // ignored by /build
+    project.write("app.log", "x"); // ignored by *.log
+    project.write("keep.txt", "x");
+    // src tree.
+    project.write("src/generated/a.txt", "x"); // root /src/generated/
+    project.write("src/local.txt", "x"); // src /.local.txt
+    project.write("src/sub/deep.txt", "x"); // src sub/deep.txt
+    project.write("src/sub/other.txt", "x");
+    project.write("src/keep.txt", "x");
+
+    let listed = project.invoke("list", json!({})).unwrap();
+    let mut paths: Vec<String> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect();
+    paths.sort();
+    // Exact inclusion/exclusion set: ignored files and ignored directories
+    // (build, src/generated) are absent; every other entry is present.
+    assert_eq!(
+        paths,
+        [
+            ".gitignore",
+            "keep.txt",
+            "src",
+            "src/.gitignore",
+            "src/keep.txt",
+            "src/sub",
+            "src/sub/other.txt",
+        ]
+    );
+}
+
+#[test]
+fn narrow_grant_denies_root_gitignore_but_keeps_nested_rules_and_protection() {
+    let project = Fixture::new();
+    // A root rule that would hide src/keep.txt IF the root ignore were read.
+    project.write(".gitignore", "src/keep.txt\n");
+    project.write("src/.gitignore", "generated/\n");
+    project.write("src/keep.txt", "x");
+    project.write("src/generated/a.txt", "x");
+    project.write("src/.env", "SECRET=do-not-read");
+
+    // Under a full grant the root rule applies and hides src/keep.txt.
+    let full = project.invoke("list", json!({"directory": "src"})).unwrap();
+    let full_paths: Vec<String> = full["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        !full_paths.contains(&"src/keep.txt".to_owned()),
+        "full grant must apply root rule: {full_paths:?}"
+    );
+
+    // Narrow grant to src only: root .gitignore read is denied, so its rule is
+    // skipped (src/keep.txt reappears), while src/.gitignore still applies.
+    let narrow = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        project.subject,
+        Grants {
+            read: vec![project.root_path.join("src")],
+            tool: ["read", "search", "list"]
+                .map(|name| project_tools::identity(name, Sha256Digest([9; 32])))
+                .into(),
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+
+    // Prove the denial path is real: reading the root ignore under the narrow
+    // policy is rejected by the runtime (not merely absent).
+    let root_ignore_read =
+        project.invoke_with_policy(&narrow, "read", json!({"path": ".gitignore"}));
+    assert!(
+        root_ignore_read.is_err(),
+        "root .gitignore must be outside the narrow grant"
+    );
+
+    let listed = project
+        .invoke_with_policy(&narrow, "list", json!({"directory": "src"}))
+        .unwrap();
+    let paths: Vec<String> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        paths.contains(&"src/keep.txt".to_owned()),
+        "denied root rules must not hide src file: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|p| p.starts_with("src/generated")),
+        "readable nested .gitignore must still apply: {paths:?}"
+    );
+    assert!(
+        !paths.iter().any(|p| p.contains(".env")),
+        "protected names stay blocked even when ignore loading is skipped: {paths:?}"
+    );
+
+    // Direct read of the protected secret remains blocked under narrow grant.
+    let secret_read = project.invoke_with_policy(&narrow, "read", json!({"path": "src/.env"}));
+    assert!(secret_read.is_err(), "src/.env read must be denied");
+}
+
+#[test]
+fn read_argument_decode_error_never_echoes_a_secret_value() {
+    let project = Fixture::new();
+    let secret = "ghp_9f8e7d6c5b4a_SECRETVALUE_0123456789abcdef";
+    // `start_line` must be a positive integer; supplying the secret as a
+    // string makes raw serde echo it in its Display.
+    let error = project
+        .invoke("read", json!({"path": "any.txt", "start_line": secret}))
+        .expect_err("wrong-typed start_line must be rejected");
+    let detail = match error {
+        ToolError::InvalidArguments(detail) => detail,
+        other => panic!("expected InvalidArguments, got {other:?}"),
+    };
+    assert!(!detail.contains(secret), "detail leaked secret: {detail}");
+    assert!(
+        !detail.contains("ghp_"),
+        "no token prefix may survive: {detail}"
+    );
+    assert!(detail.contains("start_line"), "field named: {detail}");
+    assert!(detail.contains("invalid type"), "category kept: {detail}");
+    assert!(detail.contains("line 1"), "location kept: {detail}");
+    assert!(detail.len() <= 220, "bounded: {}", detail.len());
 }

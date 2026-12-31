@@ -239,6 +239,13 @@ impl<'a> Stage<'a> {
             Mode::RUSR | Mode::WUSR,
         )
         .map_err(os_error)?;
+        // Hold an exclusive nonblocking lock for the stage's lifetime.
+        // Cleanup can then tell a live stage (lock held) from a
+        // crash-left stage (no lock held) and only remove the latter.
+        if let Err(error) = unix::flock(&file, unix::FlockOperation::NonBlockingLockExclusive) {
+            let _ = unix::unlinkat(parent, &name, AtFlags::empty());
+            return Err(os_error(error).into());
+        }
         Ok(Self {
             parent,
             name,
@@ -677,5 +684,191 @@ mod lock_eviction_tests {
             Arc::ptr_eq(&again, &held),
             "held key must not be evicted while in use"
         );
+    }
+}
+
+#[cfg(test)]
+mod cleanup_live_stage_tests {
+    use super::*;
+
+    fn discover() -> (tempfile::TempDir, ProjectRoot) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let root =
+            ProjectRoot::discover(arma_domain::ProjectId::generate(), dir.path(), vec![]).unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn cleanup_spares_the_current_live_stage_and_removes_stale() {
+        let (dir, root) = discover();
+        let parent = root.check_directory_path(Path::new("")).unwrap();
+        let stage = Stage::new(&parent).unwrap();
+        let live_name = stage.name.clone();
+
+        let stale = dir.path().join(format!("{STAGE_PREFIX}crash-left"));
+        std::fs::write(&stale, b"stale").unwrap();
+
+        // Cleanup while the current operation's Stage is alive and locked.
+        root.cleanup_stale_stages().unwrap();
+        assert!(
+            dir.path().join(&live_name).exists(),
+            "the live stage must be protected by its flock"
+        );
+        assert!(!stale.exists(), "an unheld stale stage must be removed");
+
+        // Dropping the stage performs its normal unlink.
+        drop(stage);
+        assert!(!dir.path().join(&live_name).exists());
+    }
+
+    #[test]
+    fn cleanup_skips_a_stage_prefixed_directory_without_recursing() {
+        let (dir, root) = discover();
+        let stage_dir = dir.path().join(format!("{STAGE_PREFIX}dir"));
+        std::fs::create_dir_all(stage_dir.join("inside")).unwrap();
+        std::fs::write(stage_dir.join("inside/data.txt"), b"x").unwrap();
+        root.cleanup_stale_stages().unwrap();
+        assert!(
+            stage_dir.exists(),
+            "a stage-prefixed directory must be skipped, not removed"
+        );
+        assert!(stage_dir.join("inside/data.txt").exists());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Crash-left stage cleanup
+// ---------------------------------------------------------------------------
+
+impl ProjectRoot {
+    /// Remove `.arma-write-*` stage entries left behind by crashed writers.
+    ///
+    /// Directories inside the project are enumerated through confined
+    /// project handles. A regular-file stage is removed only when no live
+    /// writer holds an exclusive flock on it; a stage symlink is unlinked
+    /// itself (never followed); a stage-prefixed directory is skipped and
+    /// never recursed into.
+    ///
+    /// The traversal stack holds relative paths only: each directory is
+    /// re-opened and re-confined when popped, so the scan never retains one
+    /// file descriptor per discovered directory (which could exhaust the
+    /// process descriptor limit on large trees).
+    pub fn cleanup_stale_stages(&self) -> Result<(), PathError> {
+        let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
+        while let Some(rel) = stack.pop() {
+            let fd = match self.check_directory_path(&rel) {
+                Ok(fd) => fd,
+                // A directory that is excluded, unreadable, a nested
+                // repository boundary, or vanished is skipped; the requested
+                // root (empty rel) still fails closed for non-unavailable
+                // errors such as RootChanged.
+                Err(error) if crate::project_tools::unavailable(&error) => continue,
+                Err(error) => return Err(error),
+            };
+            cleanup_stage_directory(&rel, &fd, &mut stack)?;
+        }
+        Ok(())
+    }
+}
+
+fn cleanup_stage_directory(
+    rel: &Path,
+    fd: &OwnedFd,
+    stack: &mut Vec<PathBuf>,
+) -> Result<(), PathError> {
+    let dir_iter = unix::Dir::read_from(fd).map_err(os_error)?;
+    for item in dir_iter {
+        let item = item.map_err(os_error)?;
+        let name_bytes = item.file_name().to_bytes();
+        if name_bytes == b"." || name_bytes == b".." {
+            continue;
+        }
+        let name = OsStr::from_bytes(name_bytes);
+        // Stat the entry without following symlinks to classify it.
+        let Some(stat) = entry(fd, name)? else {
+            continue;
+        };
+        let kind = file_type(&stat);
+        if name_bytes.starts_with(STAGE_PREFIX.as_bytes()) {
+            match kind {
+                // Crash-left regular stage files: remove only when unheld.
+                FileType::RegularFile => {
+                    remove_stage_file(fd, name, &stat)?;
+                }
+                // A symlink stage is removed itself via the confined parent
+                // fd; unlinkat never follows it, so an out-of-tree target is
+                // untouched.
+                FileType::Symlink => {
+                    remove_stage_link(fd, name)?;
+                }
+                // Stage-prefixed directories, fifos, sockets, and devices are
+                // neither removed nor recursed into.
+                _ => {}
+            }
+            continue;
+        }
+        if kind == FileType::Directory {
+            let child_rel = if rel.as_os_str().is_empty() {
+                PathBuf::from(name)
+            } else {
+                rel.join(name)
+            };
+            // Re-confined and opened when popped from the stack.
+            stack.push(child_rel);
+        }
+    }
+    Ok(())
+}
+
+/// Unlink a stage symlink itself. The operation is confined to `dir_fd` and
+/// never resolves the link target.
+fn remove_stage_link(dir_fd: &OwnedFd, name: &OsStr) -> Result<(), PathError> {
+    match unix::unlinkat(dir_fd, name, AtFlags::empty()) {
+        Ok(()) => Ok(()),
+        // Already gone.
+        Err(Errno::NOENT) => Ok(()),
+        // The entry was swapped for a non-removable kind (e.g. a directory):
+        // leave it rather than recursing or forcing removal.
+        Err(Errno::PERM) | Err(Errno::ISDIR) => Ok(()),
+        Err(error) => Err(os_error(error)),
+    }
+}
+
+/// Try to remove the stage file `name` in directory `dir_fd`. Returns
+/// `true` when the file was unlinked; returns `false` when the stage is
+/// held by a live writer (flock would block) or was replaced/vanished.
+fn remove_stage_file(dir_fd: &OwnedFd, name: &OsStr, expected: &Stat) -> Result<bool, PathError> {
+    // Open without following a replaced symlink and without blocking on a
+    // swapped FIFO; the inode check below also rejects any swapped entry.
+    let file = match unix::openat(
+        dir_fd,
+        name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(file) => file,
+        Err(_) => return Ok(false),
+    };
+    let opened = match unix::fstat(&file) {
+        Ok(opened) => opened,
+        Err(error) => return Err(os_error(error)),
+    };
+    if !same_file(expected, &opened) {
+        // The entry was replaced (for example by a symlink or another file);
+        // leave it.
+        return Ok(false);
+    }
+    match unix::flock(&file, unix::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {
+            // No live writer holds this stage; remove it.
+            drop(file);
+            if let Err(error) = unix::unlinkat(dir_fd, name, AtFlags::empty()) {
+                return Err(os_error(error));
+            }
+            Ok(true)
+        }
+        Err(error) if error == Errno::WOULDBLOCK => Ok(false),
+        Err(error) => Err(os_error(error)),
     }
 }

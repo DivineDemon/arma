@@ -474,7 +474,7 @@ fn apply_tool(
         Err(ToolError::InvalidResponse) => return Err(SoloError::UncertainWrite),
         Err(
             ToolError::Execution(_)
-            | ToolError::InvalidArguments
+            | ToolError::InvalidArguments(_)
             | ToolError::Denied(_)
             | ToolError::UnknownTool
             | ToolError::UnsupportedVersion

@@ -487,3 +487,150 @@ fn patch_binary_base_keeps_raw_byte_offsets() {
     assert_eq!(result.sha256, hash(expected_bytes));
     assert_eq!(result.bytes, expected_bytes.len());
 }
+
+#[test]
+fn cleanup_removes_stale_stage_files_and_keeps_other_entries() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    fs::write(dir.join("keep.txt"), b"keep").unwrap();
+    fs::write(dir.join(".arma-write-stale"), b"stale").unwrap();
+    fs::create_dir_all(dir.join("nested")).unwrap();
+    fs::write(dir.join("nested/.arma-write-nested"), b"nested").unwrap();
+    fs::write(dir.join("nested/keep2.txt"), b"keep2").unwrap();
+    // A symlink posing as a stage entry is unlinked itself (via the confined
+    // parent fd) but its out-of-tree target is never followed or removed.
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("outside.txt");
+    fs::write(&outside_file, b"outside").unwrap();
+    symlink(&outside_file, dir.join(".arma-write-link")).unwrap();
+    fixture.root.cleanup_stale_stages().unwrap();
+    assert!(!dir.join(".arma-write-stale").exists());
+    assert!(!dir.join("nested/.arma-write-nested").exists());
+    assert!(dir.join("keep.txt").exists());
+    assert!(dir.join("nested/keep2.txt").exists());
+    assert!(
+        !dir.join(".arma-write-link").exists(),
+        "the stage symlink itself must be unlinked"
+    );
+    assert_eq!(fs::read(&outside_file).unwrap(), b"outside");
+}
+
+#[test]
+fn cleanup_unlinks_stage_symlink_to_tmp_marker_without_touching_target() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    // A marker outside the project tree (the brief's /tmp/<marker> shape;
+    // use a tempdir so the test stays hermetic and parallel-safe).
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker = marker_dir.path().join("arma-gauntlet-marker");
+    fs::write(&marker, b"do-not-delete").unwrap();
+    let link = dir.join(".arma-write-evil");
+    symlink(&marker, &link).unwrap();
+
+    fixture.root.cleanup_stale_stages().unwrap();
+
+    assert!(!link.exists(), "the symlink entry must be removed");
+    // `link.exists()` follows the link; assert on the link itself too.
+    assert!(
+        fs::symlink_metadata(&link).is_err(),
+        "no symlink or target may remain at the stage name"
+    );
+    assert_eq!(
+        fs::read(&marker).unwrap(),
+        b"do-not-delete",
+        "the external marker must be untouched"
+    );
+}
+
+#[test]
+fn cleanup_removes_a_stage_after_its_writer_unlocks() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    let stage = dir.join(".arma-write-lifecycle");
+    fs::write(&stage, b"held-then-freed").unwrap();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&stage)
+        .unwrap();
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).unwrap();
+
+    // While locked: cleanup spares it.
+    fixture.root.cleanup_stale_stages().unwrap();
+    assert!(stage.exists(), "locked stage survives cleanup");
+
+    // Release the lock (close the fd), then cleanup removes it.
+    drop(file);
+    fixture.root.cleanup_stale_stages().unwrap();
+    assert!(!stage.exists(), "unlocked stale stage is removed");
+}
+
+#[test]
+fn cleanup_skips_stage_files_under_excluded_directories() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    // The fixture excludes the `private` path prefix.
+    fs::create_dir_all(dir.join("private/deep")).unwrap();
+    let hidden_stage = dir.join("private/.arma-write-secret");
+    fs::write(&hidden_stage, b"x").unwrap();
+    let deep_stage = dir.join("private/deep/.arma-write-deep");
+    fs::write(&deep_stage, b"x").unwrap();
+    // A stage outside the excluded prefix is still cleaned.
+    let visible_stage = dir.join(".arma-write-visible");
+    fs::write(&visible_stage, b"x").unwrap();
+
+    fixture.root.cleanup_stale_stages().unwrap();
+
+    assert!(
+        hidden_stage.exists(),
+        "stage under an excluded root must be skipped"
+    );
+    assert!(deep_stage.exists(), "nested excluded stage must be skipped");
+    assert!(!visible_stage.exists(), "visible stale stage is removed");
+}
+
+#[test]
+fn cleanup_handles_stage_symlink_inside_nested_directory() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = target_dir.path().join("nested-target");
+    fs::write(&target, b"nested-outside").unwrap();
+    fs::create_dir_all(dir.join("work")).unwrap();
+    let link = dir.join("work/.arma-write-link");
+    symlink(&target, &link).unwrap();
+
+    fixture.root.cleanup_stale_stages().unwrap();
+
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"nested-outside");
+}
+
+#[test]
+fn cleanup_leaves_stage_files_held_by_a_live_writer() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    let stage = dir.join(".arma-write-held");
+    fs::write(&stage, b"held").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&stage)
+        .unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    fs::write(dir.join(".arma-write-stale"), b"stale").unwrap();
+    fixture.root.cleanup_stale_stages().unwrap();
+    assert!(stage.exists(), "stage held by a live writer must be left");
+    assert!(!dir.join(".arma-write-stale").exists());
+}
+
+#[test]
+fn cleanup_removes_nothing_outside_stage_entries() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    fs::write(dir.join("ordinary.txt"), b"ordinary").unwrap();
+    fs::write(dir.join(".gitignore"), b"ordinary.txt\n").unwrap();
+    fixture.root.cleanup_stale_stages().unwrap();
+    assert!(dir.join("ordinary.txt").exists());
+    assert!(dir.join(".gitignore").exists());
+}

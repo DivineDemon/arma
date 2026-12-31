@@ -382,6 +382,22 @@ impl ProjectRoot {
         }
     }
 
+    /// Resolve the on-disk type of `name` inside the project directory
+    /// identified by `dir_rel`, without following symlinks. Used when a
+    /// directory entry's type is unknown (DT_UNKNOWN). Returns
+    /// `FileType::Unknown` when the entry does not exist.
+    pub(crate) fn resolve_entry_type(
+        &self,
+        dir_rel: &Path,
+        name: &OsStr,
+    ) -> Result<FileType, PathError> {
+        let dir_fd = self.check_directory_path(dir_rel)?;
+        match entry(&dir_fd, name)? {
+            Some(stat) => Ok(file_type(&stat)),
+            None => Ok(FileType::Unknown),
+        }
+    }
+
     /// Open an authorized regular file for reading without following links.
     pub fn open_read(
         &self,

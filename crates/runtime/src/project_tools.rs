@@ -1,6 +1,7 @@
 //! Bounded project inspection through the tool registry.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     ffi::OsStr,
     io::{self, Read},
@@ -97,7 +98,7 @@ struct ListRequest {
 struct SearchLine<'a> {
     path: &'a str,
     line: usize,
-    text: &'a str,
+    text: Cow<'a, str>,
 }
 
 /// One line returned by `read`. The byte offset is the absolute file offset of
@@ -150,12 +151,15 @@ struct Results {
 impl Results {
     fn push(&mut self, item: impl Serialize) -> Result<bool, InspectError> {
         let item = serde_json::to_value(item)?;
-        let size = serde_json::to_vec(&item)?.len() + 1;
-        if self.items.len() == OUTPUT_ITEMS || self.encoded_bytes + size + 2 > OUTPUT_BYTES {
+        let size = serde_json::to_vec(&item)?.len().saturating_add(1);
+        // Saturating arithmetic keeps the budget check panic-free even if a
+        // single serialized item were unexpectedly large.
+        let projected = self.encoded_bytes.saturating_add(size).saturating_add(2);
+        if self.items.len() == OUTPUT_ITEMS || projected > OUTPUT_BYTES {
             self.truncated = true;
             return Ok(false);
         }
-        self.encoded_bytes += size;
+        self.encoded_bytes = self.encoded_bytes.saturating_add(size);
         self.items.push(item);
         Ok(true)
     }
@@ -196,9 +200,11 @@ impl ToolHandler for ReadTool {
         if end_line.is_some_and(|end| start_line > end) {
             return Err(InspectError::InvalidRange.into());
         }
-        let file = self.0.open_read(&path, context.policy, context.subject)?;
+        // Ignore/exclusion checks run before the file is opened, so an
+        // ignored or protected path is never opened by the read tool.
         let mut rules = Visibility::new(&self.0, context);
         rules.check_ancestry(&path, false)?;
+        let file = self.0.open_read(&path, context.policy, context.subject)?;
         let path_label = path.to_str().ok_or(PathError::InvalidPath)?.to_owned();
 
         // One streaming pass: hash the complete file and frame only the
@@ -345,9 +351,13 @@ fn collect_search_lines(
         if query.is_some_and(|query| !text.contains(query)) {
             continue;
         }
-        if text.len() > OUTPUT_BYTES {
+        // Cap each matching line: a single overlong line yields a bounded
+        // snippet that still contains the match, instead of dropping the
+        // whole file/result.
+        let truncated = text.len() > SEARCH_LINE_MAX_BYTES;
+        let text = truncate_search_line(text, query);
+        if truncated {
             results.truncated = true;
-            return Ok(false);
         }
         if !results.push(SearchLine {
             path,
@@ -358,6 +368,87 @@ fn collect_search_lines(
         }
     }
     Ok(true)
+}
+
+/// Target content bytes of a single search match line before the ellipsis
+/// markers. Longer lines are cut at UTF-8 character boundaries and rendered as
+/// a bounded window around the match.
+const SEARCH_LINE_MAX_BYTES: usize = 1024;
+const SEARCH_LINE_ELLIPSIS: &str = "…";
+/// Hard ceiling for a rendered snippet: content plus a leading and trailing
+/// ellipsis (each 3 bytes).
+const SEARCH_LINE_SNIPPET_MAX_BYTES: usize = SEARCH_LINE_MAX_BYTES + SEARCH_LINE_ELLIPSIS.len();
+
+/// Truncate an overlong search match line to a bounded window that still
+/// contains the query match.
+///
+/// Short lines are returned unchanged. Long lines are reduced to a window
+/// around the first match (falling back to the line prefix when no query is
+/// available), expanded with surrounding context, and decorated with an
+/// ellipsis on each cut side plus a trailing marker. Every cut lands on a
+/// UTF-8 boundary and the result never exceeds
+/// [`SEARCH_LINE_SNIPPET_MAX_BYTES`].
+fn truncate_search_line<'a>(text: &'a str, query: Option<&str>) -> Cow<'a, str> {
+    if text.len() <= SEARCH_LINE_MAX_BYTES {
+        return Cow::Borrowed(text);
+    }
+    // Reserve room for both a leading and a trailing marker so the final
+    // snippet stays within the hard ceiling regardless of window placement.
+    let content_cap = SEARCH_LINE_MAX_BYTES - SEARCH_LINE_ELLIPSIS.len();
+    let (match_start, match_end) = match query.and_then(|needle| text.find(needle)) {
+        Some(start) => {
+            let needle = query.expect("find returned a match only with a query");
+            (start, start + needle.len())
+        }
+        None => (0, 0),
+    };
+    let (start, end) = match_window(text, match_start, match_end, content_cap);
+    let mut truncated = String::with_capacity(SEARCH_LINE_SNIPPET_MAX_BYTES);
+    if start > 0 {
+        truncated.push_str(SEARCH_LINE_ELLIPSIS);
+    }
+    truncated.push_str(&text[start..end]);
+    // A trailing marker is always appended for a truncated line, including
+    // when the window reaches EOF, so callers can rely on the suffix.
+    truncated.push_str(SEARCH_LINE_ELLIPSIS);
+    debug_assert!(truncated.len() <= SEARCH_LINE_SNIPPET_MAX_BYTES);
+    Cow::Owned(truncated)
+}
+
+/// Select a char-boundary-aligned window of at most `cap` bytes containing
+/// `[match_start, match_end)`. Context after the match is taken first, then
+/// context before it.
+fn match_window(text: &str, match_start: usize, match_end: usize, cap: usize) -> (usize, usize) {
+    let len = text.len();
+    let mut start = match_start.min(len);
+    let mut end = match_end.min(len);
+    // A match larger than the cap cannot fit; fall back to a safe prefix.
+    if end < start || end - start > cap {
+        let mut prefix_end = cap.min(len);
+        while prefix_end > 0 && !text.is_char_boundary(prefix_end) {
+            prefix_end -= 1;
+        }
+        return (0, prefix_end);
+    }
+    // Expand forward for trailing context.
+    while end < len && end - start < cap {
+        let char_len = text[end..].chars().next().map_or(1, char::len_utf8);
+        if end - start + char_len > cap {
+            break;
+        }
+        end += char_len;
+    }
+    // Expand backward for leading context.
+    while start > 0 && end - start < cap {
+        let char_len = text[..start].chars().next_back().map_or(1, char::len_utf8);
+        if end - (start - char_len) > cap {
+            break;
+        }
+        start -= char_len;
+    }
+    debug_assert!(text.is_char_boundary(start) && text.is_char_boundary(end));
+    debug_assert!(start <= match_start && match_end <= end);
+    (start, end)
 }
 
 /// Streaming, bounded-memory scan backing the `read` tool.
@@ -586,30 +677,7 @@ impl<'a> Visibility<'a> {
         let absolute = self.root.path().join(path);
         for parent in path.ancestors().skip(1) {
             if !self.rules.contains_key(parent) {
-                let mut builder = GitignoreBuilder::new(self.root.path().join(parent));
-                if let Some(file) =
-                    self.root
-                        .read_ignore(parent, self.context.policy, self.context.subject)?
-                {
-                    let cap = IGNORE_BYTES.min(IGNORE_TOTAL_BYTES - self.ignore_bytes);
-                    let mut bytes = Vec::new();
-                    file.take((cap + 1) as u64).read_to_end(&mut bytes)?;
-                    if bytes.len() > cap {
-                        return Err(InspectError::IgnoreRules);
-                    }
-                    self.ignore_bytes += bytes.len();
-                    let text =
-                        std::str::from_utf8(&bytes).map_err(|_| InspectError::IgnoreRules)?;
-                    for line in text.lines() {
-                        builder
-                            .add_line(None, line)
-                            .map_err(|_| InspectError::IgnoreRules)?;
-                    }
-                }
-                self.rules.insert(
-                    parent.into(),
-                    builder.build().map_err(|_| InspectError::IgnoreRules)?,
-                );
+                self.load_ignore_rules(parent)?;
             }
             let matched = self.rules[parent].matched(&absolute, directory);
             if !matched.is_none() {
@@ -617,6 +685,52 @@ impl<'a> Visibility<'a> {
             }
         }
         Ok(false)
+    }
+
+    /// Load the ignore rules of the `.gitignore` file in `parent`.
+    ///
+    /// The rules are rooted at the directory containing the ignore file.
+    /// An ancestor ignore file that cannot be read due to an
+    /// authorization/NotFound denial contributes no additional rules,
+    /// while other errors (for example I/O corruption) still fail the walk.
+    fn load_ignore_rules(&mut self, parent: &Path) -> Result<(), InspectError> {
+        let base = if parent.as_os_str().is_empty() {
+            self.root.path().to_path_buf()
+        } else {
+            self.root.path().join(parent)
+        };
+        let mut builder = GitignoreBuilder::new(&base);
+        let file = match self
+            .root
+            .read_ignore(parent, self.context.policy, self.context.subject)
+        {
+            Ok(file) => file,
+            Err(error) if is_ignore_unavailable(&error) => None,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(file) = file {
+            let cap = IGNORE_BYTES.min(IGNORE_TOTAL_BYTES - self.ignore_bytes);
+            let mut bytes = Vec::new();
+            file.take((cap + 1) as u64).read_to_end(&mut bytes)?;
+            if bytes.len() > cap {
+                return Err(InspectError::IgnoreRules);
+            }
+            self.ignore_bytes += bytes.len();
+            let text = std::str::from_utf8(&bytes).map_err(|_| InspectError::IgnoreRules)?;
+            // `add_line` expects the source path of the ignore file so
+            // patterns containing `/` are rooted correctly.
+            let source = base.join(".gitignore");
+            for line in text.lines() {
+                builder
+                    .add_line(Some(source.clone()), line)
+                    .map_err(|_| InspectError::IgnoreRules)?;
+            }
+        }
+        self.rules.insert(
+            parent.into(),
+            builder.build().map_err(|_| InspectError::IgnoreRules)?,
+        );
+        Ok(())
     }
 
     fn walk(
@@ -652,6 +766,21 @@ impl<'a> Visibility<'a> {
             }
             candidates.sort_unstable_by(|left, right| left.0.cmp(&right.0));
             for (name, kind) in candidates {
+                // Entries whose directory type is unknown (DT_UNKNOWN)
+                // are resolved via a confined NOFOLLOW stat in their
+                // parent directory.
+                let resolved = match kind {
+                    FileType::Directory | FileType::RegularFile | FileType::Symlink => Some(kind),
+                    _ => match self
+                        .root
+                        .resolve_entry_type(&current, OsStr::from_bytes(name.as_bytes()))
+                    {
+                        Ok(kind) => Some(kind),
+                        Err(error) if unavailable(&error) => None,
+                        Err(error) => return Err(error.into()),
+                    },
+                };
+                let Some(kind) = resolved else { continue };
                 let path = current.join(name);
                 let is_dir = kind == FileType::Directory;
                 let file = match kind {
@@ -688,14 +817,29 @@ impl<'a> Visibility<'a> {
                 return Ok(true);
             };
             current = next;
-            entries =
-                self.root
-                    .read_directory(&current, self.context.policy, self.context.subject)?;
+            // A directory that vanishes while walking is skipped (its
+            // subtree is dropped) rather than failing the walk.
+            match self
+                .root
+                .read_directory(&current, self.context.policy, self.context.subject)
+            {
+                Ok(new_entries) => entries = new_entries,
+                Err(error) if unavailable(&error) => continue,
+                Err(error) => return Err(error.into()),
+            }
         }
     }
 }
 
-fn unavailable(error: &PathError) -> bool {
+/// Whether an ancestor `.gitignore` read failure is an authorization or
+/// NotFound denial: such a file simply contributes no rules, while other
+/// errors (for example I/O corruption) still fail the walk.
+fn is_ignore_unavailable(error: &PathError) -> bool {
+    matches!(error, PathError::Permission(_) | PathError::Excluded)
+        || matches!(error, PathError::Io(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+pub(crate) fn unavailable(error: &PathError) -> bool {
     matches!(
         error,
         PathError::Excluded
@@ -704,4 +848,334 @@ fn unavailable(error: &PathError) -> bool {
             | PathError::InvalidFile
             | PathError::Unconfined
     ) || matches!(error, PathError::Io(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+#[cfg(test)]
+mod project_tool_tests {
+    use super::*;
+    use crate::permissions::{Grants, PermissionPolicy, Subject};
+    use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId};
+    use std::num::NonZeroU32;
+    use std::os::unix::fs::symlink;
+
+    fn test_subject() -> Subject {
+        Subject {
+            project_id: ProjectId::generate(),
+            task_id: RootTaskId::generate(),
+            attempt_id: AttemptId::generate(),
+            lease_id: LeaseId::generate(),
+        }
+    }
+
+    /// Build a project root in a fresh temp dir containing `.git` and the
+    /// given root `.gitignore` content (if any). The temp dir is returned
+    /// so callers can keep the fixture alive.
+    fn test_env(
+        gitignore: Option<&str>,
+    ) -> (tempfile::TempDir, ProjectRoot, PermissionPolicy, Subject) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        if let Some(text) = gitignore {
+            std::fs::write(dir.path().join(".gitignore"), text).unwrap();
+        }
+        let subject = test_subject();
+        let root = ProjectRoot::discover(subject.project_id, dir.path(), vec![]).unwrap();
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.path().into()],
+                tool: vec![],
+                ..Grants::default()
+            },
+        )
+        .unwrap();
+        (dir, root, policy, subject)
+    }
+
+    fn assert_read_is_ignored(result: Result<ReadResponse, ToolFailure>) {
+        let err = result
+            .err()
+            .unwrap_or_else(|| panic!("an ignored path must fail the read"));
+        match err.downcast_ref::<InspectError>() {
+            Some(InspectError::Ignored) => {}
+            Some(other) => panic!("expected Ignored, got {other}"),
+            None => panic!("expected InspectError, got {err}"),
+        }
+    }
+
+    #[test]
+    fn resolve_entry_type_reports_file_directory_symlink_and_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join("file.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        symlink("file.txt", dir.path().join("link")).unwrap();
+        let root = ProjectRoot::discover(test_subject().project_id, dir.path(), vec![]).unwrap();
+        let kind = |name: &str| {
+            root.resolve_entry_type(Path::new(""), OsStr::new(name))
+                .unwrap()
+        };
+        assert!(matches!(kind("file.txt"), FileType::RegularFile));
+        assert!(matches!(kind("sub"), FileType::Directory));
+        assert!(matches!(kind("link"), FileType::Symlink));
+        assert!(matches!(kind("missing"), FileType::Unknown));
+    }
+
+    #[test]
+    fn walk_skips_a_directory_that_vanishes_mid_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join("top.txt"), b"top").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/inner.txt"), b"inner").unwrap();
+        let subject = test_subject();
+        let root = ProjectRoot::discover(subject.project_id, dir.path(), vec![]).unwrap();
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.path().into()],
+                tool: vec![],
+                ..Grants::default()
+            },
+        )
+        .unwrap();
+        let context = ToolContext {
+            policy: &policy,
+            subject,
+        };
+        let mut visibility = Visibility::new(&root, context);
+        let mut visited = Vec::new();
+        let result = visibility.walk(Path::new("."), |label, _file| {
+            visited.push(label.to_owned());
+            if label == "sub" {
+                let _ = std::fs::remove_dir_all(dir.path().join("sub"));
+            }
+            Ok(true)
+        });
+        match result {
+            Ok(complete) => {
+                assert!(complete, "the walk must complete");
+            }
+            Err(error) => panic!("the walk must tolerate a vanished directory: {error}"),
+        }
+        assert!(visited.contains(&"top.txt".to_owned()));
+        assert!(!visited.iter().any(|label| label.starts_with("sub/")));
+    }
+
+    #[test]
+    fn read_checks_ignore_rules_before_opening_the_file() {
+        let (_dir, root, policy, subject) = test_env(Some("*.log\nmissing.txt\n"));
+        std::fs::write(root.path().join("x.log"), b"log").unwrap();
+        let tool = ReadTool(Arc::new(root));
+        let context = ToolContext {
+            policy: &policy,
+            subject,
+        };
+        let request = ReadRequest {
+            path: PathBuf::from("x.log"),
+            start_line: NonZeroUsize::new(1).unwrap(),
+            end_line: None,
+        };
+        assert_read_is_ignored(tool.invoke(request, context));
+
+        let request = ReadRequest {
+            path: PathBuf::from("missing.txt"),
+            start_line: NonZeroUsize::new(1).unwrap(),
+            end_line: None,
+        };
+        assert_read_is_ignored(tool.invoke(request, context));
+    }
+
+    #[test]
+    fn ignored_path_with_missing_parent_is_ignored_not_not_found() {
+        // The ignored path's parent does not exist; an ignore-before-open
+        // order must surface Ignored rather than a filesystem NotFound.
+        let (_dir, root, policy, subject) = test_env(Some("ghost/missing.txt\n"));
+        let tool = ReadTool(Arc::new(root));
+        let context = ToolContext {
+            policy: &policy,
+            subject,
+        };
+        let request = ReadRequest {
+            path: PathBuf::from("ghost/missing.txt"),
+            start_line: NonZeroUsize::new(1).unwrap(),
+            end_line: None,
+        };
+        assert_read_is_ignored(tool.invoke(request, context));
+    }
+
+    #[test]
+    fn walk_errors_when_the_requested_root_is_missing() {
+        let (_dir, root, policy, subject) = test_env(None);
+        let context = ToolContext {
+            policy: &policy,
+            subject,
+        };
+        let mut visibility = Visibility::new(&root, context);
+        let result = visibility.walk(Path::new("ghost-root"), |_label, _file| Ok(true));
+        assert!(
+            result.is_err(),
+            "a missing requested root must fail the walk, not return empty success"
+        );
+    }
+
+    #[test]
+    fn walk_errors_when_the_requested_root_is_denied() {
+        let (_dir, root, _policy, subject) = test_env(None);
+        let denied = PermissionPolicy::new(NonZeroU32::MIN, subject, Grants::default()).unwrap();
+        let context = ToolContext {
+            policy: &denied,
+            subject,
+        };
+        let mut visibility = Visibility::new(&root, context);
+        let result = visibility.walk(Path::new("."), |_label, _file| Ok(true));
+        assert!(
+            result.is_err(),
+            "a denied root must fail closed rather than yield an empty walk"
+        );
+    }
+
+    #[test]
+    fn walk_errors_when_the_requested_existing_directory_is_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::create_dir(dir.path().join("secret")).unwrap();
+        std::fs::write(dir.path().join("secret/key.pem"), b"x").unwrap();
+        let subject = test_subject();
+        // `secret` is a runtime exclusion (independent of .gitignore).
+        let root = ProjectRoot::discover(
+            subject.project_id,
+            dir.path(),
+            vec![PathBuf::from("secret")],
+        )
+        .unwrap();
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.path().into()],
+                ..Grants::default()
+            },
+        )
+        .unwrap();
+        let context = ToolContext {
+            policy: &policy,
+            subject,
+        };
+        let mut visibility = Visibility::new(&root, context);
+        let result = visibility.walk(Path::new("secret"), |_label, _file| Ok(true));
+        assert!(
+            result.is_err(),
+            "an existing but excluded requested directory must fail, not return empty success"
+        );
+    }
+
+    #[test]
+    fn walk_does_not_descend_into_a_symlinked_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("real/inside.txt"), b"x").unwrap();
+        // A symlink to an in-tree directory and one to an out-of-tree dir.
+        std::os::unix::fs::symlink("real", dir.path().join("link-in")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), b"secret").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link-out")).unwrap();
+
+        let subject = test_subject();
+        let root = ProjectRoot::discover(subject.project_id, dir.path(), vec![]).unwrap();
+        let policy = PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.path().into()],
+                ..Grants::default()
+            },
+        )
+        .unwrap();
+        let context = ToolContext {
+            policy: &policy,
+            subject,
+        };
+        let mut visibility = Visibility::new(&root, context);
+        let mut visited = Vec::new();
+        visibility
+            .walk(Path::new("."), |label, _file| {
+                visited.push(label.to_owned());
+                Ok(true)
+            })
+            .unwrap();
+        assert!(visited.contains(&"real/inside.txt".to_owned()));
+        assert!(
+            !visited.iter().any(|label| label.starts_with("link-in")),
+            "symlinked dir must not be recursed: {visited:?}"
+        );
+        assert!(
+            !visited.iter().any(|label| label.starts_with("link-out")),
+            "out-of-tree symlink must never be followed: {visited:?}"
+        );
+        assert!(
+            !visited.iter().any(|label| label.contains("secret")),
+            "external target must never be visited: {visited:?}"
+        );
+    }
+
+    #[test]
+    fn truncation_keeps_match_near_start_and_end_within_budget() {
+        let near_start = format!("needle {}", "h".repeat(20_000));
+        let out = truncate_search_line(&near_start, Some("needle"));
+        assert!(out.contains("needle"), "start match retained: {out}");
+        assert!(out.ends_with(SEARCH_LINE_ELLIPSIS));
+        assert!(out.len() <= SEARCH_LINE_SNIPPET_MAX_BYTES);
+        assert!(out.len() < near_start.len());
+
+        let near_end = format!("{} needle", "t".repeat(20_000));
+        let out = truncate_search_line(&near_end, Some("needle"));
+        assert!(out.contains("needle"), "end match retained: {out}");
+        assert!(out.starts_with(SEARCH_LINE_ELLIPSIS), "prefix cut marked");
+        assert!(out.ends_with(SEARCH_LINE_ELLIPSIS));
+        assert!(out.len() <= SEARCH_LINE_SNIPPET_MAX_BYTES);
+    }
+
+    #[test]
+    fn truncation_leaves_short_lines_unchanged() {
+        let short = "needle in a short line";
+        match truncate_search_line(short, Some("needle")) {
+            Cow::Borrowed(returned) => assert_eq!(returned, short),
+            Cow::Owned(_) => panic!("short lines must stay borrowed/unchanged"),
+        }
+    }
+
+    #[test]
+    fn truncation_multibyte_property_loop_is_valid_and_contiguous() {
+        for character in ['é', '日', '🦀'] {
+            let unit = character.to_string();
+            for repeats in [400usize, 700, 2000, 6000] {
+                let mut line = unit.repeat(repeats);
+                line.push_str(" needle");
+                let out = truncate_search_line(&line, Some("needle"));
+                assert!(out.contains("needle"));
+                assert!(out.len() <= SEARCH_LINE_SNIPPET_MAX_BYTES);
+                // The retained content (markers removed) is a contiguous
+                // substring of the original line.
+                let retained = out.replace(SEARCH_LINE_ELLIPSIS, "");
+                assert!(
+                    line.contains(&retained),
+                    "retained window must be contiguous for {character} x{repeats}"
+                );
+                assert!(!out.contains('\u{FFFD}'));
+            }
+        }
+    }
+
+    #[test]
+    fn truncation_without_query_falls_back_to_bounded_prefix() {
+        let line = "x".repeat(20_000);
+        let out = truncate_search_line(&line, None);
+        assert!(out.ends_with(SEARCH_LINE_ELLIPSIS));
+        assert!(out.len() <= SEARCH_LINE_SNIPPET_MAX_BYTES);
+        assert!(out.starts_with('x'));
+    }
 }
