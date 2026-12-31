@@ -2,7 +2,7 @@
 
 ## Goal Description
 
-This implementation plan resolves **every defect, security vulnerability, architectural gap, unwired subsystem, staleness issue, and pending roadmap feature (`P19.18–P22.09`)** documented in the companion forensic audit ([arma_codebase_audit.md](file:///home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/0e62e9a9-0f80-4b92-9b8e-d70797b6ba1c/arma_codebase_audit.md)), transforming `arma` from an offline library collection with 10 utility CLI commands into the verified, cross-platform, standalone autonomous Rust engineering harness specified in [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md).
+This implementation plan resolves **every defect, security vulnerability, architectural gap, unwired subsystem, staleness issue, and pending roadmap feature (`P19.18–P22.09`)**, transforming `arma` from an offline library collection with 10 utility CLI commands into the verified, cross-platform, standalone autonomous Rust engineering harness specified in [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md).
 
 ### Phase Dependency DAG
 
@@ -90,10 +90,10 @@ Every atomic todo below is assigned **one** exact configuration from your palett
 ## Proposed Changes (12 Phases · 149 Atomic Todos)
 
 > [!NOTE]
-> **Progress:** **33 / 149** atomic todos completed and verified on Linux & macOS.
+> **Progress:** **34 / 149** atomic todos completed on `main` (through `bf019d6`, Todo `2.4`).
 > - **Phase 0 (`0.1–0.15`)**: **Done (15/15)** — commits `6fb2218`..`7a740ea`.
-> - **Phase 1 (`1.1–1.15`)**: **Done (15/15)** — `962d562`..`b6b6866` (domain authorization hardening + cross-platform engine test ungating; CI green on Linux + macOS).
-> - **Phase 2 (`2.1–2.11`)**: **In Progress (3/11)** — todos `2.1`–`2.3` done; next `2.4`.
+> - **Phase 1 (`1.1–1.15`)**: **Done (15/15)** — `962d562`..`b6b6866`.
+> - **Phase 2 (`2.1–2.11`)**: **In Progress (4/11)** — todos `2.1`–`2.4` committed; **STOP before `2.5`** to resolve P0/P1 audit regressions found in `1.1–2.4` and repair the Phase 11 `S01–S12` mapping & Phase 3/5 DAG ordering.
 
 ---
 
@@ -126,7 +126,7 @@ In [`crates/runtime/src/paths.rs:318-330`](../crates/runtime/src/paths.rs#L318-L
 
 | ID | Atomic Todo | Files (`[MODIFY]`/`[NEW]`/`[DELETE]`) | Verification | Model & Effort |
 |---|---|---|---|---|
-| ✅ **0.1** | Delete stray stale review memo whose sole reported bug was already resolved. | `[DELETE]` [P19.07_lesson_extraction.md](../review/P19.07_lesson_extraction.md) | `test ! -e review && just proofs` | **`Gemini 4 Helium (Low)`** |
+| ✅ **0.1** | Delete stray stale review memo whose sole reported bug was already resolved. | `[DELETE]` `review/P19.07_lesson_extraction.md` | `test ! -e review && just proofs` | **`Gemini 4 Helium (Low)`** |
 | ✅ **0.2** | Remove ad-hoc LLM ablation experiment directory (2.1 MB Mach-O binaries/git-bundle, WIP scratch JSON, leaked internal thread URIs). | `[DELETE]` `audit/*` (all 11 files) | `test ! -d audit && just proofs` | **`Gemini 4 Helium (Low)`** |
 | ✅ **0.3** | Delete the 20 committed 1-line swarm placeholder `.rs` files and their `pub mod` lines in `crates/domain/src/lib.rs:418-437`. | `[DELETE]` 20 stub `.rs` files in `crates/domain/src/`; `[MODIFY]` [lib.rs](../crates/domain/src/lib.rs#L418-L437) | `cargo +1.89.0 check --workspace --all-targets --all-features --locked` | **`Gemini 4 Helium (Low)`** |
 | ✅ **0.4** | Fix `clippy::collapsible_if` and delete unreachable duplicate baseline/control ID check. | `[MODIFY]` [policy_candidate_evaluation.rs](../crates/domain/src/policy_candidate_evaluation.rs#L640-L646) | `cargo +1.89.0 clippy -p arma-domain --all-targets -- -D warnings` | **`Gemini 4 Helium (Low)`** |
@@ -177,7 +177,7 @@ Make `arma-runtime` production-ready on real polyglot repositories with complete
 | ✅ **2.1** | Harden `subprocess.rs`: capture bounded `stderr` in `PipedProcess::spawn`, add `SIGTERM` grace before `SIGKILL`, prevent zombie leak on `kill_process_group` error, add `PR_SET_PDEATHSIG`/cgroup containment against `setsid()` escape, remove dead `SupervisorError` variants, and offload blocking `Drop::terminate()` off Tokio worker threads. | `[MODIFY]` [subprocess.rs](../crates/runtime/src/subprocess.rs), [subprocess/tests.rs](../crates/runtime/src/subprocess/tests.rs) | `cargo +1.89.0 test -p arma-runtime subprocess` | **`Gemini 4 Neon (High)`** |
 | ✅ **2.2** | Fix `read` and `patch` mismatch in `project_tools.rs` & `paths/edits.rs`: support offset/line-range reads, emit full-file SHA-256 & byte-offset header once (not repeated per line), validate UTF-8 char boundaries in `patch_file`, `fsync` parent dir after `renameat`, avoid double full-file hashing, and use per-path locking. | `[MODIFY]` [project_tools.rs](../crates/runtime/src/project_tools.rs), [edits.rs](../crates/runtime/src/paths/edits.rs), [edits.rs](../crates/runtime/tests/edits.rs), [project_tools.rs](../crates/runtime/tests/project_tools.rs) | `cargo +1.89.0 test -p arma-runtime --test edits --test project_tools` | **`Gemini 4 Neon (Medium)`** |
 | ✅ **2.3** | Fix crash-left `.arma-write-*` cleanup, `Visibility::walk` `DT_UNKNOWN` & vanished-dir bugs, `.gitignore` walk under narrow directory grants, `ReadTool` ignore-before-open ordering, single-long-line search truncation, `ToolRegistry::calls` cap, and structured serde diagnostics in `ToolError::InvalidArguments`. | `[MODIFY]` [edits.rs](../crates/runtime/src/paths/edits.rs), [project_tools.rs](../crates/runtime/src/project_tools.rs), [tools.rs](../crates/runtime/src/tools.rs), [tools.rs](../crates/runtime/tests/tools.rs) | `cargo +1.89.0 test -p arma-runtime --test tools --test edits --test project_tools` | **`Gemini 4 Neon (Low)`** |
-| **2.4** | Implement builtin `anchored_edit` (line-range + content-hash anchored hunk edits) and `delete` / `rename` / `mkdir` filesystem mutation tools. | `[MODIFY]` [edits.rs](../crates/runtime/src/paths/edits.rs), [edits.rs](../crates/runtime/tests/edits.rs) | `cargo +1.89.0 test -p arma-runtime --test edits` | **`Gemini 4 Helium (High)`** |
+| ✅ **2.4** | Implement builtin `anchored_edit` (line-range + content-hash anchored hunk edits) and `delete` / `rename` / `mkdir` filesystem mutation tools. | `[MODIFY]` [edits.rs](../crates/runtime/src/paths/edits.rs), [edits.rs](../crates/runtime/tests/edits.rs) | `cargo +1.89.0 test -p arma-runtime --test edits` | **`Gemini 4 Helium (High)`** |
 | **2.5** | Implement builtin `grep` (regex + context lines + path filter) and `glob` (filename/pattern matching respecting `.gitignore` & exclusions) tools. | `[MODIFY]` [project_tools.rs](../crates/runtime/src/project_tools.rs), [project_tools.rs](../crates/runtime/tests/project_tools.rs) | `cargo +1.89.0 test -p arma-runtime --test project_tools` | **`Gemini 4 Helium (High)`** |
 | **2.6** | Implement builtin sandboxed `shell` tool backed by `sandbox::run` and register all builtin tools (`read`, `search`, `grep`, `glob`, `list`, `write`, `patch`, `anchored_edit`, `delete`, `rename`, `mkdir`, `shell`) in `ToolRegistry` and `intelligence::tool_select::discover_builtin_tools`. | `[MODIFY]` [project_tools.rs](../crates/runtime/src/project_tools.rs), [tool_select.rs](../crates/intelligence/src/tool_select.rs), [tools.rs](../crates/runtime/tests/tools.rs) | `cargo +1.89.0 test -p arma-runtime --test tools -p arma-intelligence --test tool_select` | **`Gemini 4 Neon (Low)`** |
 | **2.7** | Fix `git.rs` & `git/onboarding.rs` so real repositories with submodules, Git LFS, tracked symlinks, or `.env`/`.pem`/`.db` files do not crash `snapshot()`/`onboard()`; surface git `stderr` in `GitError::Command` and make timeout & stdout buffer configurable. | `[MODIFY]` [git.rs](../crates/runtime/src/git.rs), [onboarding.rs](../crates/runtime/src/git/onboarding.rs), [git.rs](../crates/runtime/tests/git.rs) | `cargo +1.89.0 test -p arma-runtime --test git` | **`Gemini 4 Neon (Low)`** |

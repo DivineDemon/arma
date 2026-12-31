@@ -1840,3 +1840,245 @@ fn anchored_edit_rejects_unknown_fields_and_bad_line_types() {
     );
     assert!(matches!(missing, Err(ToolError::InvalidArguments(_))));
 }
+
+// ---------------------------------------------------------------------------
+// LENS A adversarial additions (verification patch)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn new_ops_reject_paths_through_a_symlinked_parent() {
+    let fixture = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let link = fixture.directory.join("esc");
+    symlink(outside.path(), &link).unwrap();
+
+    // anchored_edit under the symlinked parent.
+    let base = b"a\n";
+    let r = fixture.root.anchored_edit(
+        Path::new("esc/file"),
+        hash(base),
+        nz(1),
+        nz(1),
+        hash(b"a\n"),
+        "x",
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(
+        r.is_err(),
+        "anchored_edit must not resolve a symlinked parent"
+    );
+
+    // delete under the symlinked parent.
+    let r = fixture.root.delete_file(
+        Path::new("esc/file"),
+        None,
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(r.is_err(), "delete must not resolve a symlinked parent");
+
+    // rename with a source under the symlinked parent.
+    let r = fixture.root.rename_path(
+        Path::new("esc/file"),
+        Path::new("x"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(r.is_err(), "rename must not resolve a symlinked parent");
+
+    // mkdir under the symlinked parent.
+    let r = fixture.root.create_directory(
+        Path::new("esc/new"),
+        false,
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(r.is_err(), "mkdir must not resolve a symlinked parent");
+}
+
+#[test]
+fn delete_of_a_symlink_to_a_directory_removes_only_the_link() {
+    let fixture = fixture();
+    fs::create_dir(fixture.directory.join("sub")).unwrap();
+    fs::write(fixture.directory.join("sub/inner.txt"), b"inner").unwrap();
+    let link = fixture.directory.join("ldir");
+    symlink(fixture.directory.join("sub"), &link).unwrap();
+
+    let r = fixture
+        .root
+        .delete_file(Path::new("ldir"), None, &fixture.policy, fixture.subject);
+    assert!(r.is_ok(), "deleting a symlink is allowed");
+    assert!(
+        !fixture.directory.join("ldir").exists(),
+        "the link must be gone"
+    );
+    assert!(
+        fixture.directory.join("sub/inner.txt").exists(),
+        "the target must survive"
+    );
+}
+
+#[test]
+fn rename_does_not_clobber_a_symlink_destination() {
+    let fixture = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_target = outside.path().join("target");
+    fs::write(&outside_target, b"target").unwrap();
+    fs::write(fixture.directory.join("src.txt"), b"src").unwrap();
+    let dst = fixture.directory.join("dst");
+    symlink(&outside_target, &dst).unwrap();
+
+    let r = fixture.root.rename_path(
+        Path::new("src.txt"),
+        Path::new("dst"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(r.is_err(), "rename must not clobber a symlink destination");
+    assert!(
+        fixture.directory.join("src.txt").exists(),
+        "src must survive"
+    );
+    assert!(
+        fs::symlink_metadata(&dst).is_ok(),
+        "the destination link must survive"
+    );
+    assert_eq!(fs::read(&outside_target).unwrap(), b"target");
+}
+
+#[test]
+fn anchored_edit_anchor_must_match_the_requested_span() {
+    let fixture = fixture();
+    let path = Path::new("span.txt");
+    let base = b"a\nb\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    // The anchor belongs to line 2's span, but the range selects line 1.
+    let r = fixture.root.anchored_edit(
+        path,
+        hash(base),
+        nz(1),
+        nz(1),
+        hash(b"b\n"),
+        "X\n",
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(r, Err(EditError::AnchorMismatch)));
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), base);
+}
+
+#[test]
+fn rename_moves_a_directory_tree_and_cannot_move_it_into_itself() {
+    let fixture = fixture();
+    fs::create_dir(fixture.directory.join("d")).unwrap();
+    fs::write(fixture.directory.join("d/inner.txt"), b"inner").unwrap();
+
+    let r = fixture.root.rename_path(
+        Path::new("d"),
+        Path::new("d2"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(r.is_ok(), "renaming a directory tree is allowed: {r:?}");
+    assert!(fixture.directory.join("d2/inner.txt").exists());
+    assert!(!fixture.directory.join("d").exists());
+
+    // A directory cannot be renamed into its own subtree.
+    let r = fixture.root.rename_path(
+        Path::new("d2"),
+        Path::new("d2/child"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(
+        r.is_err(),
+        "renaming a directory into its own subtree must fail"
+    );
+}
+
+#[test]
+fn rename_vs_anchored_edit_on_the_same_path_never_loses_the_file() {
+    let fixture = fixture();
+    let path = Path::new("a.txt");
+    let base = b"one\ntwo\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+    let base_sha = hash(base);
+    let anchor = hash(b"one\n");
+    let barrier = Barrier::new(2);
+
+    thread::scope(|scope| {
+        let h1 = scope.spawn(|| {
+            barrier.wait();
+            fixture
+                .root
+                .rename_path(path, Path::new("b.txt"), &fixture.policy, fixture.subject)
+        });
+        let h2 = scope.spawn(|| {
+            barrier.wait();
+            fixture.root.anchored_edit(
+                path,
+                base_sha,
+                nz(1),
+                nz(1),
+                anchor,
+                "ONE\n",
+                &fixture.policy,
+                fixture.subject,
+            )
+        });
+        let r1 = h1.join().unwrap();
+        let r2 = h2.join().unwrap();
+        assert!(r1.is_ok(), "rename should succeed: {r1:?}");
+        assert!(
+            r2.is_ok() || matches!(r2, Err(EditError::Conflict)),
+            "edit should commit or conflict: {r2:?}"
+        );
+        // Exactly one of the two paths may exist, and a.txt must be gone.
+        assert!(!fixture.directory.join(path).exists(), "a.txt must be gone");
+        assert!(fixture.directory.join("b.txt").exists(), "b.txt must exist");
+        let content = fs::read(fixture.directory.join("b.txt")).unwrap();
+        assert!(
+            content == b"one\ntwo\n" || content == b"ONE\ntwo\n",
+            "unexpected b.txt content {content:?}"
+        );
+    });
+}
+
+#[test]
+fn delete_vs_rename_on_the_same_path_leaves_exactly_one_outcome() {
+    let fixture = fixture();
+    fs::write(fixture.directory.join("d.txt"), b"data").unwrap();
+    let barrier = Barrier::new(2);
+
+    thread::scope(|scope| {
+        let h1 = scope.spawn(|| {
+            barrier.wait();
+            fixture
+                .root
+                .delete_file(Path::new("d.txt"), None, &fixture.policy, fixture.subject)
+        });
+        let h2 = scope.spawn(|| {
+            barrier.wait();
+            fixture.root.rename_path(
+                Path::new("d.txt"),
+                Path::new("r.txt"),
+                &fixture.policy,
+                fixture.subject,
+            )
+        });
+        let r1 = h1.join().unwrap();
+        let r2 = h2.join().unwrap();
+        assert!(
+            !fixture.directory.join("d.txt").exists(),
+            "d.txt must be gone"
+        );
+        assert_eq!(
+            r2.is_ok(),
+            fixture.directory.join("r.txt").exists(),
+            "r.txt exists iff the rename committed"
+        );
+        let _ = r1;
+    });
+}

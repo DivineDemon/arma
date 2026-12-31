@@ -1052,10 +1052,8 @@ struct AnchoredEditRequest {
 #[serde(deny_unknown_fields)]
 struct DeleteRequest {
     path: PathBuf,
-    /// Optional expected whole-file digest. The canonical field is `sha256`;
-    /// the method-parameter name `expected` and `expected_sha256` are accepted
-    /// as aliases.
-    #[serde(default, alias = "expected", alias = "expected_sha256")]
+    /// Optional expected whole-file digest.
+    #[serde(default, alias = "expected")]
     sha256: Option<Sha256Digest>,
 }
 
@@ -1063,17 +1061,10 @@ struct DeleteRequest {
 #[serde(deny_unknown_fields)]
 struct RenameRequest {
     /// Current project-relative path.
-    #[serde(alias = "source", alias = "old_path", alias = "old", alias = "src")]
+    #[serde(alias = "source")]
     from: PathBuf,
     /// New project-relative path (must not already exist).
-    #[serde(
-        alias = "destination",
-        alias = "new_path",
-        alias = "new",
-        alias = "dst",
-        alias = "dest",
-        alias = "to_path"
-    )]
+    #[serde(alias = "destination")]
     to: PathBuf,
 }
 
