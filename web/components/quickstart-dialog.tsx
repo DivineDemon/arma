@@ -46,21 +46,21 @@ export function QuickstartDialog({
             <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
               01 · Clone repository
             </div>
-            <CopyCommand command={`git clone ${GITHUB_URL} && cd arma`} />
+            <CopyCommand wrap command={`git clone ${GITHUB_URL} && cd arma`} />
           </div>
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
               02 · Simulate FreeOnly routing policy
             </div>
-            <CopyCommand command="cargo run -p arma-cli -- route dry-run tests/fixtures/route_sim/scenario.json" />
+            <CopyCommand wrap command="cargo run -p arma-cli -- route dry-run tests/fixtures/route_sim/scenario.json" />
           </div>
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
               03 · Inspect versioned model catalog
             </div>
-            <CopyCommand command="cargo run -p arma-cli -- catalog tests/fixtures/catalog-export/snapshot.json" />
+            <CopyCommand wrap command="cargo run -p arma-cli -- catalog tests/fixtures/catalog-export/snapshot.json" />
           </div>
         </div>
 

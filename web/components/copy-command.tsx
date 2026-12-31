@@ -7,9 +7,15 @@ import { cn } from "@/lib/utils";
 interface CopyCommandProps {
   command: string;
   className?: string;
+  /** Wrap a long command onto several lines instead of scrolling it sideways. */
+  wrap?: boolean;
 }
 
-export function CopyCommand({ command, className }: CopyCommandProps) {
+export function CopyCommand({
+  command,
+  className,
+  wrap = false,
+}: CopyCommandProps) {
   const [copied, setCopied] = useState(false);
 
   async function handleCopy() {
@@ -29,7 +35,12 @@ export function CopyCommand({ command, className }: CopyCommandProps) {
         className
       )}
     >
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-foreground">
+      <code
+        className={cn(
+          "min-w-0 flex-1 text-foreground",
+          wrap ? "break-words whitespace-pre-wrap" : "overflow-x-auto whitespace-nowrap"
+        )}
+      >
         <span className="mr-2 select-none text-signal">$</span>
         {command}
       </code>
