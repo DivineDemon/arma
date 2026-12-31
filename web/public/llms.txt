@@ -1,0 +1,37 @@
+# arma
+
+> Local-first, CLI-first Rust engineering harness for coordinating coding work across AI models under fail-closed spend, OS confinement, and verification invariants.
+
+`arma` is an open-source (`GPL-3.0-only`, contributions welcome) Rust workspace (`MSRV 1.89.0`, Edition `2024`, `unsafe_code = "forbid"`) designed to run on your own computer without a mandatory cloud backend. It routes coding work across AI model providers while keeping task state, event journals, quota reservations, OS sandboxing, and independent verification under local harness control.
+
+## Current Status (Transparent)
+
+- **Working today offline (no API keys required):** `arma route dry-run`, `arma catalog`, `arma backup`, `arma verify`, `arma restore`, `arma migrate --dry-run`, `arma audit`, `arma project export`, `arma team inspect`, and `arma context inspect`.
+- **In progress:** End-to-end autonomous CLI task execution and live provider adapters (`Codex`, `OpenCode`, `Antigravity`, `OpenRouter`), which are currently behind off-by-default Cargo feature flags in `crates/cli/Cargo.toml`.
+
+## Non-Negotiable Invariants
+
+- **Zero Unapproved Spend:** Default `SpendLimit::FreeOnly`. Never infers free pricing from model names or missing provenance. Fails closed on unknown/stale pricing and enforces atomic per-task/day/month caps.
+- **Fail-Closed OS & Path Confinement:** Silent fallback to unsandboxed host execution is forbidden. Enforces Linux `openat2` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `STATX_MNT_ID`), macOS `O_NOFOLLOW_ANY`, `st_nlink == 1` (blocks hardlinks), and Unicode NFC case-folding on exclusions.
+- **Egress & Credential Hygiene:** Blocks SSRF to loopback, link-local, RFC 1918, CGNAT (`100.64.0.0/10`), and IPv6 ULA/NAT64. Zeroizes secret buffers on drop and writes secret files atomically with `0o600`/`0o700`.
+- **Canonical Durability:** SQLite WAL with serialized writer and FTS5 lexical search. Harness owns task lineage and content-addressed evidence; process groups receive `SIGKILL` before leader reaping.
+- **Independent Verification:** Model finish messages never complete a task. Agents cannot self-grant permissions, tools, or spend.
+
+## Architecture (7 Rust Crates)
+
+- `arma-domain`: Pure domain contracts (zero workspace path deps, zero I/O crates).
+- `arma-store`: SQLite WAL journal, transactional projections, FTS5 search, backups, migrations.
+- `arma-runtime`: OS sandboxing, path confinement, Git worktree isolation, process supervision.
+- `arma-providers`: Feature-flagged Codex, OpenCode, Antigravity, and OpenRouter adapters (`rustls`, no OpenSSL).
+- `arma-intelligence`: Context accounting, lossless handoffs, and project memory export.
+- `arma-engine`: Deterministic router, quota ledger, multi-strategy orchestration, verification gates.
+- `arma-cli`: Standalone CLI binary with pre-Tokio Linux namespace helper intercept.
+
+## Canonical References
+
+- [Full LLM Technical Reference](https://arma.mushoodhanif.com/llms-full.txt): Complete citation-ready specification, CLI examples, threat matrix, and FAQ.
+- [GitHub Repository](https://github.com/DivineDemon/arma): Source code, issue tracker, and Cargo workspace.
+- [README](https://github.com/DivineDemon/arma/blob/main/README.md): Offline quickstart and honest current capability list.
+- [Implementation Plan](https://github.com/DivineDemon/arma/blob/main/IMPLEMENTATION_PLAN.md): Approved product contract and P00–P22 phase roadmap.
+- [Threat Model](https://github.com/DivineDemon/arma/blob/main/docs/threat-model.md): Trust boundaries and mandatory adversarial acceptance cases.
+- [License (GPL-3.0-only)](https://github.com/DivineDemon/arma/blob/main/LICENSE): Full license terms.

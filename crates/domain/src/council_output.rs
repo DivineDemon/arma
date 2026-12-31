@@ -367,7 +367,7 @@ fn validate_writes(
     let mut admitted = Vec::with_capacity(writes.len());
     for write in writes {
         let path = canonical_write_path(&write.path)?;
-        if !seen.insert(path.clone()) {
+        if !seen.insert(path.to_lowercase()) {
             return Err(CouncilOutputError::DuplicateWritePath(path));
         }
         admitted.push(ProposedWrite {
@@ -380,15 +380,54 @@ fn validate_writes(
     Ok(admitted)
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_windows_reserved_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn canonical_write_path(raw: &str) -> Result<String, CouncilOutputError> {
     let path = raw.trim();
     if path.is_empty() {
         return Err(CouncilOutputError::BlankWritePath);
     }
-    // Reject any control character, including NUL and newlines. Backslashes
+    // Reject any control/BiDi character, including NUL and newlines. Backslashes
     // and colons are rejected so Windows separators, drive prefixes, and
     // alternate data streams cannot change the meaning of a path.
-    if path.chars().any(char::is_control)
+    if path
+        .chars()
+        .any(|c| char::is_control(c) || is_bidi_control(c))
         || path.contains('\\')
         || path.contains(':')
         || path.starts_with('/')
@@ -400,7 +439,14 @@ fn canonical_write_path(raw: &str) -> Result<String, CouncilOutputError> {
             || component == "."
             || component == ".."
             || component.trim() != component
+            || component.ends_with('.')
+            || component.ends_with(' ')
+            || is_windows_reserved_name(component)
         {
+            return Err(CouncilOutputError::InvalidWritePath(raw.to_owned()));
+        }
+        let lower = component.to_lowercase();
+        if lower == ".git" || lower == ".arma" || lower == ".env" || lower.starts_with(".env.") {
             return Err(CouncilOutputError::InvalidWritePath(raw.to_owned()));
         }
     }

@@ -561,14 +561,18 @@ fn deterministic_ordering_regardless_of_input_order() {
 
 #[test]
 fn unauthorized_request_does_not_reuse_matching_memo_nor_deliver() {
-    // The memo is seeded from a call whose request-time decision was
-    // unauthorized, so the memo key matches the later call.
+    // S0.8: Seeding a memo with grant_authorized == false is rejected fail-closed.
     let seed = set("seed", 1, |c| c.authorized = false);
-    let memos = vec![memo("m1", ReadKey::from_call(&seed), 1, 100)];
-    // The later call has the same key but a false request-time decision.
+    let bad_memos = vec![memo("m1", ReadKey::from_call(&seed), 1, 100)];
     let c1 = set("c1", 5, |c| c.authorized = false);
-    // The current grant is valid, so only the request-time decision can
-    // keep the call from reusing the memo.
+    assert!(matches!(
+        coalesce_reads(&request(vec![c1.clone()], bad_memos, vec![grant("g1", true)])),
+        Err(ReadCoalescingError::UnauthorizedMemo(id)) if id == "m1"
+    ));
+
+    // Even with an authorized memo, an unauthorized request never reuses or delivers.
+    let auth_seed = set("seed-ok", 1, |c| c.authorized = true);
+    let memos = vec![memo("m-ok", ReadKey::from_call(&auth_seed), 1, 100)];
     let report = coalesce_reads(&request(vec![c1], memos, vec![grant("g1", true)])).unwrap();
     let r = reuse_of(&report, "c1");
     assert_eq!(r.outcome, ReuseOutcome::Missed);
@@ -576,6 +580,37 @@ fn unauthorized_request_does_not_reuse_matching_memo_nor_deliver() {
     let d = delivery_of(&report, "c1");
     assert_eq!(d.status, DeliveryStatus::Denied);
     assert_eq!(d.reason, Some(DeliveryReason::Unauthorized));
+}
+
+#[test]
+fn conflicting_concurrent_pure_reads_are_never_memoized() {
+    let c1 = set("c1", 1, |c| {
+        c.result = ReadResult {
+            payload: "value-a".into(),
+        };
+    });
+    let c2 = set("c2", 2, |c| {
+        c.result = ReadResult {
+            payload: "value-b".into(),
+        };
+    });
+    let c3 = set("c3", 3, |c| {
+        c.result = ReadResult {
+            payload: "value-a".into(),
+        };
+    });
+    let report = coalesce_reads(&request(
+        vec![c1, c2, c3],
+        Vec::new(),
+        vec![grant("g1", true)],
+    ))
+    .unwrap();
+    assert!(
+        report.memo_entries.is_empty(),
+        "conflicting reads for the same key must never be memoized: {:?}",
+        report.memo_entries
+    );
+    assert_eq!(report.underlying_reads.len(), 3);
 }
 
 #[test]

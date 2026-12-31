@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <pattern id="bayer-reticle" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect x="6" y="0" width="6" height="6" fill="#E5483B" shape-rendering="crispEdges"/>
+      <rect x="0" y="6" width="6" height="6" fill="#E5483B" shape-rendering="crispEdges"/>
+    </pattern>
+    <pattern id="bayer-bot" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect x="6" y="0" width="6" height="6" fill="#EFECE4" shape-rendering="crispEdges"/>
+      <rect x="0" y="6" width="6" height="6" fill="#EFECE4" shape-rendering="crispEdges"/>
+    </pattern>
+    <mask id="ring-mask">
+      <rect width="1024" height="1024" fill="white"/>
+      <g transform="rotate(-12.0 512 512)" fill="black">
+        <rect x="476.0" y="114.0" width="72.0" height="190.0"/>
+        <rect x="476.0" y="720.0" width="72.0" height="190.0"/>
+        <rect x="114.0" y="476.0" width="190.0" height="72.0"/>
+        <rect x="720.0" y="476.0" width="190.0" height="72.0"/>
+      </g>
+    </mask>
+    <mask id="bot-face-mask">
+      <polygon points="396.0,364.0 628.0,364.0 682.0,418.0 682.0,624.0 628.0,678.0 396.0,678.0 342.0,624.0 342.0,418.0" fill="white"/>
+      <polygon points="682.0,418.0 682.0,624.0 628.0,678.0 396.0,678.0 426.0,648.0 624.0,648.0 652.0,620.0 652.0,448.0" fill="black"/>
+      <rect x="376.0" y="450.0" width="272.0" height="100.0" rx="18.0" fill="black"/>
+    </mask>
+    <clipPath id="bot-clip">
+      <polygon points="396.0,364.0 628.0,364.0 682.0,418.0 682.0,624.0 628.0,678.0 396.0,678.0 342.0,624.0 342.0,418.0"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="#0E0D0C"/>
+  <!-- Canted dithered crosshair reticle -->
+  <circle cx="512" cy="512" r="293.0" stroke="url(#bayer-reticle)" stroke-width="70.0" mask="url(#ring-mask)"/>
+  <g transform="rotate(-12.0 512 512)" fill="#E5483B">
+    <rect x="492.0" y="130.0" width="40.0" height="158.0"/>
+    <rect x="492.0" y="736.0" width="40.0" height="158.0"/>
+    <rect x="130.0" y="492.0" width="158.0" height="40.0"/>
+    <rect x="736.0" y="492.0" width="158.0" height="40.0"/>
+  </g>
+  <!-- Upright geometric bot chassis -->
+  <rect x="498.0" y="310.0" width="28.0" height="58.0" rx="6.0" fill="#EFECE4"/>
+  <rect width="1024" height="1024" fill="#EFECE4" mask="url(#bot-face-mask)"/>
+  <polygon points="682.0,418.0 682.0,624.0 628.0,678.0 396.0,678.0 426.0,648.0 624.0,648.0 652.0,620.0 652.0,448.0" fill="url(#bayer-bot)" clip-path="url(#bot-clip)"/>
+  <!-- Focused angular eyes -->
+  <polygon points="412.3,482.0 482.6,498.0 474.6,525.9 406.5,502.2" fill="#EFECE4"/>
+  <polygon points="541.4,498.0 611.7,482.0 617.5,502.2 549.4,525.9" fill="#EFECE4"/>
+</svg>

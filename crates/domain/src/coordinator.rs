@@ -989,6 +989,7 @@ impl SwarmCoordinator {
         ) {
             Ok(worker_lease) => worker_lease,
             Err(error) => {
+                bus.unregister(identity);
                 let _ = ledger.release(reservation_id);
                 return Err(error.into());
             }
@@ -1134,7 +1135,13 @@ impl SwarmCoordinator {
         if lease.agent_id != self.coordinator_id {
             return Err(CoordinatorError::CoordinatorLeaseRequired);
         }
-        bus.authorize_act(lease, now)?;
+        let identity = bus.authorize_act(lease, now)?;
+        if identity.project_id != self.project_id
+            || identity.root_task_id != self.plan.root_task_id
+            || identity.node_id != self.plan.node_id
+        {
+            return Err(CoordinatorError::ScopeMismatch);
+        }
         if lease.capabilities.contains(&AgentCapability::Send) {
             return Err(CoordinatorError::CoordinatorMustNotAuthor);
         }

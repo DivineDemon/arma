@@ -2498,3 +2498,54 @@ fn unicode_whitespace_subjects_trim_in_consent_head_and_admitted_lesson() {
     );
     assert_eq!(admitted(&report, "u2").subject, "head-subject");
 }
+
+#[test]
+fn s08_cross_project_same_subject_lessons_are_isolated() {
+    let project_a = ProjectId::generate();
+    let project_b = ProjectId::generate();
+    let task_a = RootTaskId::generate();
+    let task_b = RootTaskId::generate();
+    let scope_a = LessonScope::Project { project: project_a };
+    let scope_b = LessonScope::Project { project: project_b };
+    let body_a = public_body("build command for project A", scope_a);
+    let body_b = public_body("build command for project B", scope_b);
+    let prop_a = wrap(
+        ProposalChannel::LearningRole,
+        project_a,
+        Some(task_a),
+        propose(
+            "p-a",
+            "build-cmd",
+            PolicyField::LessonStatement,
+            scope_a,
+            &body_a,
+            project_a,
+            Some(task_a),
+        ),
+    );
+    let prop_b = wrap(
+        ProposalChannel::LearningRole,
+        project_b,
+        Some(task_b),
+        propose(
+            "p-b",
+            "build-cmd",
+            PolicyField::LessonStatement,
+            scope_b,
+            &body_b,
+            project_b,
+            Some(task_b),
+        ),
+    );
+    let report = judge(
+        vec![prop_a, prop_b],
+        vec![classes("p-a", &body_a), classes("p-b", &body_b)],
+        Vec::new(),
+        vec![head("build-cmd", project_a, scope_a, 1)],
+    );
+    // Project A collides with its own v1 head (VersionMismatch), while Project B
+    // starts cleanly at v1 without being blocked by Project A's subject name!
+    assert_eq!(reason(&report, "p-a"), RejectionReason::VersionMismatch);
+    assert_eq!(admitted(&report, "p-b").scope, scope_b);
+    assert_eq!(admitted(&report, "p-b").version.get(), 1);
+}

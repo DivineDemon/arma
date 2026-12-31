@@ -126,10 +126,10 @@ impl CollaborativeMerge {
         let mut paths = BTreeSet::new();
         let mut staged = self.files.clone();
         for patch in patches {
-            let path = normalize_path(&patch.path)?;
-            if path.trim() != path {
+            if patch.path.trim() != patch.path {
                 return Err(PartitionError::InvalidSurface.into());
             }
+            let path = normalize_path(&patch.path)?;
             if !paths.insert(path.clone()) {
                 return Err(MergeError::DuplicatePath(path));
             }

@@ -666,6 +666,13 @@ pub fn redact_lesson_body(
     render_redaction(original, &ordered, scope)
 }
 
+fn scope_owner(scope: LessonScope) -> Option<ProjectId> {
+    match scope {
+        LessonScope::Global {} => None,
+        LessonScope::Project { project } => Some(project),
+    }
+}
+
 /// Judge proposals against the harness attribution, classification, consent, and heads.
 ///
 /// The protected snapshot is cloned into the report before any decision and is
@@ -674,10 +681,10 @@ pub fn judge_learning_boundary(
     request: &LearningBoundaryRequest,
 ) -> Result<LearningBoundaryReport, LearningBoundaryError> {
     validate_request(request)?;
-    let heads: BTreeMap<&str, &LessonHead> = request
+    let heads: BTreeMap<(Option<ProjectId>, &str), &LessonHead> = request
         .heads
         .iter()
-        .map(|head| (head.subject.trim(), head))
+        .map(|head| ((scope_owner(head.scope), head.subject.trim()), head))
         .collect();
     let classes: BTreeMap<&str, &[ClassifiedSpan]> = request
         .classifications
@@ -689,7 +696,18 @@ pub fn judge_learning_boundary(
     let mut admitted = Vec::new();
     for item in &request.proposals {
         let class_spans = classes.get(item.proposal.id.as_str()).copied();
-        let head = heads.get(item.proposal.subject.trim()).copied();
+        let subject = item.proposal.subject.trim();
+        let exact_owner = scope_owner(item.proposal.requested_scope);
+        let head = heads.get(&(exact_owner, subject)).copied().or_else(|| {
+            let opposite_owner = match exact_owner {
+                None => Some(item.project),
+                Some(_) => None,
+            };
+            heads
+                .get(&(opposite_owner, subject))
+                .copied()
+                .filter(|candidate| candidate.project == item.project)
+        });
         let (disposition, lesson) =
             decide(request.as_of, item, class_spans, head, &request.consents);
         decisions.push(ProposalDecision {
@@ -728,7 +746,8 @@ fn validate_request(request: &LearningBoundaryRequest) -> Result<(), LearningBou
             ));
         }
         let subject = item.proposal.subject.trim();
-        if !subject.is_empty() && !subjects.insert(subject) {
+        let owner = scope_owner(item.proposal.requested_scope);
+        if !subject.is_empty() && !subjects.insert((owner, subject)) {
             return Err(LearningBoundaryError::DuplicateSubject(subject.to_owned()));
         }
     }
@@ -738,7 +757,8 @@ fn validate_request(request: &LearningBoundaryRequest) -> Result<(), LearningBou
         if subject.is_empty() {
             return Err(LearningBoundaryError::BlankHeadSubject);
         }
-        if !head_subjects.insert(subject) {
+        let owner = scope_owner(head.scope);
+        if !head_subjects.insert((owner, subject)) {
             return Err(LearningBoundaryError::DuplicateHead(subject.to_owned()));
         }
         if let LessonScope::Project { project } = head.scope

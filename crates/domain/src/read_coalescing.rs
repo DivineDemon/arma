@@ -140,6 +140,8 @@ pub enum ReadCoalescingError {
     DuplicateMemoKey,
     #[error("memo id {0} has an expiry before its sequence")]
     MemoExpiryBeforeSequence(String),
+    #[error("memo id {0} is not grant-authorized")]
+    UnauthorizedMemo(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +517,9 @@ fn validate_request(request: &ReadCoalescingRequest) -> Result<(), ReadCoalescin
                 memo.id.clone(),
             ));
         }
+        if !memo.key.grant_authorized {
+            return Err(ReadCoalescingError::UnauthorizedMemo(memo.id.clone()));
+        }
     }
     for grant in &request.grants {
         if blank(&grant.id) {
@@ -708,16 +713,16 @@ fn ensure_exec(
     call: &ReadCall,
     coalescing: bool,
     execs: &mut Vec<Exec>,
-    exec_by_key: &mut BTreeMap<ReadKey, usize>,
+    exec_by_key: &mut BTreeMap<ReadKey, Vec<usize>>,
+    conflicted_keys: &mut BTreeSet<ReadKey>,
 ) -> usize {
     let key = ReadKey::from_call(call);
-    if coalescing {
-        let joinable = exec_by_key
-            .get(&key)
-            .copied()
-            .filter(|&ei| execs[ei].result == call.result);
-        if let Some(ei) = joinable {
-            // Join the existing underlying read.
+    if coalescing
+        && !conflicted_keys.contains(&key)
+        && let Some(indices) = exec_by_key.get(&key)
+    {
+        if let Some(&ei) = indices.iter().find(|&&ei| execs[ei].result == call.result) {
+            // Join the existing underlying read with matching result.
             let exec = &mut execs[ei];
             exec.call_indices.push(i);
             if call.sequence > exec.max_seq {
@@ -725,6 +730,9 @@ fn ensure_exec(
             }
             return ei;
         }
+        // Distinct results observed for the same key: non-immutable / racing read.
+        // Never overwrite earlier executions and never memoize this key.
+        conflicted_keys.insert(key.clone());
     }
     let exec = Exec {
         key: key.clone(),
@@ -737,7 +745,7 @@ fn ensure_exec(
     let index = execs.len();
     execs.push(exec);
     if coalescing {
-        exec_by_key.insert(key, index);
+        exec_by_key.entry(key).or_default().push(index);
     }
     index
 }
@@ -776,7 +784,8 @@ pub fn coalesce_reads(
     calls.sort_by(|a, b| a.sequence.cmp(&b.sequence).then_with(|| a.id.cmp(&b.id)));
 
     let mut execs: Vec<Exec> = Vec::new();
-    let mut exec_by_key: BTreeMap<ReadKey, usize> = BTreeMap::new();
+    let mut exec_by_key: BTreeMap<ReadKey, Vec<usize>> = BTreeMap::new();
+    let mut conflicted_keys: BTreeSet<ReadKey> = BTreeSet::new();
     let mut states: Vec<CallState> = Vec::with_capacity(calls.len());
 
     for (i, call) in calls.iter().enumerate() {
@@ -810,7 +819,14 @@ pub fn coalesce_reads(
         if !is_pure_read(call) {
             // Not a coalescing or memo candidate: it executes independently.
             state.reason = Some(reuse_reason_for_call(call));
-            let ei = ensure_exec(i, call, false, &mut execs, &mut exec_by_key);
+            let ei = ensure_exec(
+                i,
+                call,
+                false,
+                &mut execs,
+                &mut exec_by_key,
+                &mut conflicted_keys,
+            );
             state.exec_index = Some(ei);
             states.push(state);
             continue;
@@ -832,7 +848,14 @@ pub fn coalesce_reads(
         // reads coalesce with concurrent calls that share the key and
         // the result.
         state.reason = Some(memo_miss_reason(call, &memos));
-        let ei = ensure_exec(i, call, true, &mut execs, &mut exec_by_key);
+        let ei = ensure_exec(
+            i,
+            call,
+            true,
+            &mut execs,
+            &mut exec_by_key,
+            &mut conflicted_keys,
+        );
         state.exec_index = Some(ei);
         states.push(state);
     }
@@ -843,8 +866,13 @@ pub fn coalesce_reads(
     for exec in &execs {
         // A window needs `expires_at > sequence`. When the lower bound is the
         // sequence ceiling no greater representable expiry exists, so emit no
-        // memo rather than an invalid zero-length entry.
-        if !exec.pure || memos.contains_key(&exec.key) || exec.min_seq == u64::MAX {
+        // memo rather than an invalid zero-length entry. Conflicted keys whose
+        // concurrent reads returned different payloads are never memoized.
+        if !exec.pure
+            || conflicted_keys.contains(&exec.key)
+            || memos.contains_key(&exec.key)
+            || exec.min_seq == u64::MAX
+        {
             continue;
         }
         // Generated ids must not collide with request memo ids.

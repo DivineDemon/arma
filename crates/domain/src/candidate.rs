@@ -921,12 +921,18 @@ fn key_overlaps(left: &str, right: &str) -> bool {
 }
 
 pub(crate) fn normalize_path(path: &str) -> Result<String, CandidateError> {
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path.chars().any(char::is_control)
+        || path.trim() != path
+    {
         return Err(CandidateError::PathEscape);
     }
     let mut parts = Vec::new();
     for segment in path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
+        if segment.is_empty() || segment == "." || segment == ".." || segment.trim() != segment {
             return Err(CandidateError::PathEscape);
         }
         parts.push(segment);

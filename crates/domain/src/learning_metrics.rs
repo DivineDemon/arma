@@ -163,10 +163,12 @@ impl MetricSummary {
     /// Derive the summary from one arm's totals.
     pub fn from_totals(total: u64, success: u64, cost: u64) -> Self {
         let sample_size = total;
+        let success = success.min(total);
         let success_rate_bp = if sample_size == 0 {
             0
         } else {
-            success.saturating_mul(BASIS_POINT_SCALE) / sample_size
+            let scaled = u128::from(success) * u128::from(BASIS_POINT_SCALE);
+            u64::try_from(scaled / u128::from(sample_size)).unwrap_or(BASIS_POINT_SCALE)
         };
         let cost_per_sample = if sample_size == 0 {
             0
@@ -383,48 +385,107 @@ fn set_totals(set: &LearningMetricsSet) -> Result<(u64, u64, u64), LearningMetri
     Ok((total, success, cost))
 }
 
+/// Exact 256-bit unsigned integer (little-endian 64-bit limbs) used to compute
+/// `error_margin_bp` without `u128` overflow for large sample sizes up to `u64::MAX`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct U256([u64; 4]);
+
+impl U256 {
+    fn from_u64(v: u64) -> Self {
+        Self([v, 0, 0, 0])
+    }
+
+    fn mul_u64(self, rhs: u64) -> Self {
+        let rhs = u128::from(rhs);
+        let mut out = [0u64; 4];
+        let mut carry = 0u128;
+        for (dst, &limb) in out.iter_mut().zip(self.0.iter()) {
+            let prod = u128::from(limb) * rhs + carry;
+            *dst = prod as u64;
+            carry = prod >> 64;
+        }
+        debug_assert_eq!(carry, 0, "U256 overflow in error_margin_bp");
+        Self(out)
+    }
+
+    fn cmp_exact(self, other: Self) -> std::cmp::Ordering {
+        for i in (0..4).rev() {
+            let ord = self.0[i].cmp(&other.0[i]);
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+}
+
 fn error_margin_bp(sample_size: u64, success: u64) -> u64 {
     debug_assert!(sample_size >= 2);
-    // margin_bp = ceil(sqrt(success * (n - success) * 19600^2 / n^3))
-    // with n = sample_size. 19600 = 1.96 * 10000.
-    let n = u128::from(sample_size);
-    let s = u128::from(success);
-    let z_bp = u128::from(UNCERTAINTY_Z_BASIS * 100);
-    let num = s * (n - s) * z_bp * z_bp;
-    let den = n * n * n;
-    ceil_sqrt_ratio(num, den)
-}
-
-fn ceil_sqrt_ratio(num: u128, den: u128) -> u64 {
-    debug_assert!(den > 0);
-    // Smallest y with y*y*den >= num.
-    let mut y: u128 = (num / den).isqrt();
-    while y.saturating_mul(y).saturating_mul(den) < num {
-        y = y.saturating_add(1);
+    let s = success.min(sample_size);
+    if s == 0 || s == sample_size {
+        return 0;
     }
-    while y > 0 {
-        let prev = y - 1;
-        if prev.saturating_mul(prev).saturating_mul(den) >= num {
-            y = prev;
+    // margin_bp = ceil(sqrt(s * (n - s) * 19600^2 / n^3))
+    // Equivalently, smallest y in 0..=9800 with y^2 * n^3 >= s * (n - s) * 19600^2.
+    // Max bit-width: y^2 * n^3 < 2^27 * 2^192 = 2^219 < 2^256 (exact, never overflows).
+    let z_bp = UNCERTAINTY_Z_BASIS * 100; // 19_600
+    let z_sq = z_bp * z_bp; // 384_160_000 (fits in u64)
+    let rhs = U256::from_u64(s).mul_u64(sample_size - s).mul_u64(z_sq);
+    let n_cubed = U256::from_u64(sample_size)
+        .mul_u64(sample_size)
+        .mul_u64(sample_size);
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 9_800;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let lhs = n_cubed.mul_u64(mid * mid);
+        if lhs.cmp_exact(rhs) != std::cmp::Ordering::Less {
+            hi = mid;
         } else {
-            break;
+            lo = mid + 1;
         }
     }
-    u64::try_from(y).unwrap_or(u64::MAX)
+    lo
 }
 
-/// Direction of one task-level baseline vs candidate delta.
+/// Direction of one task-level baseline vs candidate delta using exact rate cross-multiplication.
 fn task_delta(base: (u64, u64, u64), candidate: (u64, u64, u64)) -> TrendDelta {
-    if candidate.1 > base.1 {
-        TrendDelta::Improved
-    } else if candidate.1 < base.1 {
-        TrendDelta::Worse
-    } else if candidate.2 < base.2 {
-        TrendDelta::Improved
-    } else if candidate.2 > base.2 {
-        TrendDelta::Worse
-    } else {
-        TrendDelta::Equal
+    let base_total = u128::from(base.0);
+    let cand_total = u128::from(candidate.0);
+    let base_succ = u128::from(base.1.min(base.0));
+    let cand_succ = u128::from(candidate.1.min(candidate.0));
+    match (base_total, cand_total) {
+        (0, 0) => TrendDelta::Equal,
+        (0, _) => {
+            if cand_succ > 0 {
+                TrendDelta::Improved
+            } else {
+                TrendDelta::Equal
+            }
+        }
+        (_, 0) => {
+            if base_succ > 0 {
+                TrendDelta::Worse
+            } else {
+                TrendDelta::Equal
+            }
+        }
+        _ => {
+            let rate_ord = (cand_succ * base_total).cmp(&(base_succ * cand_total));
+            match rate_ord {
+                std::cmp::Ordering::Greater => TrendDelta::Improved,
+                std::cmp::Ordering::Less => TrendDelta::Worse,
+                std::cmp::Ordering::Equal => {
+                    let cost_ord = (u128::from(candidate.2) * base_total)
+                        .cmp(&(u128::from(base.2) * cand_total));
+                    match cost_ord {
+                        std::cmp::Ordering::Less => TrendDelta::Improved,
+                        std::cmp::Ordering::Greater => TrendDelta::Worse,
+                        std::cmp::Ordering::Equal => TrendDelta::Equal,
+                    }
+                }
+            }
+        }
     }
 }
 

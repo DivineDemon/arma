@@ -1,0 +1,85 @@
+# arma — Complete Technical Reference for AI Assistants & Search Systems
+
+> Canonical summary: `arma` is a standalone, local-first, CLI-first engineering harness written in safe Rust (`MSRV 1.89.0`, Edition `2024`, `unsafe_code = "forbid"`, `GPL-3.0-only`) for coordinating coding work across multiple AI models on a developer's own machine.
+
+## 1. Identity & Positioning
+
+- **Project Name:** `arma`
+- **Category:** Local-first AI coding harness / Multi-model Rust agent orchestrator / Developer security CLI
+- **Repository:** https://github.com/DivineDemon/arma
+- **License:** GPL-3.0-only
+- **Implementation Language:** Rust (MSRV 1.89.0, Edition 2024, `Cargo.lock` locked, `rustls` TLS without `openssl-sys`)
+- **Supported Platforms:** macOS and Linux (Linux file confinement uses kernel 5.6+ `openat2`)
+- **Target Providers (feature-flagged):** Codex, OpenCode, Antigravity, OpenRouter, plus an extension interface for additional providers.
+
+## 2. Core Problem Solved
+
+Conventional AI coding CLIs lock task history inside a single vendor's cloud thread, silently fall back to paid billing or unrestricted host shell execution, and let a model's own finish claim mark work complete.
+
+`arma` inverts that model: the local Rust harness owns task identity, event history, quota budgets, filesystem/process confinement, and independent acceptance verification across providers.
+
+## 3. Five Non-Negotiable Product & Security Invariants
+
+1. **Zero Unapproved Spend:** Default policy is `SpendLimit::FreeOnly`. `arma` never infers free pricing from model names, `None` provenance, or unverified booleans. Duplicate `PriceUnit`s, stale prices, and zero-cost `BilledUsage` are rejected. Missing pricing, entitlement, or budget fails closed. Paid routes require explicit per-task, per-day, and per-month caps enforced via atomic reservations against actual request envelopes.
+2. **Fail-Closed OS & Path Confinement:** Silent fallback to unsandboxed `Command::new` host execution is forbidden. Filesystem operations enforce Linux `openat2` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `STATX_MNT_ID`) and macOS `O_NOFOLLOW_ANY`, require `st_nlink == 1` to block hardlink escapes, apply full Unicode NFC case-folding to exclusion checks, and authorize read/write effects before probing the filesystem.
+3. **Egress & Credential Hygiene:** SSRF protection blocks loopback, link-local, RFC 1918, CGNAT (`100.64.0.0/10`), and IPv6 ULA/NAT64 targets. Opaque HTTPS `CONNECT` tunnels from workspace sandboxes are treated as bidirectional `DataClass::ProjectPrivate` sends. Secret values never appear in `Debug` output, logs, prompts, or tool arguments; secret buffers zeroize on drop and secret files are created atomically at `0o600`/`0o700` with parent directory `fsync`.
+4. **Canonical Durability & Crash Safety:** The harness owns task lineage, an append-only event journal in SQLite WAL (single serialized writer + FTS5 lexical search), and content-addressed evidence. Synchronous `fsync`, `canonicalize`, and process termination never block Tokio worker threads. Child process groups receive `SIGKILL` before leader reaping to prevent PID/PGID reuse, and sandbox guards stay alive until child termination completes.
+5. **Independent Verification & Zero Shortcuts:** Work is never marked complete on model claims, stubs, mocks, or skipped tests. Agents cannot self-grant permissions, tools, or spend. Static and formal gates include `clippy -D warnings`, `cargo-deny`, Python proof suites, TLA+ models (`specs/tla/`), and Lean 4 specifications.
+
+## 4. Seven-Crate Rust Workspace Architecture
+
+| Crate | Purpose | Hard Boundary |
+|---|---|---|
+| `arma-domain` | Domain types, spend limits, routing policy rules, task state machine, grants | Zero workspace path deps; forbids `reqwest`, `rusqlite`, `sqlx`, `tokio`, `rustix`, `ignore`, `keyring`, `jsonschema` |
+| `arma-store` | SQLite WAL event journal, FTS5 search, catalog snapshots, migrations, backup/restore | Single serialized writer; crash-safe replay |
+| `arma-runtime` | Path confinement, OS sandboxes, isolated Git worktrees, credential broker, process supervisor | Fail-closed; no silent host fallback |
+| `arma-providers` | Account-aware adapters for Codex, OpenCode, Antigravity, OpenRouter | Behind feature flags; pure `rustls` |
+| `arma-intelligence` | Model-specific context accounting, lossless handoffs, project memory export | Never uses lossy summary as sole history |
+| `arma-engine` | Deterministic routing, quota settlement, solo/loop/graph/swarm/team/council orchestration, verification | Library-tested; independent acceptance checks |
+| `arma-cli` | Standalone CLI binary | Pre-Tokio, pre-`clap` intercept of Linux namespace helper (`unshare(CLONE_NEWUSER)`) |
+
+## 5. Offline Commands Working Today (No API Key Needed)
+
+Prerequisites: `rustup` (Rust 1.89+), Git, and a C compiler on macOS or Linux.
+
+```bash
+git clone https://github.com/DivineDemon/arma && cd arma
+cargo run -p arma-cli -- route dry-run tests/fixtures/route_sim/scenario.json
+cargo run -p arma-cli -- catalog tests/fixtures/catalog-export/snapshot.json
+```
+
+Available CLI subcommands today:
+- `route dry-run <scenario.json>`: Evaluates routing rules against budget and risk floors and explains why every rejected model lost.
+- `catalog <snapshot.json>`: Inspects saved model pricing and fact freshness; unknown prices remain explicitly unknown.
+- `backup`, `verify`, `restore`, `migrate --dry-run`: Verifies and maintains canonical on-disk SQLite state.
+- `audit`: Plays back recorded handoffs, events, and content-addressed evidence.
+- `project export`: Writes `ARMA_PROJECT.md`, `AGENTS.md`, and skill files while keeping user-edited files intact.
+- `team inspect`, `context inspect`: Inspects saved team execution steps and context accounting reports.
+
+## 6. Transparent Scope & Current Limitations
+
+- `arma` is under active development (23-phase roadmap `P00`–`P22`).
+- No CLI command currently launches a live end-to-end coding agent on a task; the engine is currently exercised as a tested Rust library.
+- Live connections to Codex, OpenCode, Antigravity, and OpenRouter sit behind off-by-default Cargo feature flags in `crates/cli/Cargo.toml`.
+- On Linux, path confinement requires kernel 5.6+ `openat2` support (environments like gVisor without `openat2` fail confinement tests by design rather than degrading silently).
+
+## 7. Threat Boundary Summary
+
+- **Prompt Injection:** Repository notes, tool output, and MCP responses are treated as untrusted data with provenance; only the authenticated local control channel can modify acceptance criteria or grants.
+- **Secret Exfiltration:** Credential files are excluded before request construction; canaries are redacted from outbound payloads, child environments, logs, and journal entries.
+- **Malicious Skill Updates:** Skills require provenance verification and pinned digests before activation; unverified updates are quarantined while retaining the prior verified version.
+- **Arbitrary Command Execution:** Ungranted executables are rejected pre-launch; permitted tests run under inherited OS restrictions with process-group termination.
+- **Out-of-Scope Edits:** Symlink/hardlink escapes and stale base hashes fail atomically at write time.
+- **Paid Overages:** Free-only policies reject unknown or payable routes and forbid implicit fallback; authorized paid routes require atomic budget reservations before dispatch.
+- **Remote Publication:** Pushing Git refs or opening PRs requires a separate explicit publish grant bound to repository, destination ref, and revision.
+
+## 8. Frequently Asked Questions
+
+**Q: What is arma?**
+A: A standalone, local-first, CLI-first Rust engineering harness for coordinating coding work across AI models under fail-closed spend, OS confinement, and verification invariants.
+
+**Q: Does arma cost money or require a cloud account?**
+A: No. arma is free and open-source under GPL-3.0-only, runs locally on your computer with zero cloud backend, and defaults to `SpendLimit::FreeOnly`.
+
+**Q: Why is arma written in Rust with unsafe_code forbidden?**
+A: Security boundaries (filesystem confinement, credential zeroization, deterministic quota accounting, crash-safe WAL persistence, and process supervision) require predictable memory safety, single-binary distribution, and zero runtime bloat.

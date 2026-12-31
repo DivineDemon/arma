@@ -260,6 +260,12 @@ impl AgentBus {
         Ok(())
     }
 
+    pub(crate) fn unregister(&mut self, identity: AgentIdentity) {
+        self.agents.remove(&identity.id);
+        self.attempts.remove(&identity.attempt_id);
+        self.isolated_candidates.remove(&identity.id);
+    }
+
     /// Grant the single live capability lease for the agent's attempt.
     ///
     /// An unexpired lease blocks a second grant. An expired lease is replaced

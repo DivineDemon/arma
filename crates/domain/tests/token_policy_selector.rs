@@ -1401,3 +1401,36 @@ fn forged_applied_transform_for_unknown_policy_id_is_rejected() {
         "unexpected: {error:?}"
     );
 }
+
+#[test]
+fn s08_revoked_transform_with_non_blank_reference_skips_as_revoked_and_blank_fails() {
+    let mut revoked_with_ref = approved_transform(
+        "t-rev-ref",
+        TransformKind::RecoveryReference,
+        instruction_target(),
+        "cap:compact",
+    );
+    revoked_with_ref.approval = ApprovalStatus::Revoked;
+    revoked_with_ref.approval_reference = Some("rev-ticket-42".into());
+    let req = selection_request(
+        vec![revoked_with_ref],
+        vec![retained("orig:instruction", instruction_content())],
+    );
+    let report = select_token_policy(&req).expect("non-blank ref on Revoked is allowed");
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].reason, SkipReason::Revoked);
+
+    let mut revoked_blank_ref = approved_transform(
+        "t-rev-blank",
+        TransformKind::RecoveryReference,
+        instruction_target(),
+        "cap:compact",
+    );
+    revoked_blank_ref.approval = ApprovalStatus::Revoked;
+    revoked_blank_ref.approval_reference = Some("   ".into());
+    let bad_req = selection_request(vec![revoked_blank_ref], Vec::new());
+    assert_eq!(
+        select_token_policy(&bad_req).expect_err("blank ref on Revoked must fail"),
+        TokenPolicySelectorError::InconsistentApprovalReference("t-rev-blank".into())
+    );
+}

@@ -580,12 +580,9 @@ fn traversal_and_escape_path_corpus_is_rejected() {
 
 #[test]
 fn non_escaping_trick_names_are_admitted_but_stay_confined() {
-    // These names look dangerous but contain no separator, parent component,
-    // prefix, or control byte. On the supported Unix targets they are literal
-    // in-root names. They are pinned here so any future tightening is
-    // deliberate. Windows reserved device names / trailing dots are a
-    // platform-hardening gap (see Gauntlet report), not a root escape.
-    let contained = [
+    // Windows reserved device names, trailing dots/spaces, protected dirs/files,
+    // BiDi overrides, and case-folded duplicates are rejected fail-closed (S0.8).
+    let blocked = [
         "CON",
         "NUL",
         "COM1",
@@ -597,6 +594,39 @@ fn non_escaping_trick_names_are_admitted_but_stay_confined() {
         "CON.",
         "foo.",
         "foo/bar.",
+        ".git/hooks/pre-commit",
+        ".GIT/config",
+        ".arma/state.db",
+        ".env",
+        ".env.local",
+        "sub/.ENV.prod",
+        "src/\u{202e}gnp.rs",
+        "src/\u{200f}file.rs",
+        "...",
+        "a/.../b",
+    ];
+    for raw in blocked {
+        assert!(
+            matches!(
+                assess_one_write_path(raw),
+                Err(CouncilOutputError::InvalidWritePath(_))
+            ),
+            "{raw:?} must be rejected fail-closed"
+        );
+    }
+
+    // Case-folded duplicate write paths collide.
+    let f = fixture(CouncilOutputMode::Architecture, CodeChangeGrant::Authorized);
+    let mut dup_out = f.output.clone();
+    dup_out.proposed_writes = vec![write("src/Foo.rs"), write("src/foo.rs")];
+    assert!(matches!(
+        assess_council_output(&f.objective, &dup_out),
+        Err(CouncilOutputError::DuplicateWritePath(_))
+    ));
+
+    // These names contain no separator, reserved name, trailing dot, BiDi char,
+    // or protected component and stay confined to root.
+    let contained = [
         "~user",
         "$HOME",
         "~",
@@ -609,10 +639,6 @@ fn non_escaping_trick_names_are_admitted_but_stay_confined() {
         "＼＼server",
         "．．／x",
         "a／b",
-        "...",
-        "a/.../b",
-        "prn",
-        "AUX",
         "com0",
         "lpt0",
         "COM¹",

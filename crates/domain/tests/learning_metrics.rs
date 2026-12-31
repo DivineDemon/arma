@@ -635,3 +635,65 @@ fn rendered_rollback_id_word_round_trips_for_every_metacharacter() {
         assert!(!command.contains("--baseline-id "));
     }
 }
+
+#[test]
+fn s08_error_margin_never_overflows_above_2_pow_43_and_clamps_success() {
+    // Boundary sample sizes where u128 n^3 would overflow/wrap to 0 in release.
+    let boundary_ns = [
+        2u64,
+        100,
+        1_000_000,
+        (1u64 << 42) - 1,
+        1u64 << 42,
+        1u64 << 43,
+        (1u64 << 43) + 1,
+        1u64 << 50,
+        u64::MAX / 2,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    for n in boundary_ns {
+        let half = MetricSummary::from_totals(n, n / 2, 0);
+        assert!(
+            half.uncertainty_bp <= 9_800,
+            "n={n}: {}",
+            half.uncertainty_bp
+        );
+        assert!(half.success_rate_bp <= 10_000);
+        if n == 2 {
+            assert_eq!(half.uncertainty_bp, 6_930);
+        }
+        let zero = MetricSummary::from_totals(n, 0, 0);
+        assert_eq!(zero.uncertainty_bp, 0);
+        let full = MetricSummary::from_totals(n, n, 0);
+        assert_eq!(full.uncertainty_bp, 0);
+        // success > total is clamped cleanly without underflow.
+        let clamped = MetricSummary::from_totals(n, n.saturating_add(500), 0);
+        assert_eq!(clamped.success, n);
+        assert_eq!(clamped.success_rate_bp, 10_000);
+        assert_eq!(clamped.uncertainty_bp, 0);
+    }
+
+    // task_delta compares exact rates rather than raw counts.
+    // Baseline: 2/2 = 100%, cost 10/2 = 5. Candidate: 3/4 = 75%, cost 10/4 = 2.5.
+    let req = request(
+        metric_set("base", 1, vec![observation("t1", 2, 2, 10)]),
+        metric_set("cand", 2, vec![observation("t1", 4, 3, 10)]),
+    );
+    let rep = compare_learning_metrics(&req).unwrap();
+    assert_eq!(rep.changes[0].direction, TrendDelta::Worse);
+    assert!(!rep.changes[0].accepted);
+}
+
+proptest::proptest! {
+    #[test]
+    fn s08_error_margin_large_n_bounded_and_exact(
+        n in (1u64 << 43)..=u64::MAX,
+        frac in 1u64..100,
+    ) {
+        let s = (u128::from(n) * u128::from(frac) / 100) as u64;
+        let summary = MetricSummary::from_totals(n, s, 0);
+        proptest::prop_assert!(summary.uncertainty_bp <= 9_800);
+        proptest::prop_assert!(summary.success_rate_bp <= 10_000);
+    }
+}

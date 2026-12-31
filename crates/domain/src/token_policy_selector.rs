@@ -797,8 +797,15 @@ fn validate_policy(policy: &TokenPolicy) -> Result<(), TokenPolicySelectorError>
                     ));
                 }
             }
-            ApprovalStatus::Pending | ApprovalStatus::Rejected | ApprovalStatus::Revoked => {
+            ApprovalStatus::Pending | ApprovalStatus::Rejected => {
                 if transform.approval_reference.is_some() {
+                    return Err(TokenPolicySelectorError::InconsistentApprovalReference(
+                        transform.id.clone(),
+                    ));
+                }
+            }
+            ApprovalStatus::Revoked => {
+                if transform.approval_reference.as_deref().is_some_and(blank) {
                     return Err(TokenPolicySelectorError::InconsistentApprovalReference(
                         transform.id.clone(),
                     ));

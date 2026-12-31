@@ -391,3 +391,18 @@ fn act_worker_lease_submits_its_patch_but_cannot_run_coordinator_ops() {
     assert_eq!(f.coordinator.assignments().len(), 2);
     assert!(f.merge.staged_files().contains_key("src/alpha"));
 }
+
+#[test]
+fn s08_collaborative_merge_rejects_colon_control_and_segment_whitespace() {
+    let mut f = Fixture::open();
+    for bad in [
+        "src/a:b",
+        "src/a\nb",
+        "src/a\tb",
+        "src/ alpha",
+        "src/alpha ",
+    ] {
+        let res = f.submit(0, &id("alpha"), &[patch(bad, None, "x")]);
+        assert!(res.is_err(), "expected rejection for {bad:?}, got {res:?}");
+    }
+}
