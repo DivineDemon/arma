@@ -177,10 +177,10 @@ pub enum AmendmentOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserAmendment {
-    pub version_id: String,
-    pub supersedes: String,
-    pub request: String,
-    pub intent: String,
+    version_id: String,
+    supersedes: String,
+    request: String,
+    intent: String,
     #[serde(skip)]
     origin: AmendmentOrigin,
 }
@@ -223,6 +223,22 @@ impl UserAmendment {
         }
     }
 
+    pub fn version_id(&self) -> &str {
+        &self.version_id
+    }
+
+    pub fn supersedes(&self) -> &str {
+        &self.supersedes
+    }
+
+    pub fn request(&self) -> &str {
+        &self.request
+    }
+
+    pub fn intent(&self) -> &str {
+        &self.intent
+    }
+
     /// Origin recorded at construction. Serialization round-trips only the
     /// claim data and never preserves authentication.
     pub fn origin(&self) -> AmendmentOrigin {
@@ -261,18 +277,21 @@ impl PlanVersion {
         }
     }
 
-    /// Later snapshot. The id and supersession pointer come from `amendment`.
+    /// Later snapshot. Requires an authenticated [`UserAmendment`].
     pub fn amended(
         amendment: &UserAmendment,
         requirements: RequirementsContract,
         acceptance: AcceptanceContract,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, SupersessionFault> {
+        if !amendment.is_authenticated() {
+            return Err(SupersessionFault::UnauthenticatedOrigin);
+        }
+        Ok(Self {
             id: amendment.version_id.clone(),
             requirements,
             acceptance,
             supersedes: Some(amendment.supersedes.clone()),
-        }
+        })
     }
 }
 

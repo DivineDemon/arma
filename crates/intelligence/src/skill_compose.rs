@@ -295,6 +295,36 @@ pub fn compose_skills(
         }
     }
 
+    // Fail closed on dependency closure: transitively prune any included skill
+    // whose required dependency was rejected, demoted, or omitted.
+    loop {
+        let mut drop_names = Vec::new();
+        for name in included.keys() {
+            if let Some(entry) = index.get(name)
+                && let Some(missing) = entry
+                    .dependencies
+                    .iter()
+                    .find(|dep| !included.contains_key(dep.as_str()))
+            {
+                drop_names.push((name.clone(), missing.clone()));
+            }
+        }
+        if drop_names.is_empty() {
+            break;
+        }
+        for (name, missing) in drop_names {
+            included.remove(&name);
+            rejected_constraints.push(format!(
+                "{name}: required dependency `{missing}` unavailable"
+            ));
+            steps.push(CompositionStep {
+                name,
+                action: "reject-missing-dependency".into(),
+                detail: format!("required dependency `{missing}` unavailable"),
+            });
+        }
+    }
+
     if included.is_empty() {
         return Err(ComposeError::Empty);
     }
@@ -377,19 +407,22 @@ fn constraint_allows(
         return Err("executable skills are disabled by constraints".into());
     }
     if !constraints.required_providers.is_empty() {
-        let ok = entry
-            .providers
-            .iter()
-            .any(|provider| constraints.required_providers.contains(provider));
+        let ok = entry.providers.iter().any(|provider| {
+            constraints
+                .required_providers
+                .iter()
+                .any(|req| req.eq_ignore_ascii_case(provider))
+        });
         if !ok {
             return Err("skill providers do not satisfy required_providers".into());
         }
     }
-    if entry
-        .roles
-        .iter()
-        .any(|role| constraints.forbid_roles.contains(role))
-    {
+    if entry.roles.iter().any(|role| {
+        constraints
+            .forbid_roles
+            .iter()
+            .any(|forbid| forbid.eq_ignore_ascii_case(role))
+    }) {
         return Err("skill role is forbidden by constraints".into());
     }
     Ok(())
@@ -493,7 +526,7 @@ fn topological_order(
             .ok_or_else(|| ComposeError::UnknownDependency((*name).to_owned()))?;
         for dependency in &entry.dependencies {
             if !names.contains(dependency.as_str()) {
-                continue;
+                return Err(ComposeError::UnknownDependency(dependency.clone()));
             }
             edges.entry(dependency.as_str()).or_default().push(*name);
             *indegree.get_mut(name).expect("indegree for included") += 1;

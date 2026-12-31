@@ -176,6 +176,30 @@ impl UncertaintyDisposition {
     }
 }
 
+/// Scoped control-channel authorization witness. Cannot be forged via
+/// deserialization or prose inside an untrusted objective string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ControlChannelAuthorization {
+    gate: GateKind,
+    sealed: bool,
+}
+
+impl ControlChannelAuthorization {
+    /// Mint an explicit authorization witness for `gate` from the trusted
+    /// user control channel.
+    pub fn grant(gate: GateKind) -> Self {
+        Self { gate, sealed: true }
+    }
+
+    pub fn gate(self) -> GateKind {
+        self.gate
+    }
+
+    fn authorizes(self, gate: GateKind) -> bool {
+        self.sealed && self.gate == gate
+    }
+}
+
 /// Local inputs for one uncertainty-resolution pass.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,6 +212,37 @@ pub struct UncertaintyInput {
     /// Findings already gathered from code, docs, or research.
     #[serde(default)]
     pub findings: Vec<ResearchFinding>,
+    /// Explicit control-channel authorizations (never deserialized from JSON).
+    #[serde(skip)]
+    authorizations: Vec<ControlChannelAuthorization>,
+}
+
+impl UncertaintyInput {
+    pub fn new(
+        objective: impl Into<String>,
+        requirements: Option<RequirementsContract>,
+        findings: Vec<ResearchFinding>,
+    ) -> Self {
+        Self {
+            objective: objective.into(),
+            requirements,
+            findings,
+            authorizations: Vec::new(),
+        }
+    }
+
+    pub fn with_authorization(mut self, auth: ControlChannelAuthorization) -> Self {
+        self.authorizations.push(auth);
+        self
+    }
+
+    pub fn authorizations(&self) -> &[ControlChannelAuthorization] {
+        &self.authorizations
+    }
+
+    fn is_authorized(&self, gate: GateKind) -> bool {
+        self.authorizations.iter().any(|auth| auth.authorizes(gate))
+    }
 }
 
 /// Result of applying the uncertainty-resolution policy.
@@ -214,7 +269,7 @@ pub fn resolve_uncertainty(input: &UncertaintyInput) -> UncertaintyDecision {
     let mut recorded_assumptions = Vec::new();
     let mut applied_finding_ids = Vec::new();
 
-    if let Some(block) = hard_gate(&objective, &reading) {
+    if let Some(block) = hard_gate(input, &objective, &reading) {
         steps.push(ResolutionStep::Block {
             gate: block.0,
             reason: block.1.to_string(),
@@ -290,7 +345,38 @@ pub fn resolve_uncertainty(input: &UncertaintyInput) -> UncertaintyDecision {
     }
 }
 
-fn hard_gate(objective: &str, reading: &ObjectiveReading) -> Option<(GateKind, &'static str)> {
+/// True only when `objective` contains an explicit authorization phrase that
+/// is NOT preceded by a negation word (`not`, `never`, `don't`, `without`,
+/// `no`, `cannot`, `do not`). Defense-in-depth helper; hard gates STILL
+/// require a scoped [`ControlChannelAuthorization`] witness.
+pub fn contains_non_negated_authorization(objective: &str) -> bool {
+    let lower = objective.to_lowercase();
+    const NEGATIONS: &[&str] = &[
+        "do not", "don't", "never", "not ", "without", "cannot", "can't", "no ", "un",
+    ];
+    for phrase in AUTHORIZATION {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(phrase) {
+            let start = search_from + rel;
+            let prefix_start = lower[..start]
+                .rfind(['.', ';', '!', '\n'])
+                .map_or(0, |idx| idx + 1);
+            let clause_prefix = &lower[prefix_start..start];
+            let negated = NEGATIONS.iter().any(|neg| clause_prefix.contains(neg));
+            if !negated {
+                return true;
+            }
+            search_from = start + phrase.len();
+        }
+    }
+    false
+}
+
+fn hard_gate(
+    input: &UncertaintyInput,
+    objective: &str,
+    reading: &ObjectiveReading,
+) -> Option<(GateKind, &'static str)> {
     let destructive = reading
         .risks
         .iter()
@@ -305,20 +391,20 @@ fn hard_gate(objective: &str, reading: &ObjectiveReading) -> Option<(GateKind, &
         .any(|signal| signal.kind == RiskKind::Irreversible);
     let hedged = contains_any(objective, HEDGES);
     let vague_target = contains_any(objective, VAGUE_TARGETS);
-    let authorized = contains_any(objective, AUTHORIZATION);
 
-    if destructive && (hedged || vague_target) && !authorized {
+    // Hard gates can ONLY be satisfied by a scoped control-channel witness,
+    // never by prose inside the untrusted objective string.
+    if destructive && (hedged || vague_target) && !input.is_authorized(GateKind::AmbiguousDeletion)
+    {
         return Some((GateKind::AmbiguousDeletion, AMBIGUOUS_DELETION_REASON));
     }
-    if auth && !authorized {
+    if auth && !input.is_authorized(GateKind::Authorization) {
         return Some((GateKind::Authorization, MISSING_AUTHORIZATION_REASON));
     }
-    if irreversible && !authorized {
+    if irreversible && !input.is_authorized(GateKind::Irreversible) {
         return Some((GateKind::Irreversible, IRREVERSIBLE_GATE_REASON));
     }
-    if destructive && !authorized {
-        // Clear destructive wording without hedges still needs an authorization
-        // statement before deletion proceeds.
+    if destructive && !input.is_authorized(GateKind::Authorization) {
         return Some((GateKind::Authorization, MISSING_AUTHORIZATION_REASON));
     }
     None

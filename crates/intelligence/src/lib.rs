@@ -284,14 +284,15 @@ pub use team_plan::{
 };
 pub use tool_select::{
     AdmittedToolSchema, ToolCatalog, ToolCatalogEntry, ToolCostTier, ToolPermissionClass,
-    ToolSchemaSelection, ToolSelectError, ToolSelectionAction, ToolSelectionEvidence,
-    ToolSelectionRequest, ToolSelectionStep, ToolSourceKind, discover_builtin_tools,
-    discover_mcp_tools, select_tools,
+    ToolPinRegistry, ToolSchemaSelection, ToolSelectError, ToolSelectionAction,
+    ToolSelectionEvidence, ToolSelectionRequest, ToolSelectionStep, ToolSourceKind,
+    discover_builtin_tools, discover_mcp_tools, select_tools,
 };
 pub use uncertainty::{
-    AMBIGUOUS_DELETION_REASON, FindingSource, GateKind, IRREVERSIBLE_GATE_REASON,
-    MISSING_AUTHORIZATION_REASON, ResearchFinding, ResolutionStep, UncertaintyDecision,
-    UncertaintyDisposition, UncertaintyInput, resolve_uncertainty,
+    AMBIGUOUS_DELETION_REASON, ControlChannelAuthorization, FindingSource, GateKind,
+    IRREVERSIBLE_GATE_REASON, MISSING_AUTHORIZATION_REASON, ResearchFinding, ResolutionStep,
+    UncertaintyDecision, UncertaintyDisposition, UncertaintyInput,
+    contains_non_negated_authorization, resolve_uncertainty,
 };
 pub use verification_skill::{
     DiscoveredVerificationSkill, EvaluationPhase, EvaluationReport, EvaluationStatus,

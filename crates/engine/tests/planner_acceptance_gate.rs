@@ -452,11 +452,11 @@ fn planner_acceptance_gate_covers_representative_prompts() {
             _ => unreachable!(),
         }
 
-        let uncertainty = resolve_uncertainty(&UncertaintyInput {
-            objective: case.objective.clone(),
-            requirements: Some(result.requirements.clone()),
-            findings: Vec::new(),
-        });
+        let uncertainty = resolve_uncertainty(&UncertaintyInput::new(
+            case.objective.clone(),
+            Some(result.requirements.clone()),
+            Vec::new(),
+        ));
         match case.expect.uncertainty.as_str() {
             "proceed" => {
                 assert_eq!(

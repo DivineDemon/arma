@@ -62,7 +62,7 @@ impl PreflightInput {
         catalog
             .entries
             .iter()
-            .filter(|entry| entry.available && entry.approved)
+            .filter(|entry| entry.available && entry.is_approved())
             .map(|entry| entry.id())
             .collect()
     }
@@ -207,12 +207,53 @@ fn classify(objective: &str) -> TaskCategory {
     }
 }
 
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = haystack[from..].find(needle) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 fn keyword_risks(objective: &str) -> Vec<RiskSignal> {
     let mut signals = Vec::new();
-    if contains_any(
-        objective,
-        &["delete", "drop ", "wipe", "destroy", "rm -rf", "truncate"],
-    ) {
+    const DESTRUCTIVE_VERBS: &[&str] = &[
+        "delete",
+        "drop",
+        "wipe",
+        "destroy",
+        "rm -rf",
+        "rm",
+        "rmdir",
+        "truncate",
+        "remove",
+        "unlink",
+        "purge",
+        "erase",
+        "shred",
+        "clobber",
+        "nuke",
+        "reset --hard",
+        "git clean",
+        "overwrite",
+    ];
+    if DESTRUCTIVE_VERBS
+        .iter()
+        .any(|verb| contains_word(objective, verb))
+    {
         signals.push(RiskSignal {
             kind: RiskKind::Destructive,
             detail: "objective names a destructive action".into(),

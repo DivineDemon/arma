@@ -84,6 +84,33 @@ impl ToolCostTier {
     }
 }
 
+/// Coordinator-controlled pin registry binding tool IDs to reviewed descriptor
+/// digests. Untrusted catalog JSON can never self-grant approval.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolPinRegistry {
+    pins: BTreeMap<String, Sha256Digest>,
+}
+
+impl ToolPinRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn pin(&mut self, tool_id: impl Into<String>, digest: Sha256Digest) {
+        self.pins.insert(tool_id.into(), digest);
+    }
+
+    pub fn pinned_digest(&self, tool_id: &str) -> Option<Sha256Digest> {
+        self.pins.get(tool_id).copied()
+    }
+
+    pub fn approves(&self, entry: &ToolCatalogEntry) -> bool {
+        entry.input_schema.is_object()
+            && entry.digest_matches()
+            && self.pins.get(&entry.id()) == Some(&entry.digest)
+    }
+}
+
 /// One discoverable tool schema candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCatalogEntry {
@@ -98,8 +125,9 @@ pub struct ToolCatalogEntry {
     pub cost: ToolCostTier,
     /// Digest of the reviewed descriptor / handler identity.
     pub digest: Sha256Digest,
-    /// True when the coordinator has approved this exact descriptor.
-    pub approved: bool,
+    /// Sealed coordinator approval flag: NEVER deserialized from untrusted JSON.
+    #[serde(skip)]
+    approved: bool,
     /// False when the tool is approved but currently unreachable.
     pub available: bool,
     /// Optional fallback tool id (`source/name`) when this one is unavailable.
@@ -111,6 +139,19 @@ pub struct ToolCatalogEntry {
 impl ToolCatalogEntry {
     pub fn id(&self) -> String {
         format!("{}/{}", self.source, self.name)
+    }
+
+    /// True only when approved in-process by the coordinator pin registry or
+    /// built-in discovery. Deserialized entries always start `false`.
+    pub fn is_approved(&self) -> bool {
+        self.approved
+    }
+
+    /// Apply coordinator approval using `pins`. Fails closed if unpinned,
+    /// schema-less, or digest-mismatched.
+    pub fn verify_with_pins(&mut self, pins: &ToolPinRegistry) -> bool {
+        self.approved = pins.approves(self);
+        self.approved
     }
 
     /// Canonical SHA-256 of the descriptor content a coordinator reviews.
@@ -172,10 +213,17 @@ impl ToolCatalog {
         self.entries.iter().find(|entry| entry.id() == id)
     }
 
+    pub fn apply_pins(&mut self, pins: &ToolPinRegistry) {
+        for entry in &mut self.entries {
+            if entry.source_kind == ToolSourceKind::Mcp {
+                entry.verify_with_pins(pins);
+            }
+        }
+    }
+
     pub fn merge(&mut self, other: ToolCatalog) {
         self.entries.extend(other.entries);
         self.entries.sort_by_key(|entry| entry.id());
-        self.entries.dedup_by(|left, right| left.id() == right.id());
     }
 }
 
@@ -250,8 +298,9 @@ pub enum ToolSelectError {
 }
 
 /// Discover built-in project inspection tools as catalog entries.
-pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
-    ToolCatalog::from_entries([
+/// Each entry's digest is verified against its canonical [`ToolCatalogEntry::descriptor_digest`].
+pub fn discover_builtin_tools(_build_digest: Sha256Digest) -> ToolCatalog {
+    let mut entries = vec![
         ToolCatalogEntry {
             source: "builtin".into(),
             source_kind: ToolSourceKind::Builtin,
@@ -260,7 +309,7 @@ pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
             capabilities: ["fs.read".into(), "inspect".into()].into(),
             permissions: [ToolPermissionClass::Read].into(),
             cost: ToolCostTier::Free,
-            digest,
+            digest: Sha256Digest([0; 32]),
             approved: true,
             available: true,
             fallback: None,
@@ -291,7 +340,7 @@ pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
             capabilities: ["fs.search".into(), "inspect".into()].into(),
             permissions: [ToolPermissionClass::Read].into(),
             cost: ToolCostTier::Low,
-            digest,
+            digest: Sha256Digest([0; 32]),
             approved: true,
             available: true,
             fallback: None,
@@ -313,7 +362,7 @@ pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
             capabilities: ["fs.list".into(), "inspect".into()].into(),
             permissions: [ToolPermissionClass::Read].into(),
             cost: ToolCostTier::Free,
-            digest,
+            digest: Sha256Digest([0; 32]),
             approved: true,
             available: true,
             fallback: None,
@@ -325,28 +374,43 @@ pub fn discover_builtin_tools(digest: Sha256Digest) -> ToolCatalog {
                 "additionalProperties": false
             }),
         },
-    ])
+    ];
+    for entry in &mut entries {
+        entry.digest = entry.descriptor_digest();
+    }
+    ToolCatalog::from_entries(entries)
 }
 
-/// Load reviewed MCP tool descriptors into the catalog.
+/// Load coordinator-pinned MCP tool descriptors into the catalog.
 ///
-/// Entries must already be coordinator-reviewed (`approved`) and carry a
-/// digest matching [`ToolCatalogEntry::descriptor_digest`] over the reviewed
-/// descriptor content. Unapproved, schema-less, or digest-mismatched rows are
-/// dropped from discovery.
+/// Entries are admitted ONLY if their exact `(id, descriptor_digest)` is
+/// pinned in `pins`. Any JSON `"approved": true` claim is ignored.
 pub fn discover_mcp_tools(
     source: &str,
     entries: impl IntoIterator<Item = ToolCatalogEntry>,
+    pins: &ToolPinRegistry,
 ) -> ToolCatalog {
-    let filtered = entries.into_iter().filter(|entry| {
-        entry.source_kind == ToolSourceKind::Mcp
-            && entry.source == source
-            && entry.approved
-            && !entry.name.is_empty()
-            && entry.input_schema.is_object()
-            && entry.digest_matches()
-    });
-    ToolCatalog::from_entries(filtered)
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    let mut accepted = Vec::new();
+    for mut entry in entries {
+        if entry.source_kind != ToolSourceKind::Mcp
+            || entry.source != source
+            || entry.name.is_empty()
+        {
+            continue;
+        }
+        let id = entry.id();
+        if !seen.insert(id.clone()) {
+            duplicates.insert(id);
+            continue;
+        }
+        if entry.verify_with_pins(pins) {
+            accepted.push(entry);
+        }
+    }
+    accepted.retain(|entry| !duplicates.contains(&entry.id()));
+    ToolCatalog::from_entries(accepted)
 }
 
 /// Select tool schemas for context from a discovered catalog.
@@ -360,11 +424,15 @@ pub fn select_tools(
         ));
     }
 
-    let by_id: BTreeMap<String, &ToolCatalogEntry> = catalog
-        .entries
-        .iter()
-        .map(|entry| (entry.id(), entry))
-        .collect();
+    let mut by_id: BTreeMap<String, &ToolCatalogEntry> = BTreeMap::new();
+    for entry in &catalog.entries {
+        let id = entry.id();
+        if by_id.insert(id.clone(), entry).is_some() {
+            return Err(ToolSelectError::InvalidRequest(format!(
+                "duplicate tool id `{id}` in catalog"
+            )));
+        }
+    }
 
     let mut state = SelectionState::default();
 
@@ -593,10 +661,7 @@ fn rank_candidates<'a>(
 }
 
 fn can_admit(entry: &ToolCatalogEntry, request: &ToolSelectionRequest) -> bool {
-    if !entry.approved {
-        return false;
-    }
-    if entry.source_kind == ToolSourceKind::Mcp && !entry.digest_matches() {
+    if !entry.approved || !entry.input_schema.is_object() || !entry.digest_matches() {
         return false;
     }
     if entry.cost.rank() > request.max_cost.rank() {

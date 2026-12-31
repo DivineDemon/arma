@@ -652,10 +652,10 @@ fn prove_upstream_update_rollback(project: &Path) {
     assert!(!broken_update.promoted);
     assert_eq!(broken_update.active_digest, Some(v1_digest));
     assert_eq!(
-        broken_update.regression.status,
+        broken_update.regression.status(),
         arma_intelligence::RegressionStatus::Failed
     );
-    assert!(!broken_update.regression.scripts_executed);
+    assert!(!broken_update.regression.scripts_executed());
     assert!(!staged.staging_dir.join("scripts/ran.flag").is_file());
     assert!(!staged.staging_dir.join("scripts/network.flag").is_file());
     assert!(!broken.join("scripts/ran.flag").is_file());

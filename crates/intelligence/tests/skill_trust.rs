@@ -654,3 +654,215 @@ fn rejects_symlinks_on_plugin_json_skills_dir_skill_md_scripts_and_nested_files(
         }
     )));
 }
+
+#[test]
+fn s07_utf8_sha256sums_toctou_sig_fail_closed_duplicate_quarantine_and_pin_precedence() {
+    let temp = tempfile::tempdir().unwrap();
+
+    // 1. Multi-byte UTF-8 straddling byte 64 in SHA256SUMS must not panic.
+    let pkg_utf8 = temp.path().join("pkg-utf8");
+    fs::create_dir_all(pkg_utf8.join("skills/s")).unwrap();
+    let manifest = br#"{"name":"pkg-utf8","version":"1.0.0","license":"MIT","skills":"./skills/"}"#;
+    let skill_md = b"---\nname: s\ndescription: UTF8 sums test.\n---\n\nBody.\n";
+    fs::write(pkg_utf8.join("plugin.json"), manifest).unwrap();
+    fs::write(pkg_utf8.join("skills/s/SKILL.md"), skill_md).unwrap();
+    let sums_utf8 = format!(
+        "{}\n",
+        "é".repeat(40) // 80 bytes, byte 64 falls inside a 2-byte UTF-8 char
+    );
+    fs::write(pkg_utf8.join("SHA256SUMS"), &sums_utf8).unwrap();
+    let d_utf8 = discover_skills(&SkillRoots::from_parts(None, None, [pkg_utf8])).unwrap();
+    let r_utf8 = evaluate_skill_trust(
+        &d_utf8,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "s".into(),
+                package: Some("pkg-utf8".into()),
+                digest: d_utf8.skills[0].digest,
+            }],
+            signature_pins: vec![SignaturePin {
+                package: "pkg-utf8".into(),
+                relative_artifact: "SHA256SUMS".into(),
+                digest: digest_payload(sums_utf8.as_bytes()),
+            }],
+            allowed_licenses: mit_only(),
+            ..SkillTrustPolicy::default()
+        },
+    );
+    assert!(
+        r_utf8.decisions[0]
+            .reasons
+            .contains(&TrustDenial::SignatureMismatch)
+    );
+    assert_eq!(r_utf8.decisions[0].state, SkillTrustState::Quarantined);
+
+    // 2. Non-SHA256SUMS .sig / .asc artifact fails closed with SignatureMismatch.
+    let pkg_sig = temp.path().join("pkg-sig");
+    fs::create_dir_all(pkg_sig.join("skills/s")).unwrap();
+    let sig_manifest =
+        br#"{"name":"pkg-sig","version":"1.0.0","license":"MIT","skills":"./skills/"}"#;
+    fs::write(pkg_sig.join("plugin.json"), sig_manifest).unwrap();
+    fs::write(pkg_sig.join("skills/s/SKILL.md"), skill_md).unwrap();
+    let fake_sig = b"fake-detached-signature-bytes";
+    fs::write(pkg_sig.join("plugin.json.sig"), fake_sig).unwrap();
+    let d_sig = discover_skills(&SkillRoots::from_parts(None, None, [pkg_sig])).unwrap();
+    let r_sig = evaluate_skill_trust(
+        &d_sig,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "s".into(),
+                package: Some("pkg-sig".into()),
+                digest: d_sig.skills[0].digest,
+            }],
+            signature_pins: vec![SignaturePin {
+                package: "pkg-sig".into(),
+                relative_artifact: "plugin.json.sig".into(),
+                digest: digest_payload(fake_sig),
+            }],
+            allowed_licenses: mit_only(),
+            ..SkillTrustPolicy::default()
+        },
+    );
+    assert_eq!(r_sig.decisions[0].state, SkillTrustState::Quarantined);
+    assert!(
+        r_sig.decisions[0]
+            .reasons
+            .contains(&TrustDenial::SignatureMismatch)
+    );
+
+    // 3. plugin.json TOCTOU modification between discovery and trust check fails closed.
+    let pkg_toctou = temp.path().join("pkg-toctou");
+    fs::create_dir_all(pkg_toctou.join("skills/s")).unwrap();
+    let t_manifest =
+        br#"{"name":"pkg-toctou","version":"1.0.0","license":"MIT","skills":"./skills/"}"#;
+    fs::write(pkg_toctou.join("plugin.json"), t_manifest).unwrap();
+    fs::write(pkg_toctou.join("skills/s/SKILL.md"), skill_md).unwrap();
+    let d_toctou =
+        discover_skills(&SkillRoots::from_parts(None, None, [pkg_toctou.clone()])).unwrap();
+    // Tamper manifest after discovery.
+    fs::write(
+        pkg_toctou.join("plugin.json"),
+        br#"{"name":"pkg-toctou","version":"1.0.0","license":"GPL-3.0-only","skills":"./skills/"}"#,
+    )
+    .unwrap();
+    let r_toctou = evaluate_skill_trust(
+        &d_toctou,
+        &SkillTrustPolicy {
+            pins: vec![SkillPin {
+                name: "s".into(),
+                package: Some("pkg-toctou".into()),
+                digest: d_toctou.skills[0].digest,
+            }],
+            allowed_licenses: mit_only(),
+            ..SkillTrustPolicy::default()
+        },
+    );
+    assert_eq!(r_toctou.decisions[0].state, SkillTrustState::Quarantined);
+    assert!(
+        r_toctou.decisions[0]
+            .reasons
+            .contains(&TrustDenial::DigestChangedOnDisk)
+    );
+
+    // 4. DuplicateName quarantined even if both copies have valid pins.
+    let proj = temp.path().join("dup-proj");
+    let glob = temp.path().join("dup-glob");
+    fs::create_dir_all(proj.join(".cursor/skills/clash")).unwrap();
+    fs::create_dir_all(glob.join("clash")).unwrap();
+    fs::write(
+        proj.join(".cursor/skills/clash/SKILL.md"),
+        "---\nname: clash\ndescription: First.\n---\n\nOne.\n",
+    )
+    .unwrap();
+    fs::write(
+        glob.join("clash/SKILL.md"),
+        "---\nname: clash\ndescription: Second.\n---\n\nTwo.\n",
+    )
+    .unwrap();
+    let d_dup = discover_skills(&SkillRoots::from_parts(Some(proj), [glob], None)).unwrap();
+    let r_dup = evaluate_skill_trust(
+        &d_dup,
+        &SkillTrustPolicy {
+            pins: d_dup
+                .skills
+                .iter()
+                .map(|sk| SkillPin {
+                    name: sk.metadata.name.clone(),
+                    package: None,
+                    digest: sk.digest,
+                })
+                .collect(),
+            ..SkillTrustPolicy::default()
+        },
+    );
+    assert!(trusted_names(&r_dup).is_empty());
+    assert!(
+        r_dup
+            .decisions
+            .iter()
+            .all(|dec| dec.reasons.contains(&TrustDenial::DuplicateName))
+    );
+
+    // 5. Exact (name, Some(pkg)) pin takes precedence over wildcard (name, None);
+    //    conflicting duplicate exact pins fail closed.
+    let pkg_pin = temp.path().join("pkg-pin");
+    fs::create_dir_all(pkg_pin.join("skills/pinned")).unwrap();
+    fs::write(
+        pkg_pin.join("plugin.json"),
+        br#"{"name":"pkg-pin","version":"1.0.0","license":"MIT","skills":"./skills/"}"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg_pin.join("skills/pinned/SKILL.md"),
+        "---\nname: pinned\ndescription: Pin test.\n---\n\nExact.\n",
+    )
+    .unwrap();
+    let d_pin = discover_skills(&SkillRoots::from_parts(None, None, [pkg_pin])).unwrap();
+    let real_digest = d_pin.skills[0].digest;
+    let r_exact = evaluate_skill_trust(
+        &d_pin,
+        &SkillTrustPolicy {
+            pins: vec![
+                SkillPin {
+                    name: "pinned".into(),
+                    package: None,
+                    digest: arma_domain::Sha256Digest([0xaa; 32]),
+                },
+                SkillPin {
+                    name: "pinned".into(),
+                    package: Some("pkg-pin".into()),
+                    digest: real_digest,
+                },
+            ],
+            allowed_licenses: mit_only(),
+            ..SkillTrustPolicy::default()
+        },
+    );
+    assert_eq!(r_exact.decisions[0].state, SkillTrustState::Trusted);
+
+    let r_conflict = evaluate_skill_trust(
+        &d_pin,
+        &SkillTrustPolicy {
+            pins: vec![
+                SkillPin {
+                    name: "pinned".into(),
+                    package: Some("pkg-pin".into()),
+                    digest: real_digest,
+                },
+                SkillPin {
+                    name: "pinned".into(),
+                    package: Some("pkg-pin".into()),
+                    digest: arma_domain::Sha256Digest([0xbb; 32]),
+                },
+            ],
+            allowed_licenses: mit_only(),
+            ..SkillTrustPolicy::default()
+        },
+    );
+    assert_eq!(r_conflict.decisions[0].state, SkillTrustState::Quarantined);
+    assert!(
+        r_conflict.decisions[0]
+            .reasons
+            .contains(&TrustDenial::DigestMismatch)
+    );
+}

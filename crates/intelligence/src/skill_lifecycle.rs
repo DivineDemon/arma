@@ -123,12 +123,52 @@ pub struct RegressionCheck {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillRegressionReport {
-    pub name: String,
-    pub status: RegressionStatus,
-    pub checks: Vec<RegressionCheck>,
-    pub trust_state: Option<SkillTrustState>,
-    pub trust_reasons: Vec<TrustDenial>,
-    pub scripts_executed: bool,
+    name: String,
+    status: RegressionStatus,
+    checks: Vec<RegressionCheck>,
+    trust_state: Option<SkillTrustState>,
+    trust_reasons: Vec<TrustDenial>,
+    scripts_executed: bool,
+    staged_digest: Sha256Digest,
+    revision_id: String,
+    /// Sealed in-process witness: deserialized reports can never pass
+    /// [`promote_staged_skill`].
+    #[serde(skip)]
+    verified_in_process: bool,
+}
+
+impl SkillRegressionReport {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn status(&self) -> RegressionStatus {
+        self.status
+    }
+
+    pub fn checks(&self) -> &[RegressionCheck] {
+        &self.checks
+    }
+
+    pub fn trust_state(&self) -> Option<SkillTrustState> {
+        self.trust_state
+    }
+
+    pub fn trust_reasons(&self) -> &[TrustDenial] {
+        &self.trust_reasons
+    }
+
+    pub fn scripts_executed(&self) -> bool {
+        self.scripts_executed
+    }
+
+    pub fn staged_digest(&self) -> Sha256Digest {
+        self.staged_digest
+    }
+
+    pub fn revision_id(&self) -> &str {
+        &self.revision_id
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -599,6 +639,9 @@ pub fn regress_staged_skill(
         trust_state,
         trust_reasons,
         scripts_executed,
+        staged_digest: staged.digest,
+        revision_id: staged.revision_id.clone(),
+        verified_in_process: true,
     };
     write_json_atomic(&staged.staging_dir.join(REGRESSION_FILE), &regression)?;
     Ok(regression)
@@ -630,8 +673,18 @@ pub fn promote_staged_skill(
         });
     }
 
-    if regression.name != staged.name
-        || regression.status != RegressionStatus::Passed
+    if !regression.verified_in_process
+        || regression.name != staged.name
+        || regression.staged_digest != staged.digest
+        || regression.revision_id != staged.revision_id
+    {
+        return Err(SkillLifecycleError::Invalid(
+            "regression report is not bound to this staged skill or lacks in-process verification"
+                .into(),
+        ));
+    }
+
+    if regression.status != RegressionStatus::Passed
         || regression.scripts_executed
         || regression.trust_state != Some(SkillTrustState::Trusted)
     {
@@ -687,16 +740,26 @@ pub fn promote_staged_skill(
         };
         let snapshot = revisions_root.join(&prev_id);
         if fs::symlink_metadata(&snapshot).is_err() {
-            atomic_replace_dir(&destination, &snapshot, AUTOMATION_FILES)?;
+            atomic_replace_dir(&destination, &snapshot, AUTOMATION_FILES, None)?;
         }
     }
 
     // Persist clean revision snapshot atomically (without automation JSON files).
     let new_revision_dir = revisions_root.join(&staged.revision_id);
-    atomic_replace_dir(&staged.staging_dir, &new_revision_dir, AUTOMATION_FILES)?;
+    atomic_replace_dir(
+        &staged.staging_dir,
+        &new_revision_dir,
+        AUTOMATION_FILES,
+        Some(staged.digest),
+    )?;
 
     // Promote clean skill tree atomically into `.cursor/skills/<name>`.
-    atomic_replace_dir(&staged.staging_dir, &destination, AUTOMATION_FILES)?;
+    atomic_replace_dir(
+        &staged.staging_dir,
+        &destination,
+        AUTOMATION_FILES,
+        Some(staged.digest),
+    )?;
 
     pins.pins.insert(
         staged.name.clone(),
@@ -812,16 +875,28 @@ pub fn rollback_skill(
     }
 
     let destination = project_root.join(PROJECT_SKILLS).join(name);
-    atomic_replace_dir(&previous_dir, &destination, AUTOMATION_FILES)?;
+    // Ensure current revision is archived so repeated rollbacks (`v2 -> v1 -> v2 -> v1`)
+    // always reference an existing archived revision directory.
+    let current_dir = revisions_root.join(&current.revision);
+    if fs::symlink_metadata(&current_dir).is_err()
+        && fs::symlink_metadata(&destination).is_ok_and(|meta| meta.is_dir())
+    {
+        atomic_replace_dir(
+            &destination,
+            &current_dir,
+            AUTOMATION_FILES,
+            Some(current.digest),
+        )?;
+    }
+    atomic_replace_dir(&previous_dir, &destination, AUTOMATION_FILES, Some(digest))?;
 
-    let rollback_revision = format!("{name}-rollback-{}", unique_id());
-    validate_revision_id(&rollback_revision)?;
+    validate_revision_id(&previous_id)?;
     pins.pins.insert(
         name.to_owned(),
         PinnedSkill {
             name: name.to_owned(),
             digest,
-            revision: rollback_revision,
+            revision: previous_id.clone(),
             installed_at_ms: now_ms,
             previous_revision: Some(current.revision),
             previous_digest: Some(current.digest),
@@ -846,6 +921,9 @@ pub fn rollback_skill(
             trust_state: None,
             trust_reasons: Vec::new(),
             scripts_executed: false,
+            staged_digest: digest,
+            revision_id: previous_id,
+            verified_in_process: true,
         },
         preserved_override: false,
     })
@@ -908,6 +986,21 @@ fn verify_scripts_in_sandbox(project_root: &Path, staging_dir: &Path) -> Result<
             || bytes.starts_with(b"#!/usr/bin/env bash");
         if is_shell {
             shell_scripts.push(rel.clone());
+        } else if rel.starts_with("scripts/") {
+            // Fail closed on unverified non-shell scripts/binaries under scripts/.
+            return Err(format!(
+                "unverified non-shell script or executable under scripts/: `{rel}`"
+            ));
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::symlink_metadata(staging_dir.join(rel))
+                    && (meta.permissions().mode() & 0o111) != 0
+                {
+                    return Err(format!("unverified executable file in skill tree: `{rel}`"));
+                }
+            }
         }
     }
 
@@ -994,16 +1087,40 @@ fn verify_scripts_in_sandbox(project_root: &Path, staging_dir: &Path) -> Result<
 }
 
 fn detect_enclosing_package_root(source_skill_dir: &Path) -> Option<PathBuf> {
+    let canonical_skill = source_skill_dir.canonicalize().ok()?;
     let mut cursor = source_skill_dir.parent()?;
     for _ in 0..3 {
-        let has_manifest = PACKAGE_MANIFEST_CANDIDATES.iter().any(|candidate| {
-            matches!(
-                check_relative_file_no_symlink(cursor, Path::new(candidate)),
-                RelativeFileCheck::RealFile(_) | RelativeFileCheck::Symlink
-            )
-        });
-        if has_manifest {
-            return Some(cursor.to_path_buf());
+        for candidate in PACKAGE_MANIFEST_CANDIDATES {
+            let RelativeFileCheck::RealFile(manifest_path) =
+                check_relative_file_no_symlink(cursor, Path::new(candidate))
+            else {
+                continue;
+            };
+            let Ok(bytes) =
+                crate::skills::read_regular_file_no_symlink(&manifest_path, 1024 * 1024)
+            else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            let skills_rel = value
+                .get("skills")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("skills");
+            let skills_path = Path::new(skills_rel);
+            if skills_path.is_absolute()
+                || skills_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                continue;
+            }
+            if let Ok(skills_dir) = cursor.join(skills_path).canonicalize()
+                && canonical_skill.parent() == Some(skills_dir.as_path())
+            {
+                return Some(cursor.to_path_buf());
+            }
         }
         cursor = cursor.parent()?;
     }
@@ -1162,6 +1279,7 @@ fn atomic_replace_dir(
     src: &Path,
     destination: &Path,
     skip_root_files: &[&str],
+    expected_digest: Option<Sha256Digest>,
 ) -> Result<(), SkillLifecycleError> {
     let parent = destination.parent().ok_or_else(|| {
         SkillLifecycleError::Invalid(format!("invalid destination {}", destination.display()))
@@ -1179,6 +1297,14 @@ fn atomic_replace_dir(
 
     let staged_new = TempDirGuard::create_in(parent, "replace-new")?;
     copy_tree_safe_skipping(src, staged_new.path(), skip_root_files)?;
+    if let Some(expected) = expected_digest {
+        let actual = skill_digest(staged_new.path())?;
+        if actual != expected {
+            return Err(SkillLifecycleError::Invalid(
+                "copied skill directory digest mismatch — refusing atomic swap".into(),
+            ));
+        }
+    }
 
     match fs::symlink_metadata(destination) {
         Ok(meta) if meta.file_type().is_symlink() => {

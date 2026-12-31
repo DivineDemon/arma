@@ -262,12 +262,14 @@ fn same_objective_does_not_authorize_a_dropped_requirement() {
         Some(SupersessionFault::UnchangedObjective)
     );
 
-    let mut misnamed = fake;
-    misnamed.request = "Write ARMA_PROJECT.md from active memory and print the path.".into();
-    requirements.original_request = misnamed.request.clone();
-    requirements.user_intent = "Export project memory to ARMA_PROJECT.md.".into();
-    misnamed.intent = requirements.user_intent.clone();
-    misnamed.supersedes = "other".into();
+    let misnamed = UserAmendment::authenticated(
+        "v2",
+        "other",
+        "Write ARMA_PROJECT.md from active memory and print the path.",
+        "Export project memory to ARMA_PROJECT.md.",
+    );
+    requirements.original_request = misnamed.request().to_owned();
+    requirements.user_intent = misnamed.intent().to_owned();
     let error =
         *validate_plan(&requirements, &acceptance, Some(&prior), Some(&misnamed)).unwrap_err();
     assert_eq!(error.supersession, Some(SupersessionFault::PriorMismatch));
@@ -300,13 +302,24 @@ fn unauthenticated_amendment_cannot_drop_requirements_or_rewrite_objective() {
     assert_eq!(
         forged,
         UserAmendment::untrusted(
-            authenticated.version_id.clone(),
-            authenticated.supersedes.clone(),
-            authenticated.request.clone(),
-            authenticated.intent.clone(),
+            authenticated.version_id().to_owned(),
+            authenticated.supersedes().to_owned(),
+            authenticated.request().to_owned(),
+            authenticated.intent().to_owned(),
         )
     );
     assert_ne!(forged, authenticated);
+
+    // PlanVersion::amended itself must refuse unauthenticated amendments!
+    assert_eq!(
+        PlanVersion::amended(
+            &forged,
+            gold.amendment.requirements.clone(),
+            gold.amendment.acceptance.clone(),
+        )
+        .unwrap_err(),
+        SupersessionFault::UnauthenticatedOrigin
+    );
 
     let error = *validate_plan(
         &gold.amendment.requirements,
@@ -423,8 +436,8 @@ fn user_amendment_supersedes_the_prior_version_and_keeps_it() {
     );
     let pinned_request = prior.requirements.original_request.clone();
     let amendment = gold.amendment.amendment();
-    assert_eq!(amendment.supersedes, prior.id);
-    assert_ne!(amendment.request, pinned_request);
+    assert_eq!(amendment.supersedes(), prior.id);
+    assert_ne!(amendment.request(), pinned_request);
 
     let report = validate_plan(
         &gold.amendment.requirements,
@@ -463,7 +476,8 @@ fn user_amendment_supersedes_the_prior_version_and_keeps_it() {
         &amendment,
         gold.amendment.requirements,
         gold.amendment.acceptance,
-    );
+    )
+    .unwrap();
     history.supersede(successor).unwrap();
     assert_eq!(history.versions().len(), 2);
     assert_eq!(
@@ -484,7 +498,7 @@ fn user_amendment_supersedes_the_prior_version_and_keeps_it() {
     assert_eq!(history.get("v2").unwrap().supersedes.as_deref(), Some("v1"));
     assert_eq!(
         history.get("v2").unwrap().requirements.original_request,
-        amendment.request
+        amendment.request()
     );
     assert!(history.get("v2").unwrap().requirements.should.is_empty());
 
@@ -510,7 +524,8 @@ fn serde_round_trip_keeps_the_supersession_pointer() {
         &gold.amendment.amendment(),
         gold.amendment.requirements,
         gold.amendment.acceptance,
-    );
+    )
+    .unwrap();
     let value = serde_json::to_value(&version).unwrap();
     assert_eq!(value["supersedes"], Value::String("v1".into()));
     let parsed: PlanVersion = serde_json::from_value(value).unwrap();

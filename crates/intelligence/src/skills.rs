@@ -7,7 +7,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
+    fs,
     io::Read,
     path::{Component, Path, PathBuf},
 };
@@ -799,31 +799,12 @@ pub(crate) fn read_regular_file_no_symlink(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Vec<u8>, SafeReadError> {
-    let lstat = fs::symlink_metadata(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            SafeReadError::NotFound
-        } else {
-            SafeReadError::Io
-        }
+    let file = arma_runtime::open_regular_file_no_symlink(path).map_err(|err| match err {
+        arma_runtime::SafeOpenError::NotFound => SafeReadError::NotFound,
+        arma_runtime::SafeOpenError::Symlink => SafeReadError::Symlink,
+        arma_runtime::SafeOpenError::NotRegularFile => SafeReadError::NotRegularFile,
+        arma_runtime::SafeOpenError::Io => SafeReadError::Io,
     })?;
-    if lstat.file_type().is_symlink() {
-        return Err(SafeReadError::Symlink);
-    }
-    if !lstat.is_file() {
-        return Err(SafeReadError::NotRegularFile);
-    }
-    let file = File::open(path).map_err(|_| SafeReadError::Io)?;
-    let fstat = file.metadata().map_err(|_| SafeReadError::Io)?;
-    if !fstat.is_file() {
-        return Err(SafeReadError::NotRegularFile);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if lstat.dev() != fstat.dev() || lstat.ino() != fstat.ino() {
-            return Err(SafeReadError::Symlink);
-        }
-    }
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -941,7 +922,7 @@ fn parse_frontmatter(text: &str) -> Result<SkillMetadata, SkillProblem> {
         return Err(SkillProblem::EmptyBody);
     }
     let mut fields = BTreeMap::new();
-    let mut disable_model_invocation = false;
+    let mut seen_disable_model_invocation: Option<bool> = None;
     for line in block.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -956,13 +937,24 @@ fn parse_frontmatter(text: &str) -> Result<SkillMetadata, SkillProblem> {
         }
         let value = unquote(value.trim());
         if key == "disable-model-invocation" {
-            disable_model_invocation = matches!(value.as_str(), "true" | "True" | "TRUE");
+            if seen_disable_model_invocation.is_some() {
+                return Err(SkillProblem::InvalidFrontmatter);
+            }
+            let parsed = if value.eq_ignore_ascii_case("true") {
+                true
+            } else if value.eq_ignore_ascii_case("false") {
+                false
+            } else {
+                return Err(SkillProblem::InvalidFrontmatter);
+            };
+            seen_disable_model_invocation = Some(parsed);
             continue;
         }
         if fields.insert(key.to_owned(), value).is_some() {
             return Err(SkillProblem::InvalidFrontmatter);
         }
     }
+    let disable_model_invocation = seen_disable_model_invocation.unwrap_or(false);
     let name = fields
         .remove("name")
         .filter(|name| is_skill_id(name))

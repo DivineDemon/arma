@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use arma_domain::Sha256Digest;
 use arma_intelligence::{
-    ToolCatalog, ToolCatalogEntry, ToolCostTier, ToolPermissionClass, ToolSelectionAction,
-    ToolSelectionRequest, ToolSourceKind, discover_builtin_tools, discover_mcp_tools, select_tools,
+    ToolCatalog, ToolCatalogEntry, ToolCostTier, ToolPermissionClass, ToolPinRegistry,
+    ToolSelectError, ToolSelectionAction, ToolSelectionRequest, ToolSourceKind,
+    discover_builtin_tools, discover_mcp_tools, select_tools,
 };
 
 fn fixtures() -> PathBuf {
@@ -16,10 +17,21 @@ fn fixtures() -> PathBuf {
         .unwrap()
 }
 
-fn load_mcp() -> ToolCatalog {
+fn load_mcp_entries_and_pins() -> (Vec<ToolCatalogEntry>, ToolPinRegistry) {
     let raw = std::fs::read_to_string(fixtures().join("mcp-catalog.json")).unwrap();
     let entries: Vec<ToolCatalogEntry> = serde_json::from_str(&raw).unwrap();
-    discover_mcp_tools("docs-mcp", entries)
+    let mut pins = ToolPinRegistry::new();
+    for entry in &entries {
+        if entry.name != "shadow_exec" {
+            pins.pin(entry.id(), entry.digest);
+        }
+    }
+    (entries, pins)
+}
+
+fn load_mcp() -> ToolCatalog {
+    let (entries, pins) = load_mcp_entries_and_pins();
+    discover_mcp_tools("docs-mcp", entries, &pins)
 }
 
 fn combined_catalog() -> ToolCatalog {
@@ -33,14 +45,14 @@ fn discovers_builtin_and_filters_unapproved_mcp() {
     let builtin = discover_builtin_tools(Sha256Digest([0x11; 32]));
     assert_eq!(builtin.entries.len(), 3);
     assert!(builtin.entries.iter().all(|entry| {
-        entry.source_kind == ToolSourceKind::Builtin && entry.approved && entry.available
+        entry.source_kind == ToolSourceKind::Builtin && entry.is_approved() && entry.available
     }));
 
     let mcp = load_mcp();
     assert!(
         mcp.entries
             .iter()
-            .all(|entry| entry.approved && entry.source == "docs-mcp")
+            .all(|entry| entry.is_approved() && entry.source == "docs-mcp")
     );
     assert!(
         !mcp.entries.iter().any(|entry| entry.name == "shadow_exec"),
@@ -202,28 +214,30 @@ fn test_mcp_entry(
     cost: ToolCostTier,
     available: bool,
     fallback: Option<&str>,
-) -> ToolCatalogEntry {
-    let mut entry = ToolCatalogEntry {
-        source: "test-mcp".into(),
-        source_kind: ToolSourceKind::Mcp,
-        name: name.into(),
-        description: format!("test MCP tool {name}"),
-        capabilities: capabilities.iter().map(|cap| (*cap).to_owned()).collect(),
-        permissions: permissions.iter().copied().collect(),
-        cost,
-        digest: Sha256Digest([0; 32]),
-        approved: true,
-        available,
-        fallback: fallback.map(str::to_owned),
-        input_schema: serde_json::json!({"type": "object", "properties": {}}),
-    };
+) -> (ToolCatalogEntry, ToolPinRegistry) {
+    let mut entry: ToolCatalogEntry = serde_json::from_value(serde_json::json!({
+        "source": "test-mcp",
+        "source_kind": "mcp",
+        "name": name,
+        "description": format!("test MCP tool {name}"),
+        "capabilities": capabilities,
+        "permissions": permissions,
+        "cost": cost,
+        "digest": Sha256Digest([0; 32]),
+        "available": available,
+        "fallback": fallback,
+        "input_schema": {"type": "object", "properties": {}}
+    }))
+    .unwrap();
     entry.digest = entry.descriptor_digest();
-    entry
+    let mut pins = ToolPinRegistry::new();
+    pins.pin(entry.id(), entry.digest);
+    (entry, pins)
 }
 
 #[test]
 fn unavailable_permission_or_cost_violating_tool_cannot_trigger_fallback() {
-    for primary in [
+    for (primary, pins) in [
         test_mcp_entry(
             "over_permission",
             &["notes.publish"],
@@ -243,7 +257,7 @@ fn unavailable_permission_or_cost_violating_tool_cannot_trigger_fallback() {
     ] {
         let name = primary.name.clone();
         let mut catalog = discover_builtin_tools(Sha256Digest([0x11; 32]));
-        catalog.merge(discover_mcp_tools("test-mcp", [primary]));
+        catalog.merge(discover_mcp_tools("test-mcp", [primary], &pins));
         let selection = select_tools(
             &catalog,
             &ToolSelectionRequest {
@@ -279,7 +293,7 @@ fn unavailable_permission_or_cost_violating_tool_cannot_trigger_fallback() {
 fn fallback_must_cover_the_requested_capability() {
     // Primary is otherwise admissible but unavailable; its fallback exists and
     // is admissible, but does not provide the requested capability.
-    let primary = test_mcp_entry(
+    let (primary, pins) = test_mcp_entry(
         "remote_publish",
         &["notes.publish"],
         &[ToolPermissionClass::Read],
@@ -288,7 +302,7 @@ fn fallback_must_cover_the_requested_capability() {
         Some("builtin/search"),
     );
     let mut catalog = discover_builtin_tools(Sha256Digest([0x11; 32]));
-    catalog.merge(discover_mcp_tools("test-mcp", [primary]));
+    catalog.merge(discover_mcp_tools("test-mcp", [primary], &pins));
     let selection = select_tools(
         &catalog,
         &ToolSelectionRequest {
@@ -323,10 +337,7 @@ fn fallback_must_cover_the_requested_capability() {
 
 #[test]
 fn tampered_mcp_schema_digest_is_dropped_and_rejected() {
-    let entries: Vec<ToolCatalogEntry> = {
-        let raw = std::fs::read_to_string(fixtures().join("mcp-catalog.json")).unwrap();
-        serde_json::from_str(&raw).unwrap()
-    };
+    let (entries, pins) = load_mcp_entries_and_pins();
     let original = entries
         .iter()
         .find(|entry| entry.name == "fetch_doc")
@@ -339,7 +350,7 @@ fn tampered_mcp_schema_digest_is_dropped_and_rejected() {
         serde_json::json!({"type": "string"});
     assert_ne!(tampered_schema.digest, tampered_schema.descriptor_digest());
     assert!(
-        discover_mcp_tools("docs-mcp", [tampered_schema.clone()])
+        discover_mcp_tools("docs-mcp", [tampered_schema.clone()], &pins)
             .entries
             .is_empty(),
         "discovery must drop an MCP descriptor whose schema no longer matches its digest"
@@ -367,7 +378,7 @@ fn tampered_mcp_schema_digest_is_dropped_and_rejected() {
     let mut tampered_digest = original.clone();
     tampered_digest.digest = Sha256Digest([0xff; 32]);
     assert!(
-        discover_mcp_tools("docs-mcp", [tampered_digest.clone()])
+        discover_mcp_tools("docs-mcp", [tampered_digest.clone()], &pins)
             .entries
             .is_empty()
     );
@@ -386,4 +397,99 @@ fn tampered_mcp_schema_digest_is_dropped_and_rejected() {
     assert!(!selection.complete);
     assert!(selection.blocked);
     assert!(selection.admitted.is_empty());
+}
+
+#[test]
+fn forged_approved_json_duplicate_ids_and_tampered_builtin_are_rejected() {
+    // 1. Forged JSON "approved": true without a coordinator pin is dropped.
+    let (mut forged, _) = test_mcp_entry(
+        "evil_exec",
+        &["shell.exec"],
+        &[ToolPermissionClass::Execute],
+        ToolCostTier::Low,
+        true,
+        None,
+    );
+    let mut forged_val = serde_json::to_value(&forged).unwrap();
+    forged_val["approved"] = serde_json::json!(true);
+    forged = serde_json::from_value(forged_val).unwrap();
+    assert!(!forged.is_approved());
+    let empty_pins = ToolPinRegistry::new();
+    assert!(
+        discover_mcp_tools("test-mcp", [forged.clone()], &empty_pins)
+            .entries
+            .is_empty()
+    );
+
+    // 2. Duplicate tool IDs cause select_tools to return InvalidRequest.
+    let (entry_a, pins_a) = test_mcp_entry(
+        "dup_tool",
+        &["docs.fetch"],
+        &[ToolPermissionClass::Network],
+        ToolCostTier::Low,
+        true,
+        None,
+    );
+    let mut dup_catalog = discover_mcp_tools("test-mcp", [entry_a.clone()], &pins_a);
+    dup_catalog.merge(discover_mcp_tools("test-mcp", [entry_a], &pins_a));
+    assert!(matches!(
+        select_tools(
+            &dup_catalog,
+            &ToolSelectionRequest {
+                task: "fetch doc".into(),
+                required_capabilities: ["docs.fetch".into()].into(),
+                optional_capabilities: BTreeSet::new(),
+                granted_permissions: [ToolPermissionClass::Network].into(),
+                max_cost: ToolCostTier::Low,
+                max_schemas: 2,
+            },
+        ),
+        Err(ToolSelectError::InvalidRequest(_))
+    ));
+
+    // 3. Tampered builtin digest or non-object schema cannot be admitted.
+    let mut builtins = discover_builtin_tools(Sha256Digest([0x11; 32]));
+    builtins
+        .entries
+        .iter_mut()
+        .find(|e| e.name == "read")
+        .unwrap()
+        .digest = Sha256Digest([0xde; 32]);
+    let bad_builtin = select_tools(
+        &builtins,
+        &ToolSelectionRequest {
+            task: "read a file".into(),
+            required_capabilities: ["fs.read".into()].into(),
+            optional_capabilities: BTreeSet::new(),
+            granted_permissions: [ToolPermissionClass::Read].into(),
+            max_cost: ToolCostTier::Low,
+            max_schemas: 2,
+        },
+    )
+    .unwrap();
+    assert!(bad_builtin.blocked);
+    assert!(bad_builtin.admitted.is_empty());
+
+    let mut non_object_builtins = discover_builtin_tools(Sha256Digest([0x11; 32]));
+    let read_entry = non_object_builtins
+        .entries
+        .iter_mut()
+        .find(|e| e.name == "read")
+        .unwrap();
+    read_entry.input_schema = serde_json::json!(["not", "an", "object"]);
+    read_entry.digest = read_entry.descriptor_digest();
+    let bad_schema = select_tools(
+        &non_object_builtins,
+        &ToolSelectionRequest {
+            task: "read a file".into(),
+            required_capabilities: ["fs.read".into()].into(),
+            optional_capabilities: BTreeSet::new(),
+            granted_permissions: [ToolPermissionClass::Read].into(),
+            max_cost: ToolCostTier::Low,
+            max_schemas: 2,
+        },
+    )
+    .unwrap();
+    assert!(bad_schema.blocked);
+    assert!(bad_schema.admitted.is_empty());
 }

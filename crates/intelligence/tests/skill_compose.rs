@@ -362,3 +362,82 @@ fn rejects_untrusted_root_untrusted_dependency_duplicates_model_disabled_and_toc
         ComposeError::Body(ResolveError::DigestMismatch("manual-root".into()))
     );
 }
+
+#[test]
+fn s07_case_insensitive_forbid_roles_and_missing_dependency_fail_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(project.join(".cursor/skills/role-skill")).unwrap();
+    fs::create_dir_all(project.join(".cursor/skills/broken-dep-root")).unwrap();
+    fs::write(
+        project.join(".cursor/skills/role-skill/SKILL.md"),
+        "---\nname: role-skill\ndescription: Has mixed-case role.\nroles: Verifier\nproviders: Cursor\n---\n\nBody.\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".cursor/skills/broken-dep-root/SKILL.md"),
+        "---\nname: broken-dep-root\ndescription: Depends on missing skill.\ndependencies: nonexistent-dep\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let disc = discover_skills(&SkillRoots::from_parts(Some(project), None, None)).unwrap();
+    assert!(disc.skills.iter().any(|s| s.metadata.name == "role-skill"));
+    assert!(
+        disc.skills
+            .iter()
+            .any(|s| s.metadata.name == "broken-dep-root")
+    );
+    let trust = trust_all(&disc);
+    let idx = SkillMetadataIndex::build(&disc.skills);
+    let mut loader = FilesystemBodyLoader::default();
+
+    // Case-insensitive forbid_roles blocks Verifier when "verifier" is forbidden.
+    let err = compose_skills(
+        &idx,
+        &disc.skills,
+        &trust,
+        &CompositionRequest {
+            roots: vec!["role-skill".into()],
+            constraints: CompositionConstraints {
+                forbid_roles: BTreeSet::from(["verifier".into()]),
+                ..CompositionConstraints::default()
+            },
+        },
+        &mut loader,
+    )
+    .unwrap_err();
+    assert_eq!(err, ComposeError::Empty);
+
+    // Case-insensitive required_providers matches "Cursor" with "cursor".
+    let ok = compose_skills(
+        &idx,
+        &disc.skills,
+        &trust,
+        &CompositionRequest {
+            roots: vec!["role-skill".into()],
+            constraints: CompositionConstraints {
+                required_providers: BTreeSet::from(["cursor".into()]),
+                ..CompositionConstraints::default()
+            },
+        },
+        &mut loader,
+    )
+    .unwrap();
+    assert_eq!(ok.skills[0].name, "role-skill");
+
+    // Missing dependency fails closed (prunes root / errors rather than silently omitting dep).
+    let dep_err = compose_skills(
+        &idx,
+        &disc.skills,
+        &trust,
+        &CompositionRequest {
+            roots: vec!["broken-dep-root".into()],
+            constraints: CompositionConstraints::default(),
+        },
+        &mut loader,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        dep_err,
+        ComposeError::UnknownDependency { .. } | ComposeError::Empty
+    ));
+}

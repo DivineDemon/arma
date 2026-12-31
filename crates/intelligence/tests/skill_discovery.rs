@@ -190,3 +190,37 @@ fn rejects_symlinked_project_and_global_roots() {
     symlink(&real_skills, project.join(".cursor/skills")).unwrap();
     assert!(discover_skills(&SkillRoots::from_parts(Some(project), None, None)).is_err());
 }
+
+#[test]
+fn rejects_duplicate_disable_model_invocation_and_non_boolean_frontmatter() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(project.join(".cursor/skills/dup-flag")).unwrap();
+    fs::create_dir_all(project.join(".cursor/skills/bad-bool")).unwrap();
+    fs::write(
+        project.join(".cursor/skills/dup-flag/SKILL.md"),
+        "---\nname: dup-flag\ndescription: Duplicate flag.\ndisable-model-invocation: true\ndisable-model-invocation: false\n---\n\nBody.\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".cursor/skills/bad-bool/SKILL.md"),
+        "---\nname: bad-bool\ndescription: Invalid bool.\ndisable-model-invocation: yes\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let disc = discover_skills(&SkillRoots::from_parts(Some(project), None, None)).unwrap();
+    assert!(disc.skills.is_empty(), "invalid frontmatter must not load");
+}
+
+#[cfg(unix)]
+#[test]
+fn open_regular_file_no_symlink_rejects_fifo_without_blocking() {
+    let temp = tempfile::tempdir().unwrap();
+    let fifo = temp.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo must succeed");
+    assert!(status.success());
+    let err = arma_runtime::open_regular_file_no_symlink(&fifo).unwrap_err();
+    assert!(matches!(err, arma_runtime::SafeOpenError::NotRegularFile));
+}

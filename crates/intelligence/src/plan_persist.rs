@@ -132,7 +132,7 @@ impl TaskPlanRecord {
     ) -> Result<(), PlanPersistError> {
         let prior = self
             .history
-            .get(&amendment.supersedes)
+            .get(amendment.supersedes())
             .ok_or(PlanPersistError::UnknownVersion)?;
         validate_plan(&requirements, &acceptance, Some(prior), Some(amendment))
             .map_err(|_| PlanPersistError::Validation)?;
@@ -141,9 +141,10 @@ impl TaskPlanRecord {
         self.profile = profile.or_else(|| self.profile.clone());
         self.role_records.extend(role_records);
         self.criteria = merge_criteria(&self.criteria, &acceptance);
-        self.history
-            .supersede(PlanVersion::amended(amendment, requirements, acceptance))?;
-        self.current_version_id = amendment.version_id.clone();
+        let next = PlanVersion::amended(amendment, requirements, acceptance)
+            .map_err(|_| PlanPersistError::Validation)?;
+        self.history.supersede(next)?;
+        self.current_version_id = amendment.version_id().to_owned();
         Ok(())
     }
 

@@ -125,15 +125,15 @@ fn eliminates_self_pinning_bypass_for_unpinned_wrong_pin_and_unpinned_executable
     )
     .unwrap();
     assert!(!unpinned.promoted);
-    assert_eq!(unpinned.regression.status, RegressionStatus::Failed);
+    assert_eq!(unpinned.regression.status(), RegressionStatus::Failed);
     assert_eq!(
-        unpinned.regression.trust_state,
+        unpinned.regression.trust_state(),
         Some(SkillTrustState::Denied)
     );
     assert!(
         unpinned
             .regression
-            .trust_reasons
+            .trust_reasons()
             .contains(&TrustDenial::MissingPin)
     );
     assert!(!project.join(".cursor/skills/demo-skill").exists());
@@ -162,13 +162,13 @@ fn eliminates_self_pinning_bypass_for_unpinned_wrong_pin_and_unpinned_executable
     assert!(!wrong_pin.promoted);
     assert_eq!(wrong_pin.active_digest, Some(v1_digest));
     assert_eq!(
-        wrong_pin.regression.trust_state,
+        wrong_pin.regression.trust_state(),
         Some(SkillTrustState::Quarantined)
     );
     assert!(
         wrong_pin
             .regression
-            .trust_reasons
+            .trust_reasons()
             .contains(&TrustDenial::DigestMismatch)
     );
     assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V1"));
@@ -192,13 +192,13 @@ fn eliminates_self_pinning_bypass_for_unpinned_wrong_pin_and_unpinned_executable
     .unwrap();
     assert!(!unpinned_exec.promoted);
     assert_eq!(
-        unpinned_exec.regression.trust_state,
+        unpinned_exec.regression.trust_state(),
         Some(SkillTrustState::Quarantined)
     );
     assert!(
         unpinned_exec
             .regression
-            .trust_reasons
+            .trust_reasons()
             .contains(&TrustDenial::UnpinnedExecutable)
     );
 }
@@ -237,9 +237,9 @@ fn broken_update_fails_promotion_and_keeps_previous_usable() {
 
     assert!(!outcome.promoted);
     assert_eq!(outcome.active_digest, Some(v1_digest));
-    assert_eq!(outcome.regression.status, RegressionStatus::Failed);
+    assert_eq!(outcome.regression.status(), RegressionStatus::Failed);
     assert_eq!(
-        outcome.regression.trust_state,
+        outcome.regression.trust_state(),
         Some(SkillTrustState::Quarantined)
     );
     assert!(
@@ -306,7 +306,7 @@ fn preserves_package_provenance_license_and_sha256sums_during_staging_regression
     assert!(
         bad_license
             .regression
-            .trust_reasons
+            .trust_reasons()
             .contains(&TrustDenial::DisallowedLicense)
     );
 
@@ -331,7 +331,7 @@ fn preserves_package_provenance_license_and_sha256sums_during_staging_regression
     assert!(
         missing_sig_pin
             .regression
-            .trust_reasons
+            .trust_reasons()
             .contains(&TrustDenial::SignatureRequired)
     );
 
@@ -397,7 +397,7 @@ fn sandboxed_verification_checks_trusted_scripts_and_blocks_syntax_errors() {
     );
     assert!(
         ok.regression
-            .checks
+            .checks()
             .iter()
             .any(|c| c.name == "sandboxed_verification" && c.status == RegressionStatus::Passed)
     );
@@ -425,15 +425,15 @@ fn sandboxed_verification_checks_trusted_scripts_and_blocks_syntax_errors() {
     )
     .unwrap();
     assert!(!failed.promoted);
-    assert_eq!(failed.regression.status, RegressionStatus::Failed);
+    assert_eq!(failed.regression.status(), RegressionStatus::Failed);
     assert!(
         failed
             .regression
-            .checks
+            .checks()
             .iter()
             .any(|c| c.name == "sandboxed_verification" && c.status == RegressionStatus::Failed),
         "expected sandboxed_verification failure: {:?}",
-        failed.regression.checks
+        failed.regression.checks()
     );
 }
 
@@ -632,7 +632,7 @@ fn stage_uses_unique_atomic_ids_blocks_post_regression_toctou_and_rejects_symlin
         &policy_pinning("demo-skill", v2_digest, Some(digest_skill(&v1))),
     )
     .unwrap();
-    assert_eq!(regression.status, RegressionStatus::Passed);
+    assert_eq!(regression.status(), RegressionStatus::Passed);
     fs::write(
         staged_a.staging_dir.join("SKILL.md"),
         "---\nname: demo-skill\ndescription: Swapped after regression.\n---\n\nEVIL\n",
@@ -666,4 +666,121 @@ fn stage_uses_unique_atomic_ids_blocks_post_regression_toctou_and_rejects_symlin
             Err(SkillLifecycleError::Invalid(_))
         ));
     }
+}
+
+#[test]
+fn blocks_report_replay_supports_double_rollback_and_rejects_non_shell_scripts() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+
+    let v1 = fixtures().join("clean-v1");
+    let v2 = fixtures().join("clean-v2");
+    let v1_digest = digest_skill(&v1);
+    let v2_digest = digest_skill(&v2);
+
+    // 1. Report generated for v1 MUST be rejected when replayed against staged v2!
+    let staged_v1 = stage_skill(&project, "demo-skill", &v1).unwrap();
+    let report_v1 = regress_staged_skill(
+        &project,
+        &staged_v1,
+        &policy_pinning("demo-skill", v1_digest, None),
+    )
+    .unwrap();
+    assert_eq!(report_v1.status(), RegressionStatus::Passed);
+    let staged_v2 = stage_skill(&project, "demo-skill", &v2).unwrap();
+    assert!(matches!(
+        promote_staged_skill(&project, &staged_v2, &report_v1, 10),
+        Err(SkillLifecycleError::Invalid(_))
+    ));
+    assert!(!project.join(".cursor/skills/demo-skill").exists());
+
+    // Also JSON-deserialized SkillRegressionReport lacks in-process witness!
+    let report_json = serde_json::to_value(&report_v1).unwrap();
+    let forged_report: arma_intelligence::SkillRegressionReport =
+        serde_json::from_value(report_json).unwrap();
+    assert!(matches!(
+        promote_staged_skill(&project, &staged_v1, &forged_report, 11),
+        Err(SkillLifecycleError::Invalid(_))
+    ));
+
+    // 2. Repeated double rollback: install v1 -> install v2 -> rollback v1 -> rollback v2 -> rollback v1.
+    install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v1,
+        &policy_pinning("demo-skill", v1_digest, None),
+        100,
+    )
+    .unwrap();
+    install_or_update_skill(
+        &project,
+        "demo-skill",
+        &v2,
+        &policy_pinning("demo-skill", v2_digest, Some(v1_digest)),
+        101,
+    )
+    .unwrap();
+    let rb1 = rollback_skill(&project, "demo-skill", 102).unwrap();
+    assert!(rb1.promoted);
+    assert_eq!(rb1.active_digest, Some(v1_digest));
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V1"));
+
+    let rb2 = rollback_skill(&project, "demo-skill", 103).unwrap();
+    assert!(rb2.promoted);
+    assert_eq!(rb2.active_digest, Some(v2_digest));
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V2"));
+
+    let rb3 = rollback_skill(&project, "demo-skill", 104).unwrap();
+    assert!(rb3.promoted);
+    assert_eq!(rb3.active_digest, Some(v1_digest));
+    assert!(read(&project.join(".cursor/skills/demo-skill/SKILL.md")).contains("BODY_V1"));
+
+    // 3. Non-shell script (.py) under scripts/ fails closed in sandboxed verification!
+    let py_skill = temp.path().join("py-skill");
+    fs::create_dir_all(py_skill.join("scripts")).unwrap();
+    fs::write(
+        py_skill.join("SKILL.md"),
+        "---\nname: py-skill\ndescription: Python script skill.\n---\n\nRun helper.\n",
+    )
+    .unwrap();
+    fs::write(py_skill.join("scripts/helper.py"), "print('hi')\n").unwrap();
+    let py_digest = digest_skill(&py_skill);
+    let (_staged_py, py_out) = install_or_update_skill(
+        &project,
+        "py-skill",
+        &py_skill,
+        &policy_pinning("py-skill", py_digest, None),
+        200,
+    )
+    .unwrap();
+    assert!(!py_out.promoted);
+    assert_eq!(py_out.regression.status(), RegressionStatus::Failed);
+    assert!(
+        py_out
+            .regression
+            .checks()
+            .iter()
+            .any(|c| c.name == "sandboxed_verification" && c.status == RegressionStatus::Failed)
+    );
+
+    // 4. Unrelated outer plugin.json must NOT be picked up as enclosing package root!
+    let outer = temp.path().join("outer-pkg");
+    let nested_skill = outer.join("other/nested-skill");
+    fs::create_dir_all(&nested_skill).unwrap();
+    fs::write(
+        outer.join("plugin.json"),
+        r#"{"name":"outer-pkg","version":"1.0.0","license":"MIT","skills":"./skills/"}"#,
+    )
+    .unwrap();
+    fs::write(
+        nested_skill.join("SKILL.md"),
+        "---\nname: nested-skill\ndescription: Not inside skills dir.\n---\n\nBody.\n",
+    )
+    .unwrap();
+    let staged_nested = stage_skill(&project, "nested-skill", &nested_skill).unwrap();
+    assert!(
+        staged_nested.package_root.is_none(),
+        "unrelated outer plugin.json must not attach to skill outside declared skills_dir"
+    );
 }

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use arma_domain::Sha256Digest;
 
 use crate::{
+    skill_resolve::is_skill_trusted,
     skill_trust::{SkillTrustReport, SkillTrustState},
     skills::{DiscoveredSkill, SkillScope},
 };
@@ -174,12 +175,32 @@ impl SkillMetadataIndex {
         removed
     }
 
-    /// Refresh or insert non-duplicate entries from discovery. Stale or
-    /// duplicated names remain removed by [`Self::invalidate_stale`].
-    pub fn reconcile(&mut self, skills: &[DiscoveredSkill]) -> Vec<String> {
-        let removed = self.invalidate_stale(skills);
+    /// Refresh or insert non-duplicate entries from discovery that are
+    /// explicitly `Trusted` in `trust`. Previously indexed skills that become
+    /// stale, duplicated, or untrusted are removed.
+    pub fn reconcile(
+        &mut self,
+        skills: &[DiscoveredSkill],
+        trust: &SkillTrustReport,
+    ) -> Vec<String> {
+        let mut removed = self.invalidate_stale(skills);
+        let mut untrusted = Vec::new();
+        for (name, entry) in &self.entries {
+            if !is_skill_trusted(trust, name, entry.digest) {
+                untrusted.push(name.clone());
+            }
+        }
+        for name in untrusted {
+            self.entries.remove(&name);
+            if !removed.contains(&name) {
+                removed.push(name);
+            }
+        }
         for skill in skills {
             if self.duplicate_names.contains(&skill.metadata.name) {
+                continue;
+            }
+            if !is_skill_trusted(trust, &skill.metadata.name, skill.digest) {
                 continue;
             }
             if !self.is_fresh(&skill.metadata.name, skill.digest) {
@@ -187,6 +208,7 @@ impl SkillMetadataIndex {
                 self.entries.insert(entry.name.clone(), entry);
             }
         }
+        removed.sort();
         removed
     }
 

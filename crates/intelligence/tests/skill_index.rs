@@ -119,7 +119,20 @@ fn stale_digest_invalidates_cached_entries() {
     let first = index.get("changed-skill").unwrap().digest;
 
     let updated = original.replace("BODY_MARKER_V1", "BODY_MARKER_V2");
+    struct RestoreFile {
+        path: PathBuf,
+        original: String,
+    }
+    impl Drop for RestoreFile {
+        fn drop(&mut self) {
+            let _ = fs::write(&self.path, &self.original);
+        }
+    }
     fs::write(&skill, &updated).unwrap();
+    let _restore = RestoreFile {
+        path: skill.clone(),
+        original,
+    };
     let refreshed = discover_skills(&SkillRoots::from_parts(
         Some(root.join("project")),
         None,
@@ -139,11 +152,22 @@ fn stale_digest_invalidates_cached_entries() {
     assert!(removed.iter().any(|name| name == "changed-skill"));
     assert!(index.get("changed-skill").is_none());
 
-    let removed_again = index.reconcile(&refreshed.skills);
-    assert!(removed_again.is_empty());
+    let trust = arma_intelligence::evaluate_skill_trust(
+        &refreshed,
+        &arma_intelligence::SkillTrustPolicy {
+            pins: vec![arma_intelligence::SkillPin {
+                name: "changed-skill".into(),
+                package: None,
+                digest: second,
+            }],
+            ..arma_intelligence::SkillTrustPolicy::default()
+        },
+    );
+    let removed_again = index.reconcile(&refreshed.skills, &trust);
+    assert!(!removed_again.contains(&"changed-skill".to_owned()));
     assert!(index.is_fresh("changed-skill", second));
-
-    fs::write(&skill, original).unwrap();
+    // Unpinned sibling skills in the fixture are evicted by trust-enforcing reconcile.
+    assert!(index.get("architect").is_none());
 }
 
 #[test]
@@ -296,12 +320,17 @@ fn rejects_duplicate_skill_name_shadowing_and_enforces_disable_model_invocation(
     assert!(trusted_index.get("shadowed").is_none());
     assert!(trusted_index.duplicate_names().contains("shadowed"));
 
-    // Reconcile evicts a previously-indexed skill if a duplicate later appears.
+    // Reconcile evicts a previously-indexed skill if a duplicate later appears
+    // or if it is untrusted according to SkillTrustReport.
     let project_only = discover_skills(&SkillRoots::from_parts(Some(project), None, None)).unwrap();
     let mut live_index = SkillMetadataIndex::build(&project_only.skills);
     assert!(live_index.get("shadowed").is_some());
-    let removed = live_index.reconcile(&discovery.skills);
+    assert!(live_index.get("manual-only").is_some());
+    let removed = live_index.reconcile(&discovery.skills, &trust);
     assert!(removed.contains(&"shadowed".to_owned()));
+    assert!(removed.contains(&"manual-only".to_owned()));
     assert!(live_index.get("shadowed").is_none());
+    assert!(live_index.get("manual-only").is_none());
+    assert!(live_index.get("normal-skill").is_some());
     assert!(live_index.duplicate_names().contains("shadowed"));
 }
