@@ -38,7 +38,7 @@ jobs:
           if [ -d /Library/Developer/CommandLineTools ]; then
             sudo xcode-select -s /Library/Developer/CommandLineTools
           fi
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           # 0.20.2 is the newest release shipping prebuilt binaries for all
           # matrix targets (0.21+ only publish aarch64-apple-darwin).

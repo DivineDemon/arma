@@ -84,3 +84,24 @@ class WorkspacePolicyTest(unittest.TestCase):
         plan = (ROOT / "IMPLEMENTATION_PLAN.md").read_text()
         self.assertIn("PromptBudgetThresholds::DEFAULT", plan)
         self.assertNotIn("hard safe threshold around 90%", plan)
+
+    def test_workflow_actions_are_sha_pinned(self):
+        workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+        self.assertTrue(workflows, "expected at least one workflow file")
+        found_uses = 0
+        for workflow in workflows:
+            text = workflow.read_text()
+            for lineno, line in enumerate(text.splitlines(), 1):
+                match = re.match(r"^\s*(?:-\s*)?uses:\s*(\S+)", line)
+                if not match:
+                    continue
+                target = match.group(1)
+                if target.startswith("./"):
+                    continue
+                found_uses += 1
+                self.assertRegex(
+                    target,
+                    r"^[^@\s]+@[0-9a-f]{40}$",
+                    f"{workflow.name}:{lineno} uses unpinned action `{target}`",
+                )
+        self.assertGreater(found_uses, 0, "expected at least one external `uses:` action")
