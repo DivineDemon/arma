@@ -1229,14 +1229,21 @@ print("python-ok")
                 return Some(p);
             }
         }
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                let p = dir.join("cargo");
+                if p.is_absolute() && p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
         None
     }
 
     #[test]
     fn permits_offline_cargo_build_and_test_inside_worker_slot_with_strict_confinement() {
-        let Some(cargo_bin) = find_host_cargo() else {
-            return;
-        };
+        let cargo_bin = find_host_cargo()
+            .expect("cargo must be available on PATH; refusing to silently skip security gauntlet");
         let fixture = tempfile::tempdir().unwrap();
         let storage = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
@@ -1448,10 +1455,18 @@ mod phase_1_3_network_gauntlet {
     };
 
     pub(super) fn resolve_python3() -> Option<PathBuf> {
-        ["/usr/bin/python3", "/bin/python3"]
+        if let Some(p) = ["/usr/bin/python3", "/bin/python3"]
             .into_iter()
             .map(PathBuf::from)
             .find(|p| p.is_file())
+        {
+            return Some(p);
+        }
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("python3"))
+                .find(|p| p.is_absolute() && p.is_file())
+        })
     }
 
     pub(super) struct TestHttpServer {
@@ -1541,9 +1556,9 @@ mod phase_1_3_network_gauntlet {
     #[test]
     fn scoped_http_fetch_allows_exact_grant_and_blocks_ungranted_ports_methods_and_direct_socket_bypass()
      {
-        let Some(python3) = resolve_python3() else {
-            return;
-        };
+        let python3 = resolve_python3().expect(
+            "python3 must be available on PATH; refusing to silently skip security gauntlet",
+        );
         let fixture = Fixture::new();
         let allowed_srv = TestHttpServer::start_http("GET", "allowed-payload-from-host");
         let blocked_srv = TestHttpServer::start_http("GET", "FORBIDDEN-SECRET");
@@ -1724,9 +1739,9 @@ finally:
 
     #[test]
     fn dataclass_exfiltration_guard_and_https_connect_tunnel_end_to_end() {
-        let Some(python3) = resolve_python3() else {
-            return;
-        };
+        let python3 = resolve_python3().expect(
+            "python3 must be available on PATH; refusing to silently skip security gauntlet",
+        );
         let fixture = Fixture::new();
         let post_srv = TestHttpServer::start_http("POST", "accepted-post");
 
@@ -2023,9 +2038,9 @@ with socket.create_connection((phost, pport), timeout=3) as s:
         use arma_runtime::sandbox::linux::{LinuxDriver, probe_driver};
         use std::path::Path;
 
-        let Some(python3) = resolve_python3() else {
-            return;
-        };
+        let python3 = resolve_python3().expect(
+            "python3 must be available on PATH; refusing to silently skip security gauntlet",
+        );
         let mut drivers = Vec::new();
         if probe_driver(LinuxDriver::BuiltIn).unwrap_or(false) {
             drivers.push(LinuxDriver::BuiltIn);
@@ -2541,9 +2556,9 @@ printf '{"pong":"%s"}\n' "$mode"
 
     #[test]
     fn native_agent_scoped_network_enforces_grants_blocks_direct_bypass_and_public_send() {
-        let Some(python3) = phase_1_3_network_gauntlet::resolve_python3() else {
-            return;
-        };
+        let python3 = phase_1_3_network_gauntlet::resolve_python3().expect(
+            "python3 must be available on PATH; refusing to silently skip security gauntlet",
+        );
         let fx = NativeFixture::new();
         let allowed_get =
             phase_1_3_network_gauntlet::TestHttpServer::start_http("GET", "native-get-ok");
