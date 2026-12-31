@@ -892,3 +892,268 @@ fn read_argument_decode_error_never_echoes_a_secret_value() {
     assert!(detail.contains("line 1"), "location kept: {detail}");
     assert!(detail.len() <= 220, "bounded: {}", detail.len());
 }
+
+// ---------------------------------------------------------------------------
+// S0.5 adversarial regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_to_anchored_edit_roundtrip_on_lf_crlf_and_no_trailing_newline() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::create_dir(directory.path().join(".git")).unwrap();
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root =
+        Arc::new(ProjectRoot::discover(subject.project_id, directory.path(), vec![]).unwrap());
+    let digest = Sha256Digest([7; 32]);
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            read: vec![root.path().into()],
+            write: vec![root.path().into()],
+            tool: ["read", "anchored_edit"]
+                .map(|name| project_tools::identity(name, digest))
+                .into(),
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+    let mut registry = ToolRegistry::default();
+    project_tools::register(&mut registry, root.clone(), digest).unwrap();
+    arma_runtime::paths::edits::register(&mut registry, root, digest).unwrap();
+
+    let call = |name: &'static str, args: Value| {
+        registry
+            .invoke(
+                ToolRequest {
+                    id: ToolCallId::generate(),
+                    name,
+                    schema_version: SchemaVersion::V1,
+                    arguments: &serde_json::to_vec(&args).unwrap(),
+                },
+                ToolContext {
+                    policy: &policy,
+                    subject,
+                },
+            )
+            .unwrap()
+            .result()
+            .clone()
+    };
+
+    // 1. LF file, multi-line range
+    fs::write(directory.path().join("lf.txt"), "one\ntwo\nthree\n").unwrap();
+    let read = call(
+        "read",
+        json!({"path": "lf.txt", "start_line": 2, "end_line": 3}),
+    );
+    assert_eq!(read["lines"]["items"][0]["line_ending"], "lf");
+    assert_eq!(read["lines"]["items"][1]["line_ending"], "lf");
+    call(
+        "anchored_edit",
+        json!({
+            "path": "lf.txt",
+            "sha256": read["sha256"],
+            "start_line": 2,
+            "end_line": 3,
+            "anchor_sha256": read["range_anchor_sha256"],
+            "replacement": "TWO\nTHREE\n",
+        }),
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("lf.txt")).unwrap(),
+        "one\nTWO\nTHREE\n"
+    );
+
+    // 2. CRLF file, single-line edit using per-line anchor_sha256
+    fs::write(directory.path().join("crlf.txt"), "a\r\nb\r\nc").unwrap();
+    let read = call(
+        "read",
+        json!({"path": "crlf.txt", "start_line": 2, "end_line": 3}),
+    );
+    assert_eq!(read["lines"]["items"][0]["line_ending"], "crlf");
+    assert_eq!(read["lines"]["items"][1]["line_ending"], "none");
+    call(
+        "anchored_edit",
+        json!({
+            "path": "crlf.txt",
+            "sha256": read["sha256"],
+            "start_line": 2,
+            "end_line": 2,
+            "anchor_sha256": read["lines"]["items"][0]["anchor_sha256"],
+            "replacement": "B\r\n",
+        }),
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("crlf.txt")).unwrap(),
+        "a\r\nB\r\nc"
+    );
+
+    // 3. CRLF multi-line range ending with no trailing newline
+    let read2 = call(
+        "read",
+        json!({"path": "crlf.txt", "start_line": 2, "end_line": 3}),
+    );
+    call(
+        "anchored_edit",
+        json!({
+            "path": "crlf.txt",
+            "sha256": read2["sha256"],
+            "start_line": 2,
+            "end_line": 3,
+            "anchor_sha256": read2["range_anchor_sha256"],
+            "replacement": "BETA\r\nGAMMA",
+        }),
+    );
+    assert_eq!(
+        fs::read_to_string(directory.path().join("crlf.txt")).unwrap(),
+        "a\r\nBETA\r\nGAMMA"
+    );
+}
+
+#[test]
+fn chmod_000_gitignored_and_dir_named_gitignore_do_not_crash_walk() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Fixture::new();
+    project.write(".gitignore", "ignored.txt\nignored_dir/\n");
+    project.write("keep.txt", "visible needle\n");
+    project.write("ignored.txt", "secret\n");
+    project.write("ignored_dir/inner.txt", "secret\n");
+    project.write("sub/ok.txt", "sub needle\n");
+    // A directory named `.gitignore` inside `sub/`.
+    fs::create_dir_all(project.directory.path().join("sub/.gitignore")).unwrap();
+    // Make gitignored file and dir unreadable (mode 000).
+    let ignored_file = project.directory.path().join("ignored.txt");
+    let ignored_dir = project.directory.path().join("ignored_dir");
+    fs::set_permissions(&ignored_file, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&ignored_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let listed = project
+        .invoke("list", json!({}))
+        .expect("list must succeed");
+    let paths: Vec<String> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["path"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(paths.contains(&"keep.txt".to_owned()));
+    assert!(paths.contains(&"sub/ok.txt".to_owned()));
+    assert!(!paths.iter().any(|p| p.contains("ignored")));
+
+    let searched = project
+        .invoke("search", json!({"query": "needle"}))
+        .expect("search must succeed");
+    assert_eq!(searched["items"].as_array().unwrap().len(), 2);
+
+    // Restore permissions so TempDir cleanup succeeds on all platforms.
+    fs::set_permissions(&ignored_file, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&ignored_dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn unauthorized_read_reveals_zero_layout_and_gitignored_env_reports_excluded() {
+    let project = Fixture::new();
+    project.write(".gitignore", "ignored.log\n.env\n");
+    project.write("ignored.log", "log\n");
+    project.write(".env", "SECRET=1\n");
+
+    let digest = Sha256Digest([9; 32]);
+    let no_read = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        project.subject,
+        Grants {
+            tool: vec![project_tools::identity("read", digest)],
+            ..Grants::default()
+        },
+    )
+    .unwrap();
+
+    let err_ignored = project
+        .invoke_with_policy(&no_read, "read", json!({"path": "ignored.log"}))
+        .expect_err("unauthorized read of ignored path must fail");
+    let err_missing = project
+        .invoke_with_policy(&no_read, "read", json!({"path": "does-not-exist.txt"}))
+        .expect_err("unauthorized read of missing path must fail");
+    let (ToolError::Execution(fail_ignored), ToolError::Execution(fail_missing)) =
+        (err_ignored, err_missing)
+    else {
+        panic!("expected ToolError::Execution for unauthorized reads");
+    };
+    let msg_ignored = fail_ignored.to_string();
+    let msg_missing = fail_missing.to_string();
+    assert!(
+        !msg_ignored.to_lowercase().contains("ignored"),
+        "must not leak ignore rule: {msg_ignored}"
+    );
+    assert_eq!(
+        msg_ignored, msg_missing,
+        "unauthorized read must not differentiate ignored vs missing"
+    );
+
+    // Authorized read of gitignored `.env` must surface Excluded, not Ignored.
+    let err_env = project
+        .invoke("read", json!({"path": ".env"}))
+        .expect_err("reading .env must fail");
+    let ToolError::Execution(fail_env) = err_env else {
+        panic!("expected ToolError::Execution for .env read, got {err_env:?}");
+    };
+    let msg_env = fail_env.to_string().to_lowercase();
+    assert!(
+        msg_env.contains("protected") || msg_env.contains("excluded"),
+        "expected protected/excluded error for .env, got: {fail_env}"
+    );
+}
+
+#[test]
+fn read_rejects_file_exceeding_max_read_bytes() {
+    let project = Fixture::new();
+    let path = project.directory.path().join("huge.txt");
+    let file = fs::File::create(&path).unwrap();
+    // Sparse file exceeding MAX_READ_BYTES (16 MiB).
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    let err = project
+        .invoke("read", json!({"path": "huge.txt"}))
+        .expect_err("file over MAX_READ_BYTES must be rejected");
+    let ToolError::Execution(failure) = err else {
+        panic!("expected ToolError::Execution for oversized read, got {err:?}");
+    };
+    assert!(
+        failure.to_string().contains("byte limit"),
+        "unexpected error: {failure}"
+    );
+}
+
+#[test]
+fn search_finds_match_in_first_window_of_single_line_file_over_256kib() {
+    let project = Fixture::new();
+    let mut line = String::with_capacity(300 * 1024);
+    line.push_str("prefix UNIQUE_SINGLE_LINE_NEEDLE ");
+    line.extend(std::iter::repeat_n('x', 300 * 1024));
+    project.write("minified.js", line);
+
+    let result = project
+        .invoke("search", json!({"query": "UNIQUE_SINGLE_LINE_NEEDLE"}))
+        .expect("search must succeed");
+    assert_eq!(result["truncated"], true);
+    let items = result["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        1,
+        "match in first 256 KiB must be returned: {result}"
+    );
+    assert_eq!(items[0]["path"], "minified.js");
+    assert_eq!(items[0]["line"], 1);
+    assert!(
+        items[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("UNIQUE_SINGLE_LINE_NEEDLE")
+    );
+}

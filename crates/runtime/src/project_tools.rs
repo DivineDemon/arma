@@ -25,6 +25,7 @@ use crate::{
 };
 
 const FILE_BYTES: usize = 256 * 1024;
+const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 const SEARCH_BYTES: usize = 2 * 1024 * 1024;
 const IGNORE_BYTES: usize = 32 * 1024;
 const IGNORE_TOTAL_BYTES: usize = 512 * 1024;
@@ -101,13 +102,25 @@ struct SearchLine<'a> {
     text: Cow<'a, str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LineEnding {
+    Lf,
+    Crlf,
+    None,
+}
+
 /// One line returned by `read`. The byte offset is the absolute file offset of
-/// the first byte of the line (after the preceding newline).
+/// the first byte of the line (after the preceding newline). `anchor_sha256`
+/// covers the exact raw bytes of the line INCLUDING its line terminator
+/// (`\r\n` or `\n`, or none at EOF), matching `anchored_edit`.
 #[derive(Serialize)]
 struct ReadLine<'a> {
     line: usize,
     text: &'a str,
     byte_offset: u64,
+    anchor_sha256: Sha256Digest,
+    line_ending: LineEnding,
 }
 
 #[derive(Default, Serialize)]
@@ -120,11 +133,16 @@ enum ContentKind {
 
 /// File-level metadata is emitted exactly once at the response header. The
 /// `sha256` covers the COMPLETE file even when only a line range is returned.
+/// `range_anchor_sha256` covers the contiguous raw bytes of the returned line
+/// range (including each line's terminator), ready to pass directly to
+/// `anchored_edit`.
 #[derive(Serialize)]
 struct ReadResponse {
     kind: ContentKind,
     path: String,
     sha256: Sha256Digest,
+    /// Exact anchor digest of the returned line range, or `null` when empty/binary.
+    range_anchor_sha256: Option<Sha256Digest>,
     /// Total size of the complete file in bytes.
     bytes: u64,
     /// Total number of lines in the complete file.
@@ -179,6 +197,8 @@ pub(crate) enum InspectError {
     Query,
     #[error("start_line must be less than or equal to end_line")]
     InvalidRange,
+    #[error("file exceeds the read byte limit")]
+    TooLarge,
     #[error("could not encode inspection output")]
     Encode(#[from] serde_json::Error),
 }
@@ -200,17 +220,28 @@ impl ToolHandler for ReadTool {
         if end_line.is_some_and(|end| start_line > end) {
             return Err(InspectError::InvalidRange.into());
         }
-        // Ignore/exclusion checks run before the file is opened, so an
-        // ignored or protected path is never opened by the read tool.
+        // Authorize Effect::Read and check protected/excluded names BEFORE any
+        // ancestor `.gitignore` probe so unauthorized reads reveal zero layout
+        // and protected files (such as `.env`) report Excluded even if ignored.
+        self.0
+            .authorize_read(&path, context.policy, context.subject)?;
         let mut rules = Visibility::new(&self.0, context);
         rules.check_ancestry(&path, false)?;
         let file = self.0.open_read(&path, context.policy, context.subject)?;
+        if file.metadata().map_err(InspectError::Io)?.len() > MAX_READ_BYTES {
+            return Err(InspectError::TooLarge.into());
+        }
         let path_label = path.to_str().ok_or(PathError::InvalidPath)?.to_owned();
 
         // One streaming pass: hash the complete file and frame only the
         // requested line range. Skipped prefix bytes are never buffered.
         let scan = scan_range(file, start_line, end_line)?;
         let sha256 = Sha256Digest(scan.hasher.clone().finalize().into());
+        let range_anchor_sha256 = scan
+            .range_hasher
+            .clone()
+            .filter(|_| !scan.binary && scan.returned > 0)
+            .map(|h| Sha256Digest(h.finalize().into()));
         let total_lines = scan.line_count();
         let binary = scan.binary;
         let bytes = scan.total_bytes;
@@ -224,6 +255,7 @@ impl ToolHandler for ReadTool {
             },
             path: path_label,
             sha256,
+            range_anchor_sha256,
             bytes,
             total_lines,
             start_line,
@@ -330,9 +362,12 @@ impl Window {
             Err(_) => return None,
         };
         if self.truncated {
-            text = text
-                .rsplit_once('\n')
-                .map_or("", |(complete_lines, _)| &text[..complete_lines.len() + 1]);
+            // Keep complete lines when a newline exists inside the window;
+            // for single-line files exceeding FILE_BYTES, retain the valid
+            // UTF-8 prefix so matches in the first window are not silently dropped.
+            if let Some((complete_lines, _)) = text.rsplit_once('\n') {
+                text = &text[..complete_lines.len() + 1];
+            }
         }
         Some(text)
     }
@@ -461,6 +496,8 @@ struct RangeScan {
     start: usize,
     end: Option<usize>,
     hasher: Sha256,
+    /// Incremental digest covering raw bytes of all emitted lines (with terminators).
+    range_hasher: Option<Sha256>,
     results: Results,
     /// Absolute file offset of the first byte of the current line.
     line_start: u64,
@@ -490,6 +527,7 @@ fn scan_range(
         start,
         end,
         hasher: Sha256::new(),
+        range_hasher: None,
         results: Results::default(),
         line_start: 0,
         newlines: 0,
@@ -510,6 +548,9 @@ fn scan_range(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error.into()),
         };
+        if scan.total_bytes.saturating_add(read as u64) > MAX_READ_BYTES {
+            return Err(InspectError::TooLarge);
+        }
         scan.ingest(&chunk[..read])?;
     }
     // A final line without a trailing newline is not terminated by `\n`.
@@ -543,6 +584,7 @@ impl RangeScan {
             self.retaining = false;
             self.line_bytes.clear();
             self.results = Results::default();
+            self.range_hasher = None;
             self.returned = 0;
             self.first_offset = None;
         }
@@ -595,8 +637,15 @@ impl RangeScan {
         let number = self.newlines + 1;
         let offset = self.line_start;
         let mut buffer = std::mem::take(&mut self.line_bytes);
-        let stripped = terminated.then(|| buffer.strip_suffix(b"\r")).flatten();
-        let content = stripped.unwrap_or(buffer.as_slice());
+        let (content, line_ending) = if terminated {
+            if let Some(stripped) = buffer.strip_suffix(b"\r") {
+                (stripped, LineEnding::Crlf)
+            } else {
+                (buffer.as_slice(), LineEnding::Lf)
+            }
+        } else {
+            (buffer.as_slice(), LineEnding::None)
+        };
 
         if content.len() > OUTPUT_BYTES {
             buffer.clear();
@@ -609,14 +658,27 @@ impl RangeScan {
 
         match std::str::from_utf8(content) {
             Ok(text) => {
+                let mut line_hasher = Sha256::new();
+                line_hasher.update(&buffer);
+                if terminated {
+                    line_hasher.update(b"\n");
+                }
+                let anchor_sha256 = Sha256Digest(line_hasher.finalize().into());
                 let pushed = self.results.push(ReadLine {
                     line: number,
                     text,
                     byte_offset: offset,
+                    anchor_sha256,
+                    line_ending,
                 })?;
                 if pushed {
                     if self.first_offset.is_none() {
                         self.first_offset = Some(offset);
+                    }
+                    let range_hasher = self.range_hasher.get_or_insert_with(Sha256::new);
+                    range_hasher.update(&buffer);
+                    if terminated {
+                        range_hasher.update(b"\n");
                     }
                     self.returned += 1;
                 } else {
@@ -631,6 +693,7 @@ impl RangeScan {
                 self.collecting = false;
                 self.retaining = false;
                 self.results = Results::default();
+                self.range_hasher = None;
                 self.returned = 0;
                 self.first_offset = None;
             }
@@ -783,10 +846,18 @@ impl<'a> Visibility<'a> {
                 let Some(kind) = resolved else { continue };
                 let path = current.join(name);
                 let is_dir = kind == FileType::Directory;
+                // Check exclusions and `.gitignore` BEFORE opening any entry so
+                // ignored/excluded chmod-000 entries never abort the walk, and
+                // avoid double-opening directories (we only verify authorization
+                // + confinement here and open `Dir` once when popped).
+                if self.root.is_excluded_or_protected(&path) || self.ignored(&path, is_dir)? {
+                    continue;
+                }
                 let file = match kind {
                     FileType::Directory => self
                         .root
-                        .read_directory(&path, self.context.policy, self.context.subject)
+                        .authorize_read(&path, self.context.policy, self.context.subject)
+                        .and_then(|()| self.root.check_directory_path(&path))
                         .map(|_| None),
                     FileType::RegularFile => self
                         .root
@@ -799,9 +870,6 @@ impl<'a> Visibility<'a> {
                     Err(error) if unavailable(&error) => continue,
                     Err(error) => return Err(error.into()),
                 };
-                if self.ignored(&path, is_dir)? {
-                    continue;
-                }
                 let Some(label) = path.to_str() else { continue };
                 if !visit(label, file)? {
                     return Ok(false);

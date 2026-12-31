@@ -734,8 +734,12 @@ fn splice_anchored(
     if start_line > end_line {
         return Err(EditError::InvalidRange);
     }
-    // Text-oriented operation: reject binary bases instead of splicing bytes
-    // at line offsets that have no textual meaning.
+    // Text-oriented operation: reject binary (non-UTF-8 or NUL-bearing) bases
+    // and NUL-bearing replacements instead of splicing bytes at line offsets
+    // that have no textual meaning.
+    if base.contains(&0) || replacement.as_bytes().contains(&0) {
+        return Err(EditError::InvalidRange);
+    }
     let text = std::str::from_utf8(base).map_err(|_| EditError::InvalidRange)?;
 
     let spans = line_spans(base);
@@ -861,35 +865,14 @@ const LOCK_FILE_SUFFIX: &str = ".lock";
 
 static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
-/// Stable absolute key for a project-relative target. The root is canonical and
-/// the relative path is normalized, but the leaf may not exist yet, so resolve
-/// the deepest existing ancestor before joining the missing tail.
+/// Stable Unicode-folded key for a project-relative target. Derived directly
+/// from the canonical project root and the Unicode-folded path components
+/// WITHOUT following symlinks (`canonicalize_deepest` would follow a symlinked
+/// leaf into its target and split macOS APFS case/NFC aliases).
 fn path_lock_key(root: &Path, relative: &Path) -> PathBuf {
-    canonicalize_deepest(&root.join(relative))
-}
-
-/// Canonicalize `path` when possible; for a not-yet-created leaf, canonicalize
-/// the deepest existing ancestor and re-append the missing components.
-fn canonicalize_deepest(path: &Path) -> PathBuf {
-    if let Ok(canonical) = path.canonicalize() {
-        return canonical;
-    }
-    let mut missing: Vec<OsString> = Vec::new();
-    let mut current = path.to_path_buf();
-    loop {
-        if let Ok(canonical) = current.canonicalize() {
-            let mut key = canonical;
-            for component in missing.iter().rev() {
-                key.push(component);
-            }
-            return key;
-        }
-        let (Some(name), Some(parent)) = (current.file_name(), current.parent()) else {
-            return path.to_path_buf();
-        };
-        missing.push(name.to_owned());
-        current = parent.to_path_buf();
-    }
+    use std::os::unix::ffi::OsStringExt;
+    let joined = root.join(relative);
+    PathBuf::from(OsString::from_vec(fold_absolute_path_key(&joined)))
 }
 
 /// Location of the cross-process lock file for an absolute target path.
@@ -897,17 +880,23 @@ fn canonicalize_deepest(path: &Path) -> PathBuf {
 /// Exposed for tests and diagnostics; the file lives in the per-user OS temp
 /// lock directory, never inside the project.
 pub fn path_write_lock_file(target: &Path) -> PathBuf {
-    lock_file_for_key(&canonicalize_deepest(target))
+    use std::os::unix::ffi::OsStringExt;
+    let key = PathBuf::from(OsString::from_vec(fold_absolute_path_key(target)));
+    lock_file_for_key(&key)
 }
 
-fn lock_file_for_key(key: &Path) -> PathBuf {
+fn lock_file_name_for_key(key: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(key.as_os_str().as_encoded_bytes());
     let digest = hasher.finalize();
-    lock_directory_path().join(format!(
+    format!(
         "{LOCK_FILE_PREFIX}{}{LOCK_FILE_SUFFIX}",
         encode_hex(&digest)
-    ))
+    )
+}
+
+fn lock_file_for_key(key: &Path) -> PathBuf {
+    lock_directory_path().join(lock_file_name_for_key(key))
 }
 
 fn lock_directory_path() -> PathBuf {
@@ -932,43 +921,48 @@ fn encode_hex(bytes: &[u8]) -> String {
     encoded
 }
 
-fn ensure_lock_directory() -> Result<PathBuf, EditError> {
+fn ensure_lock_directory() -> Result<OwnedFd, EditError> {
+    use std::os::unix::fs::DirBuilderExt;
+
     let directory = lock_directory_path();
-    match std::fs::create_dir(&directory) {
-        Ok(()) => {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-        }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(LOCK_DIR_MODE);
+    match builder.create(&directory) {
+        Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(EditError::Io(error)),
     }
-    validate_lock_directory(&directory)?;
-    Ok(directory)
+    open_and_validate_lock_directory(&directory)
 }
 
-/// Reject a lock directory that is a symlink or that is not owned by the
-/// active user with private permissions.
-fn validate_lock_directory(directory: &Path) -> Result<(), EditError> {
-    let meta = std::fs::symlink_metadata(directory)?;
-    if !meta.is_dir() {
+fn open_and_validate_lock_directory(directory: &Path) -> Result<OwnedFd, EditError> {
+    let dir_fd = unix::open(
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| {
+        if error == Errno::LOOP {
+            lock_path_invalid("lock directory must not be a symlink")
+        } else {
+            EditError::Path(os_error(error))
+        }
+    })?;
+    let stat = unix::fstat(&dir_fd).map_err(os_error)?;
+    if file_type(&stat) != FileType::Directory {
         return Err(lock_path_invalid("lock directory is not a directory"));
     }
-    verify_lock_owner_and_mode(&meta, "lock directory", LOCK_DIR_MODE)?;
-    Ok(())
+    verify_lock_stat(&stat, "lock directory", LOCK_DIR_MODE)?;
+    Ok(dir_fd)
 }
 
-fn verify_lock_owner_and_mode(
-    meta: &std::fs::Metadata,
-    label: &str,
-    expected_mode: u32,
-) -> Result<(), EditError> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    if meta.uid() != current_uid() {
+fn verify_lock_stat(stat: &Stat, label: &str, expected_mode: u32) -> Result<(), EditError> {
+    if stat.st_uid != current_uid() {
         return Err(lock_path_invalid(&format!(
             "{label} is not owned by the active user"
         )));
     }
-    if (meta.permissions().mode() & 0o777) != expected_mode {
+    if (u32::from(stat.st_mode) & 0o777) != expected_mode {
         return Err(lock_path_invalid(&format!(
             "{label} must have mode {expected_mode:o}"
         )));
@@ -980,45 +974,42 @@ fn lock_path_invalid(reason: &str) -> EditError {
     EditError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, reason))
 }
 
-/// Open (creating if needed) and exclusively flock the per-path lock file.
-/// The returned [`File`] owns the flock and releases it when dropped.
+/// Open (creating if needed) and exclusively flock the per-path lock file via
+/// `openat(dir_fd, ..., O_NOFOLLOW | O_CLOEXEC)`. The returned [`File`] owns
+/// the flock and releases it when dropped.
 fn acquire_process_lock(key: &Path) -> Result<File, EditError> {
-    ensure_lock_directory()?;
-    let lock_file = lock_file_for_key(key);
-    let file = open_lock_file(&lock_file)?;
+    let dir_fd = ensure_lock_directory()?;
+    let name = lock_file_name_for_key(key);
+    let file = open_lock_file(&dir_fd, &name)?;
     unix::flock(&file, unix::FlockOperation::LockExclusive).map_err(os_error)?;
     Ok(file)
 }
 
-/// Open the lock file without following a symlink (`O_NOFOLLOW|O_CLOEXEC`)
-/// and only accept a regular file owned by the active user with mode 0600.
-fn open_lock_file(path: &Path) -> Result<File, EditError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut options = std::fs::OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600);
-    options.custom_flags(open_no_follow_flags());
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(lock_path_invalid("lock file is not a regular file"));
+/// Open the lock file inside `dir_fd` without following a symlink
+/// (`O_NOFOLLOW | O_CLOEXEC`) and only accept a singly linked regular file
+/// owned by the active user with mode 0600.
+fn open_lock_file(dir_fd: &OwnedFd, file_name: &str) -> Result<File, EditError> {
+    let fd = unix::openat(
+        dir_fd,
+        file_name,
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|error| {
+        if error == Errno::LOOP {
+            lock_path_invalid("lock file must not be a symlink")
+        } else {
+            EditError::Path(os_error(error))
+        }
+    })?;
+    let stat = unix::fstat(&fd).map_err(os_error)?;
+    if file_type(&stat) != FileType::RegularFile || stat.st_nlink != 1 {
+        return Err(lock_path_invalid(
+            "lock file must be a singly linked regular file",
+        ));
     }
-    verify_lock_owner_and_mode(&meta, "lock file", LOCK_FILE_MODE)?;
-    Ok(file)
-}
-
-#[cfg(target_os = "linux")]
-fn open_no_follow_flags() -> i32 {
-    libc::O_NOFOLLOW | libc::O_CLOEXEC
-}
-
-#[cfg(target_os = "macos")]
-fn open_no_follow_flags() -> i32 {
-    0x100 | 0x1000000 // O_NOFOLLOW | O_CLOEXEC
+    verify_lock_stat(&stat, "lock file", LOCK_FILE_MODE)?;
+    Ok(File::from(fd))
 }
 
 /// Return the in-process mutex for a key, keeping the map bounded.
@@ -1360,7 +1351,7 @@ mod lock_tests {
         let outer = tempfile::tempdir().unwrap();
         let link = outer.path().join("link");
         symlink(outer.path(), &link).unwrap();
-        assert!(validate_lock_directory(&link).is_err());
+        assert!(open_and_validate_lock_directory(&link).is_err());
     }
 
     #[test]
@@ -1369,7 +1360,7 @@ mod lock_tests {
         let path = parent.path().join("locks");
         std::fs::create_dir(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(validate_lock_directory(&path).is_err());
+        assert!(open_and_validate_lock_directory(&path).is_err());
     }
 
     #[test]
@@ -1378,27 +1369,31 @@ mod lock_tests {
         let path = parent.path().join("locks");
         std::fs::create_dir(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(validate_lock_directory(&path).is_ok());
+        assert!(open_and_validate_lock_directory(&path).is_ok());
     }
 
     #[test]
     fn open_lock_file_rejects_symlink() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir_fd = open_and_validate_lock_directory(dir.path()).unwrap();
         let target = dir.path().join("target");
         std::fs::write(&target, b"target").unwrap();
         // A private-mode decoy: only a symlink-rejecting open can fail here.
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
         let link = dir.path().join("lock");
         symlink(&target, &link).unwrap();
-        assert!(open_lock_file(&link).is_err());
+        assert!(open_lock_file(&dir_fd, "lock").is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"target");
     }
 
     #[test]
     fn open_lock_file_creates_private_regular_file() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir_fd = open_and_validate_lock_directory(dir.path()).unwrap();
         let path = dir.path().join("lock");
-        let _file = open_lock_file(&path).unwrap();
+        let _file = open_lock_file(&dir_fd, "lock").unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);

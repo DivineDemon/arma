@@ -276,8 +276,8 @@ fn same_path_writes_block_on_held_lock_but_unrelated_paths_do_not() {
     fs::write(dir.join("same"), b"same-base").unwrap();
     fs::write(dir.join("other"), b"other-base").unwrap();
 
-    let same_lock = edits::path_write_lock_file(&dir.join("same"));
-    let other_lock = edits::path_write_lock_file(&dir.join("other"));
+    let same_lock = edits::path_write_lock_file(&fixture.root.path().join("same"));
+    let other_lock = edits::path_write_lock_file(&fixture.root.path().join("other"));
     assert_ne!(same_lock, other_lock);
     // Lock artifacts live outside the project tree.
     assert!(!same_lock.starts_with(dir));
@@ -432,7 +432,7 @@ fn patch_utf8_boundary_matrix_matches_reference_splice() {
 fn lock_directory_is_per_user() {
     let fixture = fixture();
     let target = Path::new("locked.txt");
-    let lock = edits::path_write_lock_file(&fixture.directory.join(target));
+    let lock = edits::path_write_lock_file(&fixture.root.path().join(target));
     let lock_dir = lock.parent().unwrap();
     let dir_name = lock_dir.file_name().unwrap().to_string_lossy().into_owned();
     assert!(
@@ -442,11 +442,75 @@ fn lock_directory_is_per_user() {
 }
 
 #[test]
+fn lock_keys_fold_unicode_aliases_and_do_not_follow_symlinks() {
+    let fixture = fixture();
+    let root = fixture.root.path();
+    let target = root.join("target.txt");
+    fs::write(&target, b"hello\n").unwrap();
+    let link = root.join("link.txt");
+    symlink("target.txt", &link).unwrap();
+
+    // Symlinked path must lock the link path itself, not follow to target.
+    assert_ne!(
+        edits::path_write_lock_file(&link),
+        edits::path_write_lock_file(&target)
+    );
+
+    // APFS case and NFC/NFD aliases must share one lock file.
+    let nfc_mixed = root.join("Src/Caf\u{00e9}.rs");
+    let nfd_lower = root.join("src/cafe\u{0301}.rs");
+    assert_eq!(
+        edits::path_write_lock_file(&nfc_mixed),
+        edits::path_write_lock_file(&nfd_lower)
+    );
+}
+
+#[test]
+fn anchored_edit_rejects_nul_bytes_in_base_or_replacement() {
+    let fixture = fixture();
+    let path = Path::new("nul-test.txt");
+    let text = b"alpha\nbeta\n";
+    fs::write(fixture.directory.join(path), text).unwrap();
+
+    let err = fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(text),
+            nz(1),
+            nz(1),
+            hash(b"alpha\n"),
+            "alpha\0bad\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap_err();
+    assert!(matches!(err, edits::EditError::InvalidRange));
+
+    let binary = b"alpha\0beta\n";
+    fs::write(fixture.directory.join(path), binary).unwrap();
+    let err = fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(binary),
+            nz(1),
+            nz(1),
+            hash(binary),
+            "clean\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap_err();
+    assert!(matches!(err, edits::EditError::InvalidRange));
+}
+
+#[test]
 fn lock_file_symlink_is_rejected() {
     let fixture = fixture();
     let target = Path::new("b.txt");
     // Compute the lock path for the target without creating anything.
-    let lock = edits::path_write_lock_file(&fixture.directory.join(target));
+    let lock = edits::path_write_lock_file(&fixture.root.path().join(target));
     let lock_dir = lock.parent().unwrap();
     fs::create_dir_all(lock_dir).unwrap();
     // Replace the (not yet existing) lock file with a symlink to a decoy.
@@ -1063,7 +1127,7 @@ fn anchored_edit_blocks_behind_the_path_lock_then_commits() {
     let base = b"a\nb\n";
     fs::write(dir.join(path), base).unwrap();
 
-    let lock = edits::path_write_lock_file(&dir.join(path));
+    let lock = edits::path_write_lock_file(&fixture.root.path().join(path));
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     let held = fs::OpenOptions::new()
         .read(true)

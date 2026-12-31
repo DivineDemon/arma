@@ -375,7 +375,7 @@ impl ProjectRoot {
         let parent = self.check_directory_path(directory)?;
         match entry(&parent, OsStr::new(".gitignore"))? {
             None => Ok(None),
-            Some(marker) if file_type(&marker) == FileType::Symlink => Ok(None),
+            Some(marker) if file_type(&marker) != FileType::RegularFile => Ok(None),
             Some(_) => self
                 .open_read(&directory.join(".gitignore"), policy, subject)
                 .map(Some),
@@ -484,6 +484,19 @@ impl ProjectRoot {
         Ok(())
     }
 
+    pub(crate) fn authorize_read(
+        &self,
+        path: &Path,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<(), PathError> {
+        self.authorize(path, policy, subject, |p| Effect::Read(p))
+    }
+
+    pub(crate) fn is_excluded_or_protected(&self, path: &Path) -> bool {
+        self.check_exclusions(path).is_err()
+    }
+
     fn authorize(
         &self,
         path: &Path,
@@ -512,7 +525,7 @@ impl ProjectRoot {
         self.check_directory_path(path.parent().ok_or(PathError::InvalidPath)?)
     }
 
-    fn check_directory_path(&self, parent: &Path) -> Result<OwnedFd, PathError> {
+    pub(crate) fn check_directory_path(&self, parent: &Path) -> Result<OwnedFd, PathError> {
         self.verify_root()?;
         let mut directory = self.directory.try_clone()?;
         let mut prefix = PathBuf::new();
@@ -613,7 +626,7 @@ fn fold_str_nfc_lower(text: &str, out: &mut Vec<u8>) {
     out.extend_from_slice(final_nfc.as_bytes());
 }
 
-fn fold_component(name: &OsStr) -> Vec<u8> {
+pub(super) fn fold_component(name: &OsStr) -> Vec<u8> {
     let bytes = name.as_encoded_bytes();
     if let Ok(text) = std::str::from_utf8(bytes) {
         let mut out = Vec::with_capacity(bytes.len());
@@ -650,6 +663,20 @@ fn fold_path_components(path: &Path) -> Vec<Vec<u8>> {
     path.components()
         .map(|comp| fold_component(comp.as_os_str()))
         .collect()
+}
+
+/// Build a canonical, Unicode-folded byte key for an absolute path WITHOUT
+/// following symlinks on the leaf or non-canonical path segments.
+pub(super) fn fold_absolute_path_key(path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    for comp in path.components() {
+        out.push(0);
+        match comp {
+            Component::Normal(name) => out.extend_from_slice(&fold_component(name)),
+            other => out.extend_from_slice(other.as_os_str().as_encoded_bytes()),
+        }
+    }
+    out
 }
 
 fn protected_name(name: &OsStr) -> bool {
