@@ -1,0 +1,6 @@
+name = "arma_proofs"
+version = "0.1.0"
+defaultTargets = ["ArmaProofs"]
+
+[[lean_lib]]
+name = "ArmaProofs"

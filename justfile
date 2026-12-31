@@ -34,7 +34,13 @@ features:
 test:
     {{cargo_env}} {{cargo}} test --workspace --all-features --locked
 
-proofs:
+tla:
+    python3 -B scripts/run_tla.py
+
+lean:
+    python3 -B scripts/run_lean.py
+
+proofs: tla lean
     python3 -B -m unittest discover -s tests -v
     python3 -B tests/benchmarks/foundation.py --sample
 

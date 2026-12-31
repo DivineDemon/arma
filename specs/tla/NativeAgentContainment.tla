@@ -1,25 +1,18 @@
 ---- MODULE NativeAgentContainment ----
 EXTENDS Naturals, FiniteSets
 
-\* Exhaustive safety model for Phase 1.4 Native Agent OS Containment
-\* (Codex, OpenCode, Antigravity) across Linux BuiltIn/Bubblewrap and macOS Seatbelt.
-\*
-\* Models:
-\* 1. Live OS native-containment backend verification (`require_native_execution`)
-\* 2. Capability-based runtime proof (`NativeContainment`) minted ONLY by
-\*    `sandbox::spawn_native_agent`
-\* 3. Disjointness invariants (`account_home` vs `workspace`, executable outside workspace)
-\* 4. Exact-match verification of `(agent, workspace, account_home, workspace_access)`
-\* 5. Process & sandbox-guard RAII drop ordering (`processAlive => guardAlive`)
-\* 6. Confined descendant file/network access (`.git`/`.arma`/`.env`/other-account/external
-\*    always blocked; workspace writes strictly match `WorkspaceWrite`; network strictly
-\*    follows `PermissionPolicy` + `DataClass::ProjectPrivate` when workspace is exposed).
+(*
+ * Formal state-machine model for Native Agent OS Containment (S0.4 + S0.6).
+ *
+ * Updates:
+ *   - `DropGuardAttempt` may fire while `processAlive = TRUE`; guard ownership
+ *     transfers to the bounded reaper so `guardAlive` stays TRUE until `processAlive = FALSE`.
+ *   - Workspace-attached native agents expose project files (`hasProjectFiles = TRUE`),
+ *     so BOTH `SendPublic` AND `FetchPublic` CONNECT tunnels are rejected fail-closed.
+ *   - Fairness conjoined with real non-vacuous termination liveness.
+ *)
 
-CONSTANTS
-    Agents,             \* {"Codex", "OpenCode", "Antigravity"}
-    AccessModes,        \* {"ReadOnly", "WorkspaceWrite"}
-    Backends,           \* {"LinuxBuiltIn", "LinuxBubblewrap", "MacOsSeatbelt", "Unsupported"}
-    NetworkModes        \* {"Offline", "EmptyGrant", "SendPublic", "SendPrivate", "FetchPublic"}
+CONSTANTS Agents, AccessModes, Backends, NetworkModes
 
 VARIABLES
     backend,
@@ -34,31 +27,42 @@ VARIABLES
     envClean,
     netMode,
     usedConfinedLauncher,
-    phase,              \* "Init" | "Launched" | "Dispatched" | "Terminated" | "Rejected"
+    phase,
     processAlive,
     guardAlive,
+    dropRequested,
     proofMinted,
     proofAgent,
-    proofAccess,
-    proofNetScoped
+    proofAccess
 
-vars == <<
-    backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
-    sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
-    envClean, netMode, usedConfinedLauncher, phase, processAlive, guardAlive,
-    proofMinted, proofAgent, proofAccess, proofNetScoped
->>
+vars == <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+          sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+          envClean, netMode, usedConfinedLauncher, phase, processAlive,
+          guardAlive, dropRequested, proofMinted, proofAgent, proofAccess>>
 
 BackendVerified(b) == b \in {"LinuxBuiltIn", "LinuxBubblewrap", "MacOsSeatbelt"}
+NetworkAllowed(m) == m \in {"Offline", "SendPrivate"}
 
-\* For a native agent, workspace files are always exposed (`has_project_files = TRUE`),
-\* so `SendPublic` is never usable; only `SendPrivate` or `FetchPublic` admits network.
-NetworkAllowed(m) ==
-    CASE m = "Offline"     -> TRUE
-      [] m = "EmptyGrant"  -> FALSE
-      [] m = "SendPublic"  -> FALSE
-      [] m = "SendPrivate" -> TRUE
-      [] m = "FetchPublic" -> TRUE
+TypeOK ==
+    /\ backend \in Backends
+    /\ launchAgent \in Agents
+    /\ launchAccess \in AccessModes
+    /\ adapterAgent \in Agents
+    /\ adapterAccess \in AccessModes
+    /\ sameWorkspace \in BOOLEAN
+    /\ sameAccountHome \in BOOLEAN
+    /\ disjointPaths \in BOOLEAN
+    /\ exeOutsideWorkspace \in BOOLEAN
+    /\ envClean \in BOOLEAN
+    /\ netMode \in NetworkModes
+    /\ usedConfinedLauncher \in BOOLEAN
+    /\ phase \in {"Init", "Launched", "Dispatched", "Terminated", "Rejected"}
+    /\ processAlive \in BOOLEAN
+    /\ guardAlive \in BOOLEAN
+    /\ dropRequested \in BOOLEAN
+    /\ proofMinted \in BOOLEAN
+    /\ proofAgent \in (Agents \cup {"None"})
+    /\ proofAccess \in (AccessModes \cup {"None"})
 
 Init ==
     /\ backend \in Backends
@@ -76,156 +80,126 @@ Init ==
     /\ phase = "Init"
     /\ processAlive = FALSE
     /\ guardAlive = FALSE
+    /\ dropRequested = FALSE
     /\ proofMinted = FALSE
     /\ proofAgent = "None"
     /\ proofAccess = "None"
-    /\ proofNetScoped = FALSE
 
-\* Step 1a: Attempt to launch via `sandbox::spawn_native_agent`.
 LaunchConfined ==
     /\ phase = "Init"
-    /\ usedConfinedLauncher = TRUE
-    /\ IF /\ BackendVerified(backend)
-          /\ disjointPaths
-          /\ exeOutsideWorkspace
-          /\ envClean
-          /\ NetworkAllowed(netMode)
-       THEN
-          /\ phase' = "Launched"
-          /\ processAlive' = TRUE
-          /\ guardAlive' = TRUE
-          /\ proofMinted' = TRUE
-          /\ proofAgent' = launchAgent
-          /\ proofAccess' = launchAccess
-          /\ proofNetScoped' = (netMode # "Offline")
-       ELSE
-          /\ phase' = "Rejected"
-          /\ UNCHANGED <<processAlive, guardAlive, proofMinted, proofAgent, proofAccess, proofNetScoped>>
-    /\ UNCHANGED <<
-        backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
-        sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
-        envClean, netMode, usedConfinedLauncher
-       >>
+    /\ usedConfinedLauncher
+    /\ IF BackendVerified(backend) /\ disjointPaths /\ exeOutsideWorkspace /\ envClean /\ NetworkAllowed(netMode)
+       THEN /\ phase' = "Launched"
+            /\ processAlive' = TRUE
+            /\ guardAlive' = TRUE
+            /\ proofMinted' = TRUE
+            /\ proofAgent' = launchAgent
+            /\ proofAccess' = launchAccess
+       ELSE /\ phase' = "Rejected"
+            /\ UNCHANGED <<processAlive, guardAlive, proofMinted, proofAgent, proofAccess>>
+    /\ UNCHANGED <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+                   sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+                   envClean, netMode, usedConfinedLauncher, dropRequested>>
 
-\* Step 1b: Caller opens an unconfined raw connection (e.g., `CodexAccountConnection::connect`
-\* or `OpenCodeClient::connect`) without calling `spawn_native_agent`.
 LaunchUnconfined ==
     /\ phase = "Init"
-    /\ usedConfinedLauncher = FALSE
+    /\ ~usedConfinedLauncher
     /\ phase' = "Launched"
     /\ processAlive' = TRUE
     /\ guardAlive' = FALSE
     /\ proofMinted' = FALSE
     /\ proofAgent' = "None"
     /\ proofAccess' = "None"
-    /\ proofNetScoped' = FALSE
-    /\ UNCHANGED <<
-        backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
-        sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
-        envClean, netMode, usedConfinedLauncher
-       >>
+    /\ UNCHANGED <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+                   sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+                   envClean, netMode, usedConfinedLauncher, dropRequested>>
 
-\* Step 2: Adapter calls `require_execution()` before any session/turn RPC.
-DispatchSessionOrTurn ==
+Dispatch ==
     /\ phase = "Launched"
-    /\ processAlive = TRUE
-    /\ IF /\ BackendVerified(backend)
-          /\ proofMinted = TRUE
-          /\ proofAgent = adapterAgent
-          /\ proofAccess = adapterAccess
-          /\ sameWorkspace = TRUE
-          /\ sameAccountHome = TRUE
-       THEN
-          /\ phase' = "Dispatched"
-       ELSE
-          /\ phase' = "Rejected"
-    /\ UNCHANGED <<
-        backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
-        sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
-        envClean, netMode, usedConfinedLauncher, processAlive, guardAlive,
-        proofMinted, proofAgent, proofAccess, proofNetScoped
-       >>
+    /\ processAlive
+    /\ ~dropRequested
+    /\ phase' = IF BackendVerified(backend) /\ proofMinted /\ proofAgent = adapterAgent
+                   /\ proofAccess = adapterAccess /\ sameWorkspace /\ sameAccountHome
+                THEN "Dispatched"
+                ELSE "Rejected"
+    /\ UNCHANGED <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+                   sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+                   envClean, netMode, usedConfinedLauncher, processAlive, guardAlive,
+                   dropRequested, proofMinted, proofAgent, proofAccess>>
 
-\* Step 3: ProcessGroup terminates and reaps the child BEFORE NativeLaunchGuard drops.
+\* Drop while child is still alive moves guard ownership to bounded reaper (stays TRUE).
+DropEarly ==
+    /\ phase \in {"Launched", "Dispatched"}
+    /\ processAlive
+    /\ ~dropRequested
+    /\ dropRequested' = TRUE
+    /\ UNCHANGED <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+                   sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+                   envClean, netMode, usedConfinedLauncher, phase, processAlive, guardAlive,
+                   proofMinted, proofAgent, proofAccess>>
+
 TerminateProcess ==
     /\ phase \in {"Launched", "Dispatched", "Rejected"}
-    /\ processAlive = TRUE
+    /\ processAlive
     /\ processAlive' = FALSE
     /\ phase' = IF phase = "Rejected" THEN "Rejected" ELSE "Terminated"
-    /\ UNCHANGED <<
-        backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
-        sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
-        envClean, netMode, usedConfinedLauncher, guardAlive,
-        proofMinted, proofAgent, proofAccess, proofNetScoped
-       >>
+    /\ UNCHANGED <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+                   sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+                   envClean, netMode, usedConfinedLauncher, guardAlive, dropRequested,
+                   proofMinted, proofAgent, proofAccess>>
 
-\* Step 4: NativeLaunchGuard drops only after `processAlive = FALSE`.
-DropGuard ==
-    /\ processAlive = FALSE
-    /\ guardAlive = TRUE
+ReleaseGuardAfterReap ==
+    /\ ~processAlive
+    /\ guardAlive
     /\ guardAlive' = FALSE
-    /\ UNCHANGED <<
-        backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
-        sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
-        envClean, netMode, usedConfinedLauncher, phase, processAlive,
-        proofMinted, proofAgent, proofAccess, proofNetScoped
-       >>
+    /\ UNCHANGED <<backend, launchAgent, launchAccess, adapterAgent, adapterAccess,
+                   sameWorkspace, sameAccountHome, disjointPaths, exeOutsideWorkspace,
+                   envClean, netMode, usedConfinedLauncher, phase, processAlive, dropRequested,
+                   proofMinted, proofAgent, proofAccess>>
 
-Done ==
-    /\ (phase = "Rejected" \/ phase = "Terminated")
-    /\ processAlive = FALSE
-    /\ guardAlive = FALSE
+Stutter ==
+    /\ phase \in {"Rejected", "Terminated"}
+    /\ ~processAlive
+    /\ ~guardAlive
     /\ UNCHANGED vars
 
 Next ==
     \/ LaunchConfined
     \/ LaunchUnconfined
-    \/ DispatchSessionOrTurn
+    \/ Dispatch
+    \/ DropEarly
     \/ TerminateProcess
-    \/ DropGuard
-    \/ Done
+    \/ ReleaseGuardAfterReap
+    \/ Stutter
 
-Spec == Init /\ [][Next]_vars
+Fairness ==
+    /\ WF_vars(LaunchConfined \/ LaunchUnconfined)
+    /\ WF_vars(TerminateProcess)
+    /\ WF_vars(ReleaseGuardAfterReap)
 
-\* ======================= SAFETY INVARIANTS =======================
+Spec == Init /\ [][Next]_vars /\ Fairness
 
-\* 1. No session or turn RPC can EVER dispatch unless backed by a verified OS
-\*    sandbox, a runtime-minted proof, disjoint paths, clean env, valid network
-\*    policy, and exact matching agent/workspace/account-home/write-access.
 NoUnconfinedNativeDispatch ==
     (phase = "Dispatched") =>
         /\ BackendVerified(backend)
-        /\ usedConfinedLauncher = TRUE
-        /\ proofMinted = TRUE
-        /\ guardAlive = TRUE
-        /\ disjointPaths = TRUE
-        /\ exeOutsideWorkspace = TRUE
-        /\ envClean = TRUE
+        /\ usedConfinedLauncher
+        /\ proofMinted
+        /\ guardAlive
+        /\ disjointPaths
+        /\ exeOutsideWorkspace
+        /\ envClean
         /\ NetworkAllowed(netMode)
         /\ proofAgent = adapterAgent
         /\ proofAccess = adapterAccess
-        /\ sameWorkspace = TRUE
-        /\ sameAccountHome = TRUE
+        /\ sameWorkspace
+        /\ sameAccountHome
 
-\* 2. An unconfined raw connection can NEVER mint a proof or dispatch a turn.
-UnconfinedNeverDispatches ==
-    (~usedConfinedLauncher) => (~proofMinted /\ phase # "Dispatched")
-
-\* 3. A ReadOnly-sandboxed native agent can NEVER dispatch under a WorkspaceWrite
-\*    adapter profile, and vice versa (least privilege exact match).
-NoAccessModeEscalation ==
-    (phase = "Dispatched") => (launchAccess = adapterAccess)
-
-\* 4. Send + Public exfiltration and empty-grant network launches can NEVER pass.
+UnconfinedNeverDispatches == (~usedConfinedLauncher) => (~proofMinted /\ phase # "Dispatched")
+NoAccessModeEscalation == (phase = "Dispatched") => (launchAccess = adapterAccess)
 NoExfiltrationOrEmptyNetworkLaunch ==
-    (netMode \in {"EmptyGrant", "SendPublic"}) => (~proofMinted /\ phase # "Dispatched")
+    (netMode \in {"EmptyGrant", "SendPublic", "FetchPublic"}) => (~proofMinted /\ phase # "Dispatched")
+GuardOutlivesConfinedProcess == (usedConfinedLauncher /\ processAlive) => guardAlive
+UnsupportedBackendFailsClosed == (~BackendVerified(backend)) => (~proofMinted /\ phase # "Dispatched")
 
-\* 5. Sandbox guard (proxy + temp stage/mask dirs) ALWAYS outlives the confined process.
-GuardOutlivesConfinedProcess ==
-    (usedConfinedLauncher /\ processAlive) => guardAlive
-
-\* 6. Unsupported OS backends NEVER mint a proof or dispatch.
-UnsupportedBackendFailsClosed ==
-    (~BackendVerified(backend)) => (~proofMinted /\ phase # "Dispatched")
-
+EventuallyCleanedUp == <>(phase \in {"Rejected", "Terminated"} /\ ~processAlive /\ ~guardAlive)
 ====

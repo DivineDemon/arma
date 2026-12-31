@@ -54,3 +54,6 @@ id_ed25519_sk
 specs/tla/*_TTrace_*
 specs/tla/states/
 specs/tla/**/states/
+
+# Lean 4 Lake build cache (specs and lake-manifest.json are tracked).
+specs/lean/.lake/
