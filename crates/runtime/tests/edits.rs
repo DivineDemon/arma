@@ -1,6 +1,6 @@
 use std::{
     fs,
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
     os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::{Arc, Barrier},
@@ -13,14 +13,14 @@ use arma_domain::{
 };
 use arma_runtime::{
     paths::{
-        ProjectRoot,
+        PathError, ProjectRoot,
         edits::{self, ByteEdit, EditError},
     },
     permissions::{Grants, PermissionPolicy, Subject},
     project_tools,
-    tools::{ToolContext, ToolRegistry, ToolRequest},
+    tools::{ToolContext, ToolError, ToolRegistry, ToolRequest},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 fn hash(bytes: &[u8]) -> Sha256Digest {
@@ -30,7 +30,7 @@ fn hash(bytes: &[u8]) -> Sha256Digest {
 struct Fixture {
     _temp: tempfile::TempDir,
     directory: PathBuf,
-    root: ProjectRoot,
+    root: Arc<ProjectRoot>,
     subject: Subject,
     policy: PermissionPolicy,
 }
@@ -53,9 +53,16 @@ fn fixture() -> Fixture {
         Grants {
             read: vec![root.path().into()],
             write: vec![root.path().into()],
-            tool: ["write", "patch"]
-                .map(|name| project_tools::identity(name, hash(b"fixture")))
-                .into(),
+            tool: [
+                "write",
+                "patch",
+                "anchored_edit",
+                "delete",
+                "rename",
+                "mkdir",
+            ]
+            .map(|name| project_tools::identity(name, hash(b"fixture")))
+            .into(),
             ..Grants::default()
         },
     )
@@ -63,7 +70,7 @@ fn fixture() -> Fixture {
     Fixture {
         _temp: temp,
         directory,
-        root,
+        root: Arc::new(root),
         subject,
         policy,
     }
@@ -81,7 +88,7 @@ fn edit(start: usize, end: usize, replacement: &str) -> ByteEdit {
 fn dispatches_create_and_patch_and_preserves_mode() {
     let fixture = fixture();
     let mut registry = ToolRegistry::default();
-    edits::register(&mut registry, Arc::new(fixture.root), hash(b"fixture")).unwrap();
+    edits::register(&mut registry, fixture.root.clone(), hash(b"fixture")).unwrap();
     let invoke = |name, args: serde_json::Value| {
         registry.invoke(
             ToolRequest {
@@ -633,4 +640,1203 @@ fn cleanup_removes_nothing_outside_stage_entries() {
     fixture.root.cleanup_stale_stages().unwrap();
     assert!(dir.join("ordinary.txt").exists());
     assert!(dir.join(".gitignore").exists());
+}
+
+// ---------------------------------------------------------------------------
+// Todo 2.4: shared helpers
+// ---------------------------------------------------------------------------
+
+fn nz(value: usize) -> NonZeroUsize {
+    NonZeroUsize::new(value).unwrap()
+}
+
+/// Invoke a registered tool and return the encoded result value.
+fn invoke_tool(
+    registry: &ToolRegistry,
+    policy: &PermissionPolicy,
+    subject: Subject,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, ToolError> {
+    let arguments = serde_json::to_vec(&arguments).unwrap();
+    let response = registry.invoke(
+        ToolRequest {
+            id: ToolCallId::generate(),
+            name,
+            schema_version: SchemaVersion::V1,
+            arguments: &arguments,
+        },
+        ToolContext { policy, subject },
+    )?;
+    Ok(response.result().clone())
+}
+
+fn registry_with_fixture(fixture: &Fixture) -> ToolRegistry {
+    let mut registry = ToolRegistry::default();
+    edits::register(&mut registry, fixture.root.clone(), hash(b"fixture")).unwrap();
+    registry
+}
+
+// ---------------------------------------------------------------------------
+// A. anchored_edit
+// ---------------------------------------------------------------------------
+
+#[test]
+fn anchored_edit_replaces_a_single_line_including_its_newline() {
+    let fixture = fixture();
+    let path = Path::new("lines.txt");
+    let base = b"one\ntwo\nthree\nfour\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    let result = fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(base),
+            nz(2),
+            nz(2),
+            // Line 2's exact span is `two\n`, newline included.
+            hash(b"two\n"),
+            "TWO\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+
+    let expected = b"one\nTWO\nthree\nfour\n";
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), expected);
+    assert_eq!(result.sha256, hash(expected));
+    assert_eq!(result.bytes, expected.len());
+    assert_eq!(result.path, path);
+}
+
+#[test]
+fn anchored_edit_replaces_a_multi_line_range() {
+    let fixture = fixture();
+    let path = Path::new("multi.txt");
+    let base = b"a\nb\nc\nd\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    let result = fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(base),
+            nz(2),
+            nz(3),
+            // Lines 2..=3 span `b\nc\n` contiguously.
+            hash(b"b\nc\n"),
+            "B\nC\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+
+    let expected = b"a\nB\nC\nd\n";
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), expected);
+    assert_eq!(result.sha256, hash(expected));
+}
+
+#[test]
+fn anchored_edit_handles_crlf_line_endings() {
+    let fixture = fixture();
+    let path = Path::new("crlf.txt");
+    let base = b"one\r\ntwo\r\nthree\r\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(base),
+            nz(2),
+            nz(2),
+            // The anchor keeps the CR and LF of the CRLF terminator.
+            hash(b"two\r\n"),
+            "TWO\r\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+
+    assert_eq!(
+        fs::read(fixture.directory.join(path)).unwrap(),
+        b"one\r\nTWO\r\nthree\r\n"
+    );
+}
+
+#[test]
+fn anchored_edit_handles_multibyte_utf8() {
+    let fixture = fixture();
+    let path = Path::new("unicode.txt");
+    let base = "é\n🦀\n中\n";
+    fs::write(fixture.directory.join(path), base.as_bytes()).unwrap();
+
+    fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(base.as_bytes()),
+            nz(2),
+            nz(2),
+            hash("🦀\n".as_bytes()),
+            "Crab\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+
+    let expected = "é\nCrab\n中\n";
+    assert_eq!(
+        fs::read(fixture.directory.join(path)).unwrap(),
+        expected.as_bytes()
+    );
+}
+
+#[test]
+fn anchored_edit_wrong_anchor_is_rejected_without_mutation() {
+    let fixture = fixture();
+    let path = Path::new("anchor.txt");
+    let base = b"one\ntwo\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    let result = fixture.root.anchored_edit(
+        path,
+        hash(base),
+        nz(1),
+        nz(1),
+        hash(b"one"), // missing the trailing newline: wrong exact span
+        "1\n",
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(result, Err(EditError::AnchorMismatch)));
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), base);
+}
+
+#[test]
+fn anchored_edit_wrong_base_digest_conflicts_without_mutation() {
+    let fixture = fixture();
+    let path = Path::new("base.txt");
+    let base = b"one\ntwo\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    let result = fixture.root.anchored_edit(
+        path,
+        hash(b"stale-base"),
+        nz(1),
+        nz(1),
+        hash(b"one\n"),
+        "1\n",
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(result, Err(EditError::Conflict)));
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), base);
+}
+
+#[test]
+fn anchored_edit_rejects_reversed_and_out_of_bounds_ranges() {
+    let fixture = fixture();
+    let path = Path::new("bounds.txt");
+    let base = b"a\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    let reversed = fixture.root.anchored_edit(
+        path,
+        hash(base),
+        nz(2),
+        nz(1),
+        hash(b""),
+        "x",
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(reversed, Err(EditError::InvalidRange)));
+
+    // The file has exactly one line (a trailing newline adds no empty line).
+    for (start, end) in [(1usize, 2usize), (2, 2), (5, 9)] {
+        let outcome = fixture.root.anchored_edit(
+            path,
+            hash(base),
+            nz(start),
+            nz(end),
+            hash(b"a\n"),
+            "x",
+            &fixture.policy,
+            fixture.subject,
+        );
+        assert!(
+            matches!(outcome, Err(EditError::InvalidRange)),
+            "range {start}..={end} must be rejected"
+        );
+    }
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), base);
+}
+
+#[test]
+fn anchored_edit_rejects_non_utf8_base_without_mutation() {
+    let fixture = fixture();
+    let path = Path::new("binary.dat");
+    let base = b"a\n\xffb\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    let result = fixture.root.anchored_edit(
+        path,
+        hash(base),
+        nz(1),
+        nz(1),
+        hash(b"a\n"),
+        "x\n",
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(result, Err(EditError::InvalidRange)));
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), base);
+}
+
+#[test]
+fn anchored_edit_supports_shrinking_and_growing_the_span() {
+    let fixture = fixture();
+    let path = Path::new("resize.txt");
+    let base = b"aaaa\nbbbb\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+
+    // Shrink: `aaaa\n` (5 bytes) -> `X\n` (2 bytes).
+    let shrunk = fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(base),
+            nz(1),
+            nz(1),
+            hash(b"aaaa\n"),
+            "X\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+    let expected_shrunk = b"X\nbbbb\n";
+    assert_eq!(
+        fs::read(fixture.directory.join(path)).unwrap(),
+        expected_shrunk
+    );
+    assert_eq!(shrunk.bytes, expected_shrunk.len());
+    assert_eq!(shrunk.sha256, hash(expected_shrunk));
+
+    // Grow from the shrunk base.
+    let grown = fixture
+        .root
+        .anchored_edit(
+            path,
+            hash(expected_shrunk),
+            nz(1),
+            nz(1),
+            hash(b"X\n"),
+            "AAAAAA\n",
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+    let expected_grown = b"AAAAAA\nbbbb\n";
+    assert_eq!(
+        fs::read(fixture.directory.join(path)).unwrap(),
+        expected_grown
+    );
+    assert_eq!(grown.bytes, expected_grown.len());
+}
+
+#[test]
+fn same_base_concurrent_anchored_edits_commit_exactly_once() {
+    let fixture = fixture();
+    let path = Path::new("race.txt");
+    let base = b"one\ntwo\nthree\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+    let base_sha = hash(base);
+    let anchor = hash(b"two\n");
+    let barrier = Barrier::new(4);
+
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            handles.push(scope.spawn(|| {
+                barrier.wait();
+                fixture.root.anchored_edit(
+                    path,
+                    base_sha,
+                    nz(2),
+                    nz(2),
+                    anchor,
+                    "TWO\n",
+                    &fixture.policy,
+                    fixture.subject,
+                )
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(EditError::Conflict)))
+                .count(),
+            3
+        );
+    });
+
+    assert_eq!(
+        fs::read(fixture.directory.join(path)).unwrap(),
+        b"one\nTWO\nthree\n"
+    );
+}
+
+#[test]
+fn anchored_edits_to_distinct_paths_all_commit() {
+    let fixture = fixture();
+    let count = 6;
+    let base = b"line1\nline2\n";
+    for index in 0..count {
+        fs::write(fixture.directory.join(format!("p-{index}.txt")), base).unwrap();
+    }
+    let barrier = Barrier::new(count);
+    let run = |index: usize| {
+        barrier.wait();
+        let path = PathBuf::from(format!("p-{index}.txt"));
+        let replacement = format!("LINE2-{index}\n");
+        fixture.root.anchored_edit(
+            &path,
+            hash(base),
+            nz(2),
+            nz(2),
+            hash(b"line2\n"),
+            &replacement,
+            &fixture.policy,
+            fixture.subject,
+        )
+    };
+
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for index in 0..count {
+            handles.push(scope.spawn(move || run(index)));
+        }
+        for (index, handle) in handles.into_iter().enumerate() {
+            let result = handle.join().unwrap();
+            assert!(result.is_ok(), "edit {index} failed: {:?}", result.err());
+            assert_eq!(
+                fs::read(fixture.directory.join(format!("p-{index}.txt"))).unwrap(),
+                format!("line1\nLINE2-{index}\n").as_bytes()
+            );
+        }
+    });
+}
+
+#[test]
+fn anchored_edit_blocks_behind_the_path_lock_then_commits() {
+    let fixture = fixture();
+    let dir = &fixture.directory;
+    let path = Path::new("locked-anchor.txt");
+    let base = b"a\nb\n";
+    fs::write(dir.join(path), base).unwrap();
+
+    let lock = edits::path_write_lock_file(&dir.join(path));
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock)
+        .unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+
+    thread::scope(|scope| {
+        let blocked = scope.spawn(|| {
+            fixture.root.anchored_edit(
+                path,
+                hash(base),
+                nz(2),
+                nz(2),
+                hash(b"b\n"),
+                "B\n",
+                &fixture.policy,
+                fixture.subject,
+            )
+        });
+        thread::sleep(Duration::from_millis(250));
+        assert!(
+            !blocked.is_finished(),
+            "anchored edit must wait on the path lock"
+        );
+        drop(held);
+        let result = blocked.join().unwrap();
+        assert!(result.is_ok(), "blocked edit: {:?}", result.err());
+    });
+
+    assert_eq!(fs::read(dir.join(path)).unwrap(), b"a\nB\n");
+}
+
+#[test]
+fn anchored_edit_dispatches_through_the_registry() {
+    let fixture = fixture();
+    let path = Path::new("dispatch-anchor.txt");
+    let base = b"first\nsecond\n";
+    fs::write(fixture.directory.join(path), base).unwrap();
+    let registry = registry_with_fixture(&fixture);
+
+    let result = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "anchored_edit",
+        json!({
+            "path": "dispatch-anchor.txt",
+            "sha256": hash(base),
+            "start_line": 1,
+            "end_line": 1,
+            "anchor_sha256": hash(b"first\n"),
+            "replacement": "FIRST\n"
+        }),
+    )
+    .unwrap();
+
+    let expected = b"FIRST\nsecond\n";
+    assert_eq!(result["sha256"], json!(hash(expected)));
+    assert_eq!(result["bytes"], json!(expected.len()));
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), expected);
+}
+
+// ---------------------------------------------------------------------------
+// B. delete
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delete_removes_a_regular_file() {
+    let fixture = fixture();
+    let path = Path::new("delete-me.txt");
+    fs::write(fixture.directory.join(path), b"bye").unwrap();
+
+    let result = fixture
+        .root
+        .delete_file(path, None, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(result.deleted);
+    assert_eq!(result.path, path);
+    assert!(!fixture.directory.join(path).exists());
+}
+
+#[test]
+fn delete_with_matching_digest_succeeds() {
+    let fixture = fixture();
+    let path = Path::new("guarded.txt");
+    let content = b"guard me";
+    fs::write(fixture.directory.join(path), content).unwrap();
+
+    fixture
+        .root
+        .delete_file(path, Some(hash(content)), &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(!fixture.directory.join(path).exists());
+}
+
+#[test]
+fn delete_missing_path_is_an_error() {
+    let fixture = fixture();
+    let result = fixture.root.delete_file(
+        Path::new("absent.txt"),
+        None,
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(
+        matches!(result, Err(EditError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn delete_wrong_digest_conflicts_and_keeps_file() {
+    let fixture = fixture();
+    let path = Path::new("keep.txt");
+    let content = b"do not delete";
+    fs::write(fixture.directory.join(path), content).unwrap();
+
+    let result = fixture.root.delete_file(
+        path,
+        Some(hash(b"different")),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(result, Err(EditError::Conflict)));
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), content);
+}
+
+#[test]
+fn delete_symlink_removes_only_the_link_and_preserves_target() {
+    let fixture = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.txt");
+    fs::write(&target, b"target-bytes").unwrap();
+    let link = fixture.directory.join("link.txt");
+    symlink(&target, &link).unwrap();
+
+    fixture
+        .root
+        .delete_file(
+            Path::new("link.txt"),
+            None,
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+
+    assert!(
+        fs::symlink_metadata(&link).is_err(),
+        "the link must be gone"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"target-bytes");
+}
+
+#[test]
+fn delete_rejects_traversal_and_directories() {
+    let fixture = fixture();
+    let outside = fixture._temp.path().join("escape.txt");
+    fs::write(&outside, b"outside").unwrap();
+
+    let traversal = fixture.root.delete_file(
+        Path::new("../escape.txt"),
+        None,
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(
+        traversal,
+        Err(EditError::Path(PathError::InvalidPath))
+    ));
+    assert_eq!(fs::read(&outside).unwrap(), b"outside");
+
+    fs::create_dir(fixture.directory.join("folder")).unwrap();
+    let directory =
+        fixture
+            .root
+            .delete_file(Path::new("folder"), None, &fixture.policy, fixture.subject);
+    assert!(matches!(
+        directory,
+        Err(EditError::Path(PathError::InvalidFile))
+    ));
+    assert!(fixture.directory.join("folder").is_dir());
+}
+
+#[test]
+fn delete_dispatches_through_the_registry_with_optional_digest() {
+    let fixture = fixture();
+    let path = Path::new("dispatch-delete.txt");
+    let content = b"dispatch";
+    fs::write(fixture.directory.join(path), content).unwrap();
+    let registry = registry_with_fixture(&fixture);
+
+    // Without a digest.
+    let result = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "delete",
+        json!({ "path": "dispatch-delete.txt" }),
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        json!({ "path": "dispatch-delete.txt", "deleted": true })
+    );
+    assert!(!fixture.directory.join(path).exists());
+
+    // With the canonical sha256 field on a second file.
+    let second = Path::new("dispatch-delete-2.txt");
+    fs::write(fixture.directory.join(second), content).unwrap();
+    let result = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "delete",
+        json!({ "path": "dispatch-delete-2.txt", "sha256": hash(content) }),
+    )
+    .unwrap();
+    assert_eq!(result["deleted"], json!(true));
+    assert!(!fixture.directory.join(second).exists());
+
+    // The `expected` alias is accepted as well.
+    let third = Path::new("dispatch-delete-3.txt");
+    fs::write(fixture.directory.join(third), content).unwrap();
+    invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "delete",
+        json!({ "path": "dispatch-delete-3.txt", "expected": hash(content) }),
+    )
+    .unwrap();
+    assert!(!fixture.directory.join(third).exists());
+}
+
+// ---------------------------------------------------------------------------
+// C. rename
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rename_moves_a_file_within_one_directory() {
+    let fixture = fixture();
+    let from = Path::new("old-name.txt");
+    let to = Path::new("new-name.txt");
+    fs::write(fixture.directory.join(from), b"rename me").unwrap();
+
+    let result = fixture
+        .root
+        .rename_path(from, to, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert_eq!(result.from, from);
+    assert_eq!(result.to, to);
+    assert!(!fixture.directory.join(from).exists());
+    assert_eq!(fs::read(fixture.directory.join(to)).unwrap(), b"rename me");
+}
+
+#[test]
+fn rename_moves_a_file_into_an_existing_subdirectory() {
+    let fixture = fixture();
+    fs::create_dir_all(fixture.directory.join("sub/deep")).unwrap();
+    let from = Path::new("move.txt");
+    let to = Path::new("sub/deep/move.txt");
+    fs::write(fixture.directory.join(from), b"into sub").unwrap();
+
+    fixture
+        .root
+        .rename_path(from, to, &fixture.policy, fixture.subject)
+        .unwrap();
+
+    assert!(!fixture.directory.join(from).exists());
+    assert_eq!(fs::read(fixture.directory.join(to)).unwrap(), b"into sub");
+}
+
+#[test]
+fn rename_destination_exists_conflicts_and_preserves_source() {
+    let fixture = fixture();
+    let from = Path::new("source.txt");
+    let to = Path::new("dest.txt");
+    fs::write(fixture.directory.join(from), b"source").unwrap();
+    fs::write(fixture.directory.join(to), b"destination").unwrap();
+
+    let result = fixture
+        .root
+        .rename_path(from, to, &fixture.policy, fixture.subject);
+    assert!(matches!(result, Err(EditError::Conflict)));
+    assert_eq!(fs::read(fixture.directory.join(from)).unwrap(), b"source");
+    assert_eq!(
+        fs::read(fixture.directory.join(to)).unwrap(),
+        b"destination"
+    );
+}
+
+#[test]
+fn rename_missing_source_is_an_error() {
+    let fixture = fixture();
+    let result = fixture.root.rename_path(
+        Path::new("missing-source"),
+        Path::new("target"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(result.is_err());
+    assert!(!fixture.directory.join("target").exists());
+}
+
+#[test]
+fn rename_rejects_traversal_in_either_path() {
+    let fixture = fixture();
+    fs::write(fixture.directory.join("a.txt"), b"a").unwrap();
+    let outside = fixture._temp.path().join("outside-rename");
+
+    let source_traversal = fixture.root.rename_path(
+        Path::new("../outside-rename"),
+        Path::new("x.txt"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(
+        source_traversal,
+        Err(EditError::Path(PathError::InvalidPath))
+    ));
+
+    let dest_traversal = fixture.root.rename_path(
+        Path::new("a.txt"),
+        Path::new("../outside-rename"),
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(matches!(
+        dest_traversal,
+        Err(EditError::Path(PathError::InvalidPath))
+    ));
+    assert_eq!(fs::read(fixture.directory.join("a.txt")).unwrap(), b"a");
+    assert!(!outside.exists());
+}
+
+#[test]
+fn rename_moves_a_symlink_without_touching_its_target() {
+    let fixture = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("link-target");
+    fs::write(&target, b"target").unwrap();
+    let old_link = fixture.directory.join("old-link");
+    let new_link = fixture.directory.join("new-link");
+    symlink(&target, &old_link).unwrap();
+
+    fixture
+        .root
+        .rename_path(
+            Path::new("old-link"),
+            Path::new("new-link"),
+            &fixture.policy,
+            fixture.subject,
+        )
+        .unwrap();
+
+    assert!(fs::symlink_metadata(&old_link).is_err());
+    let moved = fs::read_link(&new_link).unwrap();
+    assert_eq!(moved, target);
+    assert_eq!(fs::read(&target).unwrap(), b"target");
+}
+
+#[test]
+fn rename_identical_paths_is_a_noop_success() {
+    let fixture = fixture();
+    let path = Path::new("same.txt");
+    fs::write(fixture.directory.join(path), b"same").unwrap();
+
+    let result = fixture
+        .root
+        .rename_path(path, path, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert_eq!(result.from, path);
+    assert_eq!(result.to, path);
+    assert_eq!(fs::read(fixture.directory.join(path)).unwrap(), b"same");
+}
+
+#[test]
+fn rename_dispatches_through_the_registry() {
+    let fixture = fixture();
+    fs::write(fixture.directory.join("r-from.txt"), b"r").unwrap();
+    let registry = registry_with_fixture(&fixture);
+
+    let result = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "rename",
+        json!({ "from": "r-from.txt", "to": "r-to.txt" }),
+    )
+    .unwrap();
+    assert_eq!(result, json!({ "from": "r-from.txt", "to": "r-to.txt" }));
+    assert!(!fixture.directory.join("r-from.txt").exists());
+    assert_eq!(fs::read(fixture.directory.join("r-to.txt")).unwrap(), b"r");
+
+    // Alternative field names are accepted.
+    fs::write(fixture.directory.join("alt-from.txt"), b"a").unwrap();
+    invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "rename",
+        json!({ "source": "alt-from.txt", "destination": "alt-to.txt" }),
+    )
+    .unwrap();
+    assert!(fixture.directory.join("alt-to.txt").exists());
+}
+
+#[test]
+fn concurrent_rename_and_anchored_edit_stress_completes_without_deadlock() {
+    // Self-contained root so it can move into a detached watchdog thread.
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("repo");
+    fs::create_dir_all(directory.join(".git")).unwrap();
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = Arc::new(ProjectRoot::discover(subject.project_id, &directory, Vec::new()).unwrap());
+    let root_path = root.path().to_path_buf();
+
+    // Four occupied slots among six names leave holes for successful moves.
+    let slots = 6usize;
+    let occupied = 4usize;
+    for index in 0..occupied {
+        fs::write(
+            directory.join(format!("slot-{index}")),
+            format!("content-{index}\n").as_bytes(),
+        )
+        .unwrap();
+    }
+
+    let (completed, receiver) = std::sync::mpsc::channel::<()>();
+    let worker_root = root.clone();
+    let worker_path = root_path.clone();
+    std::thread::spawn(move || {
+        thread::scope(|scope| {
+            for worker in 0..8 {
+                let root = worker_root.clone();
+                let root_path = worker_path.clone();
+                scope.spawn(move || {
+                    let policy = PermissionPolicy::new(
+                        NonZeroU32::MIN,
+                        subject,
+                        Grants {
+                            read: vec![root_path.clone()],
+                            write: vec![root_path.clone()],
+                            tool: [
+                                "write",
+                                "patch",
+                                "anchored_edit",
+                                "delete",
+                                "rename",
+                                "mkdir",
+                            ]
+                            .map(|name| project_tools::identity(name, hash(b"stress")))
+                            .into(),
+                            ..Grants::default()
+                        },
+                    )
+                    .unwrap();
+                    for iteration in 0..120u64 {
+                        let a = (worker as u64 + iteration) as usize % slots;
+                        let b = (a + 1 + (iteration as usize % 3)) % slots;
+                        let first = format!("slot-{a}");
+                        let second = format!("slot-{b}");
+                        // Alternate argument order: sorted lock acquisition
+                        // must make both orderings deadlock-free.
+                        let (from, to) = if iteration % 2 == 0 {
+                            (first, second)
+                        } else {
+                            (second, first)
+                        };
+                        let _ =
+                            root.rename_path(Path::new(&from), Path::new(&to), &policy, subject);
+
+                        // Related-path edit attempts take the single-path lock;
+                        // stale digests simply conflict after lock acquisition.
+                        let target = format!("slot-{}", (a + b) % slots);
+                        let _ = root.anchored_edit(
+                            Path::new(&target),
+                            hash(b"stale-base"),
+                            nz(1),
+                            nz(1),
+                            hash(b"stale-anchor"),
+                            "x\n",
+                            &policy,
+                            subject,
+                        );
+                    }
+                });
+            }
+        });
+        let _ = completed.send(());
+    });
+
+    receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("rename/edit stress must finish within 60s (possible lock-order deadlock)");
+
+    // Every successful rename preserves the number of directory entries and
+    // keeps names inside the slot set; failed attempts change nothing.
+    let entries: Vec<String> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != ".git")
+        .collect();
+    assert_eq!(
+        entries.len(),
+        occupied,
+        "renames must preserve the entry count: {entries:?}"
+    );
+    assert!(
+        entries.iter().all(|name| name.starts_with("slot-")),
+        "unexpected names after stress: {entries:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D. mkdir
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mkdir_creates_one_directory_with_0755_mode() {
+    let fixture = fixture();
+    let path = Path::new("new-dir");
+
+    let result = fixture
+        .root
+        .create_directory(path, false, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(result.created);
+    assert_eq!(result.path, path);
+
+    let metadata = fs::metadata(fixture.directory.join(path)).unwrap();
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
+}
+
+#[test]
+fn mkdir_existing_target_errors_without_parents() {
+    let fixture = fixture();
+    let path = Path::new("exists-dir");
+    fs::create_dir(fixture.directory.join(path)).unwrap();
+
+    let result = fixture
+        .root
+        .create_directory(path, false, &fixture.policy, fixture.subject);
+    assert!(result.is_err());
+    assert!(fixture.directory.join(path).is_dir());
+}
+
+#[test]
+fn mkdir_nested_without_parents_errors_and_creates_nothing() {
+    let fixture = fixture();
+    let path = Path::new("missing-parent/child");
+
+    let result = fixture
+        .root
+        .create_directory(path, false, &fixture.policy, fixture.subject);
+    assert!(result.is_err());
+    assert!(
+        !fixture.directory.join("missing-parent").exists(),
+        "a failed single mkdir must leave no partial chain"
+    );
+}
+
+#[test]
+fn mkdir_with_parents_creates_the_full_chain_with_modes() {
+    let fixture = fixture();
+    let path = Path::new("a/b/c");
+
+    let result = fixture
+        .root
+        .create_directory(path, true, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(result.created);
+    assert_eq!(result.path, path);
+
+    for component in ["a", "a/b", "a/b/c"] {
+        let dir = fixture.directory.join(component);
+        assert!(dir.is_dir(), "{component} must exist");
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "{component} mode"
+        );
+    }
+}
+
+#[test]
+fn mkdir_parents_is_idempotent_and_reports_existing_target() {
+    let fixture = fixture();
+    let path = Path::new("chain/deep");
+
+    let first = fixture
+        .root
+        .create_directory(path, true, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(first.created);
+
+    // Re-running parents on the same target is a successful no-op.
+    let second = fixture
+        .root
+        .create_directory(path, true, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(!second.created);
+
+    // An existing single directory reports created=false under parents.
+    fs::create_dir(fixture.directory.join("plain")).unwrap();
+    let existing = fixture
+        .root
+        .create_directory(Path::new("plain"), true, &fixture.policy, fixture.subject)
+        .unwrap();
+    assert!(!existing.created);
+}
+
+#[test]
+fn mkdir_parents_rejects_a_file_component() {
+    let fixture = fixture();
+    fs::write(fixture.directory.join("blocker"), b"file").unwrap();
+    let result = fixture.root.create_directory(
+        Path::new("blocker/child"),
+        true,
+        &fixture.policy,
+        fixture.subject,
+    );
+    assert!(result.is_err());
+    assert!(fixture.directory.join("blocker").is_file());
+    assert!(!fixture.directory.join("blocker/child").exists());
+}
+
+#[test]
+fn mkdir_rejects_traversal() {
+    let fixture = fixture();
+    for path in ["../escape-dir", "a/../../escape-dir"] {
+        let result =
+            fixture
+                .root
+                .create_directory(Path::new(path), true, &fixture.policy, fixture.subject);
+        assert!(
+            matches!(result, Err(EditError::Path(PathError::InvalidPath))),
+            "path {path} must be rejected"
+        );
+    }
+    assert!(!fixture._temp.path().join("escape-dir").exists());
+}
+
+#[test]
+fn mkdir_dispatches_through_the_registry() {
+    let fixture = fixture();
+    let registry = registry_with_fixture(&fixture);
+
+    let result = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "mkdir",
+        json!({ "path": "tool-dir", "parents": false }),
+    )
+    .unwrap();
+    assert_eq!(result, json!({ "path": "tool-dir", "created": true }));
+    assert!(fixture.directory.join("tool-dir").is_dir());
+
+    // parents defaults to false when omitted.
+    let missing = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "mkdir",
+        json!({ "path": "no-parent/child" }),
+    );
+    assert!(missing.is_err());
+
+    // parents=true via the recursive alias.
+    let nested = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "mkdir",
+        json!({ "path": "p/q/r", "recursive": true }),
+    )
+    .unwrap();
+    assert_eq!(nested["created"], json!(true));
+    assert!(fixture.directory.join("p/q/r").is_dir());
+}
+
+// ---------------------------------------------------------------------------
+// E. Registration / request schema
+// ---------------------------------------------------------------------------
+
+#[test]
+fn all_four_tools_are_registered_with_the_builtin_identity() {
+    let fixture = fixture();
+    let registry = registry_with_fixture(&fixture);
+    for name in ["anchored_edit", "delete", "rename", "mkdir"] {
+        let request = ToolRequest {
+            id: ToolCallId::generate(),
+            name,
+            schema_version: SchemaVersion::V1,
+            arguments: b"{}",
+        };
+        // Unknown tool vs invalid arguments: the tool must exist and reach
+        // argument decoding (which fails on `{}`), not UnknownTool.
+        let error = match registry.invoke(
+            request,
+            ToolContext {
+                policy: &fixture.policy,
+                subject: fixture.subject,
+            },
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("empty arguments must fail decoding for {name}"),
+        };
+        assert!(
+            !matches!(error, ToolError::UnknownTool),
+            "tool {name} must be registered"
+        );
+    }
+}
+
+#[test]
+fn new_tool_requests_reject_unknown_fields() {
+    let fixture = fixture();
+    fs::write(fixture.directory.join("f.txt"), b"abc\n").unwrap();
+    let registry = registry_with_fixture(&fixture);
+
+    let cases: Vec<(&str, Value)> = vec![
+        (
+            "anchored_edit",
+            json!({
+                "path": "f.txt",
+                "sha256": hash(b"abc\n"),
+                "start_line": 1,
+                "end_line": 1,
+                "anchor_sha256": hash(b"abc\n"),
+                "replacement": "x\n",
+                "bogus": 1
+            }),
+        ),
+        ("delete", json!({ "path": "f.txt", "bogus": 1 })),
+        (
+            "rename",
+            json!({ "from": "f.txt", "to": "g.txt", "bogus": 1 }),
+        ),
+        ("mkdir", json!({ "path": "d", "bogus": 1 })),
+    ];
+
+    for (name, arguments) in cases {
+        let error =
+            invoke_tool(&registry, &fixture.policy, fixture.subject, name, arguments).unwrap_err();
+        assert!(
+            matches!(error, ToolError::InvalidArguments(_)),
+            "{name} must reject unknown fields, got {error:?}"
+        );
+    }
+
+    // The rejected calls must not have mutated the filesystem.
+    assert_eq!(fs::read(fixture.directory.join("f.txt")).unwrap(), b"abc\n");
+    assert!(!fixture.directory.join("g.txt").exists());
+    assert!(!fixture.directory.join("d").exists());
+}
+
+#[test]
+fn anchored_edit_rejects_unknown_fields_and_bad_line_types() {
+    let fixture = fixture();
+    let registry = registry_with_fixture(&fixture);
+
+    // start_line = 0 violates NonZeroUsize.
+    let zero = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "anchored_edit",
+        json!({
+            "path": "f.txt",
+            "sha256": hash(b""),
+            "start_line": 0,
+            "end_line": 1,
+            "anchor_sha256": hash(b""),
+            "replacement": ""
+        }),
+    );
+    assert!(matches!(zero, Err(ToolError::InvalidArguments(_))));
+
+    // Missing required field.
+    let missing = invoke_tool(
+        &registry,
+        &fixture.policy,
+        fixture.subject,
+        "anchored_edit",
+        json!({ "path": "f.txt" }),
+    );
+    assert!(matches!(missing, Err(ToolError::InvalidArguments(_))));
 }

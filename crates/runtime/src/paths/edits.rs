@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     io::{Read, Write},
+    num::NonZeroUsize,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -34,6 +35,10 @@ pub enum EditError {
     Conflict,
     #[error("patch edits must be ordered, disjoint, and within the base")]
     InvalidPatch,
+    #[error("the anchored line range is reversed, out of bounds, or not text")]
+    InvalidRange,
+    #[error("the anchor hash does not match the exact bytes of the requested line range")]
+    AnchorMismatch,
 }
 
 #[derive(Deserialize)]
@@ -44,11 +49,35 @@ pub struct ByteEdit {
     pub replacement: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct EditResult {
     pub path: PathBuf,
     pub sha256: Sha256Digest,
     pub bytes: usize,
+}
+
+/// Outcome of a confined file deletion. `deleted` is always `true` for an
+/// `Ok` result because deleting a missing path is an error; the field keeps
+/// the wire shape stable for idempotent callers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteResult {
+    pub path: PathBuf,
+    pub deleted: bool,
+}
+
+/// Outcome of a confined no-clobber rename/move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameResult {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// Outcome of a confined directory creation. `created` is `false` only when
+/// `parents` mode found the target directory already present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MkdirResult {
+    pub path: PathBuf,
+    pub created: bool,
 }
 
 impl ProjectRoot {
@@ -218,6 +247,461 @@ impl ProjectRoot {
     }
 }
 
+/// Directory mode for the `mkdir` tool. Explicit permission bits (not the
+/// process umask) are applied with `fchmod` after creation so the resulting
+/// mode is deterministic.
+const DIRECTORY_MODE: Mode = Mode::from_raw_mode(0o755);
+
+impl ProjectRoot {
+    /// Replace the exact byte span covering 1-based inclusive line range
+    /// `start_line..=end_line`, guarded by both the whole-file base digest and
+    /// a digest of the range's exact current bytes.
+    ///
+    /// The anchor slice is defined by byte offsets computed from the verified
+    /// base: it starts at the first byte of `start_line` and ends at the last
+    /// byte of `end_line`, including that line's terminating `\n` (and any
+    /// preceding `\r` for CRLF files) when present. For a final line without a
+    /// trailing newline the span ends at EOF. Line numbering matches the
+    /// `read` tool: a trailing newline does not create an extra empty line.
+    ///
+    /// The base must be valid UTF-8; anchored editing is text-oriented. The
+    /// write reuses the same per-path lock, digest verification, atomic
+    /// stage/rename/fsync path, and post-stage TOCTOU checks as
+    /// [`ProjectRoot::patch_file`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn anchored_edit(
+        &self,
+        path: &Path,
+        expected: Sha256Digest,
+        start_line: NonZeroUsize,
+        end_line: NonZeroUsize,
+        anchor: Sha256Digest,
+        replacement: &str,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<EditResult, EditError> {
+        if start_line > end_line {
+            return Err(EditError::InvalidRange);
+        }
+        self.edit_file(path, Some(expected), policy, subject, move |base| {
+            splice_anchored(base, start_line, end_line, &anchor, replacement)
+        })
+    }
+
+    /// Delete a single file or symlink inside the project root.
+    ///
+    /// Symlinks are unlinked themselves (the link, never its target) and
+    /// directories are rejected (no recursive delete). When `expected` is
+    /// supplied the entry must be a regular file whose bytes match the digest;
+    /// a mismatch returns [`EditError::Conflict`] and removes nothing. The
+    /// parent directory is fsynced after the unlink for durability.
+    pub fn delete_file(
+        &self,
+        path: &Path,
+        expected: Option<Sha256Digest>,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<DeleteResult, EditError> {
+        let path = relative(path)?;
+        self.authorize(&path, policy, subject, |path| Effect::Write(path))?;
+        self.verify_root()?;
+
+        let lock_key = path_lock_key(&self.path, &path);
+        let local_lock = local_path_mutex(&lock_key);
+        let _local_guard = local_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _process_lock = acquire_process_lock(&lock_key)?;
+
+        let parent = self.check_parents(&path)?;
+        let name = file_name(&path)?;
+        let initial =
+            entry(&parent, name)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        if file_type(&initial) == FileType::Directory {
+            return Err(PathError::InvalidFile.into());
+        }
+
+        // Digest verification reuses the edit machinery: it requires a
+        // singly-linked regular file, opens it confined without following
+        // symlinks, and compares the whole-file digest.
+        let verified = match expected {
+            Some(expected) => Some(
+                self.edit_base(&parent, &path, name, policy, subject, Some(expected))?
+                    .ok_or(EditError::Conflict)?,
+            ),
+            None => None,
+        };
+
+        // Re-resolve the parent and entry immediately before the unlink so a
+        // swapped parent directory or directory entry is detected.
+        let refreshed = self.check_parents(&path)?;
+        if !same_file(
+            &unix::fstat(&parent).map_err(os_error)?,
+            &unix::fstat(&refreshed).map_err(os_error)?,
+        ) {
+            return Err(EditError::Conflict);
+        }
+        let current = entry(&refreshed, name)?.ok_or(EditError::Conflict)?;
+        let reference = verified.as_ref().map_or(&initial, |base| &base.stat);
+        if !same_file(reference, &current) {
+            return Err(EditError::Conflict);
+        }
+        if file_type(&current) == FileType::Directory {
+            return Err(PathError::InvalidFile.into());
+        }
+
+        // For digest-guarded deletes, re-read the live bytes and compare them
+        // to the verified base, mirroring the replacement path in
+        // `edit_file`, so an in-place mutation after verification cannot be
+        // deleted under a stale digest.
+        if let Some(base) = &verified {
+            let current_file = self.open_read(&path, policy, subject)?;
+            let opened = unix::fstat(&current_file).map_err(os_error)?;
+            if !same_file(&current, &opened)
+                || !same_file(&base.stat, &current)
+                || base.stat.st_mode != current.st_mode
+            {
+                return Err(EditError::Conflict);
+            }
+            let mut current_bytes = Vec::new();
+            current_file
+                .take((MAX_FILE_BYTES + 1) as u64)
+                .read_to_end(&mut current_bytes)?;
+            if current_bytes.len() > MAX_FILE_BYTES || current_bytes != base.bytes {
+                return Err(EditError::Conflict);
+            }
+        }
+
+        // `unlinkat` never follows the final symlink, so a swapped-in link
+        // removes only the link itself.
+        unix::unlinkat(&refreshed, name, AtFlags::empty()).map_err(os_error)?;
+        unix::fsync(&refreshed).map_err(os_error)?;
+
+        Ok(DeleteResult {
+            path: path.clone(),
+            deleted: true,
+        })
+    }
+
+    /// Confined no-clobber rename/move. Both paths are normalized, authorized
+    /// for write, and locked together in a single global key order, so two
+    /// renames sharing paths cannot deadlock on inverted lock order.
+    pub fn rename_path(
+        &self,
+        from: &Path,
+        to: &Path,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<RenameResult, EditError> {
+        let from = relative(from)?;
+        let to = relative(to)?;
+        self.authorize(&from, policy, subject, |path| Effect::Write(path))?;
+        self.authorize(&to, policy, subject, |path| Effect::Write(path))?;
+        self.verify_root()?;
+
+        let keys = vec![
+            path_lock_key(&self.path, &from),
+            path_lock_key(&self.path, &to),
+        ];
+        with_sorted_path_locks(&keys, || self.rename_locked(&from, &to))
+    }
+
+    fn rename_locked(&self, from: &Path, to: &Path) -> Result<RenameResult, EditError> {
+        self.verify_root()?;
+        let source_parent = self.check_parents(from)?;
+        let target_parent = self.check_parents(to)?;
+        let source_name = file_name(from)?;
+        let target_name = file_name(to)?;
+
+        // The source must exist; lstat does not follow a source symlink.
+        let source_stat = entry(&source_parent, source_name)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+
+        // rename(2) treats identical paths as a successful no-op.
+        if from == to {
+            return Ok(RenameResult {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+            });
+        }
+
+        // Explicit no-clobber pre-check; the NOREPLACE rename below is the
+        // atomic race guard.
+        if entry(&target_parent, target_name)?.is_some() {
+            return Err(EditError::Conflict);
+        }
+
+        // Re-resolve both parents and entries immediately before the syscall.
+        let source_refreshed = self.check_parents(from)?;
+        let target_refreshed = self.check_parents(to)?;
+        if !same_file(
+            &unix::fstat(&source_parent).map_err(os_error)?,
+            &unix::fstat(&source_refreshed).map_err(os_error)?,
+        ) || !same_file(
+            &unix::fstat(&target_parent).map_err(os_error)?,
+            &unix::fstat(&target_refreshed).map_err(os_error)?,
+        ) {
+            return Err(EditError::Conflict);
+        }
+        let source_now = entry(&source_refreshed, source_name)?.ok_or(EditError::Conflict)?;
+        if !same_file(&source_stat, &source_now) {
+            return Err(EditError::Conflict);
+        }
+        if entry(&target_refreshed, target_name)?.is_some() {
+            return Err(EditError::Conflict);
+        }
+
+        match unix::renameat_with(
+            &source_refreshed,
+            source_name,
+            &target_refreshed,
+            target_name,
+            unix::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => return Err(EditError::Conflict),
+            Err(Errno::NOENT) => {
+                return Err(io::Error::from(io::ErrorKind::NotFound).into());
+            }
+            Err(error) => return Err(os_error(error).into()),
+        }
+
+        // Persist both directory entries; the parents may differ.
+        unix::fsync(&source_refreshed).map_err(os_error)?;
+        unix::fsync(&target_refreshed).map_err(os_error)?;
+
+        Ok(RenameResult {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+        })
+    }
+
+    /// Create a directory inside the project root with mode `0755`.
+    ///
+    /// With `parents = false` (the default) exactly one directory is created:
+    /// an existing target or a missing parent is an error and nothing is
+    /// created. With `parents = true` missing ancestors are created shallowest
+    /// first, creation is idempotent for an existing target directory, and no
+    /// component may escape the root.
+    pub fn create_directory(
+        &self,
+        path: &Path,
+        parents: bool,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<MkdirResult, EditError> {
+        let target = relative(path)?;
+        self.authorize(&target, policy, subject, |path| Effect::Write(path))?;
+        self.verify_root()?;
+
+        let lock_key = path_lock_key(&self.path, &target);
+        let local_lock = local_path_mutex(&lock_key);
+        let _local_guard = local_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _process_lock = acquire_process_lock(&lock_key)?;
+
+        if !parents {
+            return self.create_single_directory(&target);
+        }
+        self.create_directory_parents(&target, policy, subject)
+    }
+
+    fn create_single_directory(&self, target: &Path) -> Result<MkdirResult, EditError> {
+        let parent = self.check_parents(target)?;
+        let name = file_name(target)?;
+        if entry(&parent, name)?.is_some() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        match unix::mkdirat(&parent, name, DIRECTORY_MODE) {
+            Ok(()) => {}
+            Err(Errno::EXIST) => {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+            }
+            Err(error) => return Err(os_error(error).into()),
+        }
+        let directory = self.check_directory_path(target)?;
+        unix::fchmod(&directory, DIRECTORY_MODE).map_err(os_error)?;
+        unix::fsync(&parent).map_err(os_error)?;
+        Ok(MkdirResult {
+            path: target.to_path_buf(),
+            created: true,
+        })
+    }
+
+    fn create_directory_parents(
+        &self,
+        target: &Path,
+        policy: &PermissionPolicy,
+        subject: Subject,
+    ) -> Result<MkdirResult, EditError> {
+        let components: Vec<OsString> = target
+            .components()
+            .map(|component| component.as_os_str().to_owned())
+            .collect();
+        let last = components
+            .len()
+            .checked_sub(1)
+            .ok_or(PathError::InvalidPath)?;
+
+        let mut prefix = PathBuf::new();
+        let mut leaf_created = false;
+        for (index, component) in components.iter().enumerate() {
+            prefix.push(component);
+            let is_leaf = index == last;
+
+            // Every created/visited prefix stays authorized and excluded-free.
+            self.authorize(&prefix, policy, subject, |path| Effect::Write(path))?;
+
+            let parent = self.check_parents(&prefix)?;
+            let name = file_name(&prefix)?;
+            match entry(&parent, name)? {
+                None => {
+                    match unix::mkdirat(&parent, name, DIRECTORY_MODE) {
+                        Ok(()) => {
+                            if is_leaf {
+                                leaf_created = true;
+                            }
+                        }
+                        // A concurrent creator won the race. The directory is
+                        // still the confined one we are about to verify.
+                        Err(Errno::EXIST) => {
+                            if is_leaf {
+                                leaf_created = false;
+                            }
+                        }
+                        Err(error) => return Err(os_error(error).into()),
+                    }
+                    let directory = self.check_directory_path(&prefix)?;
+                    unix::fchmod(&directory, DIRECTORY_MODE).map_err(os_error)?;
+                    unix::fsync(&parent).map_err(os_error)?;
+                }
+                Some(stat) => {
+                    if file_type(&stat) != FileType::Directory {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "a path component exists and is not a directory",
+                        )
+                        .into());
+                    }
+                    // Re-confine an existing component (rejects symlinks and
+                    // repository boundaries) before descending into it. The
+                    // temporary directory fd closes at the end of the statement.
+                    self.check_directory_path(&prefix)?;
+                    if is_leaf {
+                        leaf_created = false;
+                    }
+                }
+            }
+        }
+
+        Ok(MkdirResult {
+            path: target.to_path_buf(),
+            created: leaf_created,
+        })
+    }
+}
+
+/// Acquire the in-process mutexes and cross-process flocks for the given keys
+/// in one sorted, de-duplicated global order. The closure runs while every
+/// guard and flock is held; locks release when this function returns.
+fn with_sorted_path_locks<T>(
+    keys: &[PathBuf],
+    action: impl FnOnce() -> Result<T, EditError>,
+) -> Result<T, EditError> {
+    let mut ordered = keys.to_vec();
+    ordered.sort();
+    ordered.dedup();
+
+    let mutexes: Vec<Arc<Mutex<()>>> = ordered.iter().map(|key| local_path_mutex(key)).collect();
+    let _local_guards: Vec<_> = mutexes
+        .iter()
+        .map(|mutex| {
+            mutex
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        })
+        .collect();
+    let _process_locks: Vec<File> = ordered
+        .iter()
+        .map(|key| acquire_process_lock(key))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    action()
+}
+
+/// Compute the `[start, end)` byte span of every line in `bytes`. Each span
+/// includes its terminating `\n` (and a preceding `\r`) when present; the final
+/// span ends at EOF for an unterminated last line.
+fn line_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' {
+            let end = index + 1;
+            spans.push((start, end));
+            start = end;
+        }
+    }
+    if start < bytes.len() {
+        spans.push((start, bytes.len()));
+    }
+    spans
+}
+
+/// Pure anchored-edit splice. See [`ProjectRoot::anchored_edit`] for the
+/// exact anchor-span definition.
+fn splice_anchored(
+    base: &[u8],
+    start_line: NonZeroUsize,
+    end_line: NonZeroUsize,
+    anchor: &Sha256Digest,
+    replacement: &str,
+) -> Result<Vec<u8>, EditError> {
+    if start_line > end_line {
+        return Err(EditError::InvalidRange);
+    }
+    // Text-oriented operation: reject binary bases instead of splicing bytes
+    // at line offsets that have no textual meaning.
+    let text = std::str::from_utf8(base).map_err(|_| EditError::InvalidRange)?;
+
+    let spans = line_spans(base);
+    let first = start_line.get() - 1;
+    let last = end_line.get() - 1;
+    if last >= spans.len() {
+        return Err(EditError::InvalidRange);
+    }
+    let range_start = spans[first].0;
+    let range_end = spans[last].1;
+
+    // Line boundaries are 0, EOF, or immediately after an ASCII `\n`, so they
+    // are always UTF-8 character boundaries; the explicit check documents and
+    // enforces the invariant before slicing.
+    if !text.is_char_boundary(range_start) || !text.is_char_boundary(range_end) {
+        return Err(EditError::InvalidRange);
+    }
+
+    if digest(&base[range_start..range_end]) != *anchor {
+        return Err(EditError::AnchorMismatch);
+    }
+
+    let removed = range_end - range_start;
+    let length = base
+        .len()
+        .checked_sub(removed)
+        .and_then(|remaining| remaining.checked_add(replacement.len()))
+        .ok_or(EditError::TooLarge)?;
+    if length > MAX_FILE_BYTES {
+        return Err(EditError::TooLarge);
+    }
+
+    let mut output = Vec::with_capacity(length);
+    output.extend_from_slice(&base[..range_start]);
+    output.extend_from_slice(replacement.as_bytes());
+    output.extend_from_slice(&base[range_end..]);
+    Ok(output)
+}
+
 struct Base {
     stat: Stat,
     bytes: Vec<u8>,
@@ -280,9 +764,10 @@ fn digest(bytes: &[u8]) -> Sha256Digest {
 // Every target path gets its own lock key. In-process threads serialize on a
 // bounded map of per-key mutexes; independent handles/processes serialize on
 // an `flock`ed, content-addressed lock file under the OS temp directory. No
-// lock file is ever created inside the project tree. Each operation takes
-// exactly one path lock and never nests another, so there is no lock-order
-// deadlock.
+// lock file is ever created inside the project tree. Single-path operations
+// take exactly one key; `rename` takes both endpoint keys through
+// [`with_sorted_path_locks`], which always acquires them in global sorted
+// order, so nested acquisition cannot deadlock on inverted ordering.
 
 const PATH_LOCK_MAP_CAPACITY: usize = 4096;
 const LOCK_DIR_NAME: &str = "arma-write-locks";
@@ -548,8 +1033,65 @@ struct PatchRequest {
     edits: Vec<ByteEdit>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnchoredEditRequest {
+    path: PathBuf,
+    /// Expected whole-file base digest (same optimistic concurrency as patch).
+    sha256: Sha256Digest,
+    /// First 1-based line of the replaced range (inclusive).
+    start_line: NonZeroUsize,
+    /// Last 1-based line of the replaced range (inclusive).
+    end_line: NonZeroUsize,
+    /// Digest of the exact current bytes of the selected line span.
+    anchor_sha256: Sha256Digest,
+    replacement: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteRequest {
+    path: PathBuf,
+    /// Optional expected whole-file digest. The canonical field is `sha256`;
+    /// the method-parameter name `expected` and `expected_sha256` are accepted
+    /// as aliases.
+    #[serde(default, alias = "expected", alias = "expected_sha256")]
+    sha256: Option<Sha256Digest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameRequest {
+    /// Current project-relative path.
+    #[serde(alias = "source", alias = "old_path", alias = "old", alias = "src")]
+    from: PathBuf,
+    /// New project-relative path (must not already exist).
+    #[serde(
+        alias = "destination",
+        alias = "new_path",
+        alias = "new",
+        alias = "dst",
+        alias = "dest",
+        alias = "to_path"
+    )]
+    to: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MkdirRequest {
+    path: PathBuf,
+    /// Create missing ancestors (like `mkdir -p`); defaults to false.
+    #[serde(default, alias = "recursive")]
+    parents: bool,
+}
+
 struct WriteTool(std::sync::Arc<ProjectRoot>);
 struct PatchTool(std::sync::Arc<ProjectRoot>);
+struct AnchoredEditTool(std::sync::Arc<ProjectRoot>);
+struct DeleteTool(std::sync::Arc<ProjectRoot>);
+struct RenameTool(std::sync::Arc<ProjectRoot>);
+struct MkdirTool(std::sync::Arc<ProjectRoot>);
 
 impl ToolHandler for WriteTool {
     type Request = WriteRequest;
@@ -593,6 +1135,79 @@ impl ToolHandler for PatchTool {
     }
 }
 
+impl ToolHandler for AnchoredEditTool {
+    type Request = AnchoredEditRequest;
+    type Response = EditResult;
+
+    fn invoke(
+        &self,
+        request: AnchoredEditRequest,
+        context: ToolContext<'_>,
+    ) -> Result<EditResult, ToolFailure> {
+        Ok(self.0.anchored_edit(
+            &request.path,
+            request.sha256,
+            request.start_line,
+            request.end_line,
+            request.anchor_sha256,
+            &request.replacement,
+            context.policy,
+            context.subject,
+        )?)
+    }
+}
+
+impl ToolHandler for DeleteTool {
+    type Request = DeleteRequest;
+    type Response = DeleteResult;
+
+    fn invoke(
+        &self,
+        request: DeleteRequest,
+        context: ToolContext<'_>,
+    ) -> Result<DeleteResult, ToolFailure> {
+        Ok(self.0.delete_file(
+            &request.path,
+            request.sha256,
+            context.policy,
+            context.subject,
+        )?)
+    }
+}
+
+impl ToolHandler for RenameTool {
+    type Request = RenameRequest;
+    type Response = RenameResult;
+
+    fn invoke(
+        &self,
+        request: RenameRequest,
+        context: ToolContext<'_>,
+    ) -> Result<RenameResult, ToolFailure> {
+        Ok(self
+            .0
+            .rename_path(&request.from, &request.to, context.policy, context.subject)?)
+    }
+}
+
+impl ToolHandler for MkdirTool {
+    type Request = MkdirRequest;
+    type Response = MkdirResult;
+
+    fn invoke(
+        &self,
+        request: MkdirRequest,
+        context: ToolContext<'_>,
+    ) -> Result<MkdirResult, ToolFailure> {
+        Ok(self.0.create_directory(
+            &request.path,
+            request.parents,
+            context.policy,
+            context.subject,
+        )?)
+    }
+}
+
 pub fn register(
     registry: &mut ToolRegistry,
     root: std::sync::Arc<ProjectRoot>,
@@ -606,7 +1221,27 @@ pub fn register(
     registry.register(
         identity("patch", build_digest),
         SchemaVersion::V1,
-        PatchTool(root),
+        PatchTool(root.clone()),
+    )?;
+    registry.register(
+        identity("anchored_edit", build_digest),
+        SchemaVersion::V1,
+        AnchoredEditTool(root.clone()),
+    )?;
+    registry.register(
+        identity("delete", build_digest),
+        SchemaVersion::V1,
+        DeleteTool(root.clone()),
+    )?;
+    registry.register(
+        identity("rename", build_digest),
+        SchemaVersion::V1,
+        RenameTool(root.clone()),
+    )?;
+    registry.register(
+        identity("mkdir", build_digest),
+        SchemaVersion::V1,
+        MkdirTool(root),
     )
 }
 
