@@ -701,11 +701,11 @@ fn notes_interview() -> VerificationInterview {
     let helpers = fixture("tests/fixtures/pstack/verify/helpers");
     let helper_body = |name: &str| {
         let script = read(&helpers.join(name));
-        let body = script.trim_start_matches("#!/usr/bin/env sh").trim_start();
-        format!(
-            "#!/usr/bin/env sh\nNOTES_BIN=\"{}\"\nexport NOTES_BIN\n{body}",
-            notes.display()
-        )
+        let body = script
+            .trim_start_matches("#!/usr/bin/env bash")
+            .trim_start_matches("#!/usr/bin/env sh")
+            .trim_start();
+        format!("#!/usr/bin/env bash\nNOTES_LIB=\"${{0%/*}}/notes\"\nexport NOTES_LIB\n{body}")
     };
 
     VerificationInterview {
@@ -771,6 +771,12 @@ fn notes_interview() -> VerificationInterview {
             },
         ],
         helpers: vec![
+            VerificationHelper {
+                name: "notes".into(),
+                relative_path: "scripts/notes".into(),
+                body: read(&notes),
+                invocation: "source scripts/notes".into(),
+            },
             VerificationHelper {
                 name: "launch".into(),
                 relative_path: "scripts/launch".into(),

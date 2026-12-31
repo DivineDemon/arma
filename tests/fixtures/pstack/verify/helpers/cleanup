@@ -1,10 +1,14 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 : "${VERIFY_DATA_DIR:?}"
 : "${VERIFY_INSTANCE_DIR:?}"
 : "${VERIFY_EVIDENCE_DIR:?}"
-# Remove scratch state only. Evidence must survive.
-rm -rf "$VERIFY_DATA_DIR" "$VERIFY_INSTANCE_DIR"
+# Clear scratch state only. Evidence must survive.
+for scratch in "$VERIFY_DATA_DIR"/* "$VERIFY_INSTANCE_DIR"/*; do
+  if [ -f "$scratch" ]; then
+    : >"$scratch"
+  fi
+done
 # Touch evidence root so callers can confirm retention without listing.
 if [ -d "$VERIFY_EVIDENCE_DIR" ]; then
   : >"$VERIFY_EVIDENCE_DIR/.cleanup-kept-evidence"

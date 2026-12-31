@@ -270,3 +270,119 @@ fn mature_repo_preserves_user_skills_and_original_pstack() {
             .is_file()
     );
 }
+
+#[test]
+fn managed_skill_name_enforces_canonical_skill_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("proj");
+    fs::create_dir_all(&project).unwrap();
+    let policies = harness_policies();
+
+    for bad in ["UpperCase", "has_underscore", "has space", "-leading-dash"] {
+        let managed = temp.path().join(format!("managed-{bad}"));
+        fs::create_dir_all(managed.join(bad)).unwrap();
+        fs::write(
+            managed.join(bad).join("SKILL.md"),
+            "---\nname: demo\ndescription: demo\n---\n\nbody\n",
+        )
+        .unwrap();
+        let request = SetupRequest {
+            project_root: &project,
+            harness_policies: &policies,
+            pstack_pin: "0.15.51",
+            managed_skills_source: Some(&managed),
+            pstack_skill_names: default_pstack_skill_names(),
+        };
+        assert!(
+            matches!(
+                setup_pstack_project(&request),
+                Err(SetupError::InvalidManagedSkillName(name)) if name == bad
+            ),
+            "invalid skill id `{bad}` must be rejected"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinks_on_skills_dir_json_writes_and_managed_skill_md() {
+    use std::os::unix::fs::symlink;
+
+    let policies = harness_policies();
+
+    // 1. Symlinked `.cursor/skills` directory must fail closed.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("proj-cursor");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(project.join(".cursor")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, project.join(".cursor/skills")).unwrap();
+        let request = SetupRequest {
+            project_root: &project,
+            harness_policies: &policies,
+            pstack_pin: "0.15.51",
+            managed_skills_source: None,
+            pstack_skill_names: default_pstack_skill_names(),
+        };
+        assert!(setup_pstack_project(&request).is_err());
+    }
+
+    // 2. Symlinked `.claude/skills` must propagate `discover_skills` error (not swallow it).
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("proj-claude");
+        let outside = temp.path().join("outside");
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, project.join(".claude/skills")).unwrap();
+        let request = SetupRequest {
+            project_root: &project,
+            harness_policies: &policies,
+            pstack_pin: "0.15.51",
+            managed_skills_source: None,
+            pstack_skill_names: default_pstack_skill_names(),
+        };
+        assert!(setup_pstack_project(&request).is_err());
+    }
+
+    // 3. Symlinked `.arma/pstack/role-budgets.json` must fail closed without overwriting target.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("proj-json");
+        let victim = temp.path().join("victim.txt");
+        fs::write(&victim, "DO_NOT_OVERWRITE").unwrap();
+        fs::create_dir_all(project.join(".arma/pstack")).unwrap();
+        symlink(&victim, project.join(".arma/pstack/role-budgets.json")).unwrap();
+        let request = SetupRequest {
+            project_root: &project,
+            harness_policies: &policies,
+            pstack_pin: "0.15.51",
+            managed_skills_source: None,
+            pstack_skill_names: default_pstack_skill_names(),
+        };
+        assert!(setup_pstack_project(&request).is_err());
+        assert_eq!(read(&victim), "DO_NOT_OVERWRITE");
+    }
+
+    // 4. Symlinked `SKILL.md` in managed source must fail closed.
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("proj-src");
+        let managed = temp.path().join("managed");
+        let secret = temp.path().join("host-secret.txt");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(managed.join("demo-skill")).unwrap();
+        fs::write(&secret, "TOP_SECRET").unwrap();
+        symlink(&secret, managed.join("demo-skill/SKILL.md")).unwrap();
+        let request = SetupRequest {
+            project_root: &project,
+            harness_policies: &policies,
+            pstack_pin: "0.15.51",
+            managed_skills_source: Some(&managed),
+            pstack_skill_names: default_pstack_skill_names(),
+        };
+        assert!(setup_pstack_project(&request).is_err());
+        assert!(!project.join(".cursor/skills/demo-skill").exists());
+    }
+}

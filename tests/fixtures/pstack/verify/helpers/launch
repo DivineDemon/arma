@@ -1,9 +1,11 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 : "${VERIFY_DATA_DIR:?}"
 : "${VERIFY_INSTANCE_DIR:?}"
-: "${NOTES_BIN:?}"
-mkdir -p "$VERIFY_DATA_DIR" "$VERIFY_INSTANCE_DIR"
-NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" version >"$VERIFY_INSTANCE_DIR/ready.txt"
-grep -q "notes-fixture 1.0.0" "$VERIFY_INSTANCE_DIR/ready.txt"
+: "${NOTES_LIB:?}"
+# shellcheck source=/dev/null
+source "$NOTES_LIB"
+NOTES_DATA_DIR="$VERIFY_DATA_DIR" notes_cli version >"$VERIFY_INSTANCE_DIR/ready.txt"
+ready="$(<"$VERIFY_INSTANCE_DIR/ready.txt")"
+[[ "$ready" == *"notes-fixture 1.0.0"* ]]
 echo "launch-ready"

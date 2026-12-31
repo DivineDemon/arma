@@ -26,13 +26,12 @@ fn notes_bin() -> PathBuf {
 }
 
 fn helper_body(name: &str) -> String {
-    let notes = notes_bin().display().to_string();
-    format!(
-        "#!/usr/bin/env sh\nNOTES_BIN=\"{notes}\"\nexport NOTES_BIN\n{}",
-        read(&fixtures().join("helpers").join(name))
-            .trim_start_matches("#!/usr/bin/env sh")
-            .trim_start()
-    )
+    let raw = read(&fixtures().join("helpers").join(name));
+    let body = raw
+        .trim_start_matches("#!/usr/bin/env bash")
+        .trim_start_matches("#!/usr/bin/env sh")
+        .trim_start();
+    format!("#!/usr/bin/env bash\nNOTES_LIB=\"${{0%/*}}/notes\"\nexport NOTES_LIB\n{body}")
 }
 
 fn interview() -> VerificationInterview {
@@ -101,6 +100,12 @@ fn interview() -> VerificationInterview {
             },
         ],
         helpers: vec![
+            VerificationHelper {
+                name: "notes".into(),
+                relative_path: "scripts/notes".into(),
+                body: read(&notes_bin()),
+                invocation: "source scripts/notes".into(),
+            },
             VerificationHelper {
                 name: "launch".into(),
                 relative_path: "scripts/launch".into(),
@@ -353,4 +358,126 @@ fn promote_rejects_unsafe_skill_name() {
     };
     let skill_dir = project.join(".arma/pstack/verify-staging/verify-notes");
     assert!(promote_verification_skill(&project, &skill_dir, &report).is_err());
+}
+
+#[test]
+fn rejects_helper_relative_path_outside_scripts_including_skill_md() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    for bad in [
+        "SKILL.md",
+        "features/README.md",
+        "scripts",
+        "scripts/.",
+        "scripts/../SKILL.md",
+        "./scripts/launch",
+    ] {
+        let mut spec = interview();
+        spec.helpers[1].relative_path = bad.into();
+        assert!(
+            generate_verification_skill(&project, &spec).is_err(),
+            "helper relative_path `{bad}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn yaml_injection_via_app_name_quotes_and_unicode_line_breaks_is_blocked() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+
+    // Newline/quote in app_name must remain escaped inside double-quoted triggers.
+    let mut quoted = interview();
+    quoted.app_name = "Notes\"\ninject: true".into();
+    let generated = generate_verification_skill(&project, &quoted).unwrap();
+    let body = read(&generated.skill_file);
+    let front_end = body[4..].find("\n---\n").unwrap() + 4;
+    let front = &body[..front_end];
+    for line in front.lines() {
+        assert!(
+            !line.starts_with("inject:"),
+            "app_name newline injected YAML key: {line}"
+        );
+    }
+    assert!(
+        front.contains("triggers: \"/verify-notes, verify Notes\\\"\\ninject: true, acceptance\"")
+    );
+
+    // NUL and Unicode line breaks (NEL, LS, PS) must be rejected outright.
+    for bad in [
+        "App\0Name",
+        "App\u{0085}Name",
+        "App\u{2028}Name",
+        "App\u{2029}Name",
+    ] {
+        let mut spec = interview();
+        spec.description = bad.into();
+        assert!(
+            generate_verification_skill(&project, &spec).is_err(),
+            "forbidden char in description must be rejected"
+        );
+        let mut spec2 = interview();
+        spec2.app_name = bad.into();
+        assert!(
+            generate_verification_skill(&project, &spec2).is_err(),
+            "forbidden char in app_name must be rejected"
+        );
+    }
+}
+
+#[test]
+fn helper_script_cannot_escape_sandbox_or_write_outside_isolation_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let isolation = temp.path().join("iso-escape");
+    fs::create_dir_all(&isolation).unwrap();
+    let outside_target = temp.path().join("escaped.txt");
+
+    let mut spec = interview();
+    // Replace launch helper with an escape attempt outside isolation_root.
+    spec.helpers[1].body = format!(
+        "#!/usr/bin/env bash\nset -eu\nprintf 'PWNED' > \"{}\"\n",
+        outside_target.display()
+    );
+    let generated = generate_verification_skill(&project, &spec).unwrap();
+    let report =
+        evaluate_verification_skill(&project, &generated.skill_dir, "create-note", &isolation)
+            .unwrap();
+    assert_eq!(report.status, EvaluationStatus::Failed);
+    assert!(
+        !outside_target.exists(),
+        "sandbox must block helper writes outside isolation_root"
+    );
+}
+
+#[test]
+fn generated_digest_matches_full_skill_tree_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let generated = generate_verification_skill(&project, &interview()).unwrap();
+    let expected = arma_intelligence::hash_skill_tree(&generated.skill_dir).unwrap();
+    assert_eq!(generated.digest, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_isolation_root_and_skill_dir_are_rejected() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = prepare_project(temp.path());
+    let generated = generate_verification_skill(&project, &interview()).unwrap();
+
+    let real_iso = temp.path().join("real-iso");
+    fs::create_dir_all(&real_iso).unwrap();
+    let link_iso = temp.path().join("link-iso");
+    symlink(&real_iso, &link_iso).unwrap();
+    assert!(
+        evaluate_verification_skill(&project, &generated.skill_dir, "create-note", &link_iso)
+            .is_err()
+    );
+
+    let link_skill = temp.path().join("link-skill");
+    symlink(&generated.skill_dir, &link_skill).unwrap();
+    assert!(evaluate_verification_skill(&project, &link_skill, "create-note", &real_iso).is_err());
 }

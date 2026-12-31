@@ -1,8 +1,10 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 : "${VERIFY_DATA_DIR:?}"
-: "${NOTES_BIN:?}"
-out="$(NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" doctor)"
-echo "$out" | grep -q "ok data_dir="
-echo "$out" | grep -q "version=1.0.0"
+: "${NOTES_LIB:?}"
+# shellcheck source=/dev/null
+source "$NOTES_LIB"
+out="$(NOTES_DATA_DIR="$VERIFY_DATA_DIR" notes_cli doctor)"
+[[ "$out" == *"ok data_dir="* ]]
+[[ "$out" == *"version=1.0.0"* ]]
 echo "doctor-ok"

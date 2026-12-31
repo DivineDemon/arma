@@ -1,19 +1,21 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 set -eu
 : "${VERIFY_DATA_DIR:?}"
 : "${VERIFY_EVIDENCE_DIR:?}"
-: "${NOTES_BIN:?}"
+: "${NOTES_LIB:?}"
+# shellcheck source=/dev/null
+source "$NOTES_LIB"
 feature="${1:?feature id required}"
-mkdir -p "$VERIFY_EVIDENCE_DIR/$feature"
 
 case "$feature" in
   create-note)
-    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" create --title "Release checklist" --body "Tag and publish" \
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" notes_cli create --title "Release checklist" --body "Tag and publish" \
       >"$VERIFY_EVIDENCE_DIR/$feature/create.stdout.txt"
-    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" show "Release checklist" \
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" notes_cli show "Release checklist" \
       >"$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt"
-    grep -q "title=Release checklist" "$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt"
-    grep -q "body=Tag and publish" "$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt"
+    shown="$(<"$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt")"
+    [[ "$shown" == *"title=Release checklist"* ]]
+    [[ "$shown" == *"body=Tag and publish"* ]]
     {
       echo "feature=$feature"
       echo "PASS"
@@ -23,8 +25,8 @@ case "$feature" in
     ;;
   broken-note)
     # Intentionally fails: proves failure retention / no auto-promote.
-    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" create --title "Ghost" --body "x" >/dev/null
-    NOTES_DATA_DIR="$VERIFY_DATA_DIR" "$NOTES_BIN" show "Does Not Exist" \
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" notes_cli create --title "Ghost" --body "x" >/dev/null
+    NOTES_DATA_DIR="$VERIFY_DATA_DIR" notes_cli show "Does Not Exist" \
       >"$VERIFY_EVIDENCE_DIR/$feature/show.stdout.txt" 2>"$VERIFY_EVIDENCE_DIR/$feature/show.stderr.txt" || true
     echo "feature=$feature" >"$VERIFY_EVIDENCE_DIR/$feature/proof.txt"
     echo "FAIL expected missing note" >>"$VERIFY_EVIDENCE_DIR/$feature/proof.txt"

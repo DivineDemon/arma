@@ -8,21 +8,30 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs,
-    path::{Path, PathBuf},
+    fs::{self, OpenOptions},
+    io::Write as _,
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use arma_domain::{ReasoningEffort, Role, RolePolicy};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::skills::{SkillRoots, SkillScope, discover_skills};
+use crate::skills::{
+    SafeReadError, SkillRoots, SkillScope, discover_skills, is_skill_id,
+    read_regular_file_no_symlink,
+};
 
 const ARMA_PSTACK_DIR: &str = ".arma/pstack";
 const ROLE_BUDGETS_FILE: &str = "role-budgets.json";
 const ROLE_BUDGET_OVERRIDE_FILE: &str = "role-budgets.override.json";
 const PIN_FILE: &str = "pin.json";
 const PROJECT_SKILLS_DIR: &str = ".cursor/skills";
+const MAX_SETUP_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Coarse poteto-mode budget tiers from setup-pstack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -215,15 +224,23 @@ pub fn default_pstack_skill_names() -> BTreeSet<String> {
 
 /// Onboard a project with PStack role budgets and compatible skill discovery.
 pub fn setup_pstack_project(request: &SetupRequest<'_>) -> Result<SetupReport, SetupError> {
-    if !request.project_root.is_dir() {
-        return Err(SetupError::MissingProject(
-            request.project_root.display().to_string(),
-        ));
+    match fs::symlink_metadata(request.project_root) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(SetupError::Io {
+                path: request.project_root.display().to_string(),
+                message: "project root must not be a symlink".into(),
+            });
+        }
+        Ok(meta) if meta.is_dir() => {}
+        _ => {
+            return Err(SetupError::MissingProject(
+                request.project_root.display().to_string(),
+            ));
+        }
     }
 
     let mut actions = Vec::new();
-    let arma_dir = request.project_root.join(ARMA_PSTACK_DIR);
-    ensure_dir(&arma_dir)?;
+    let arma_dir = ensure_no_symlink_dir(request.project_root, Path::new(ARMA_PSTACK_DIR))?;
 
     let overrides = load_overrides(&arma_dir.join(ROLE_BUDGET_OVERRIDE_FILE))?;
     let mut role_budgets = generate_role_budgets(request.harness_policies, &overrides);
@@ -241,7 +258,12 @@ pub fn setup_pstack_project(request: &SetupRequest<'_>) -> Result<SetupReport, S
         generated_from: "harness RolePolicy".into(),
         budgets: role_budgets.clone(),
     };
-    let budgets_changed = write_json_if_changed(&budgets_path, &budgets_doc)?;
+    let budgets_changed = write_json_if_changed(
+        request.project_root,
+        Path::new(ARMA_PSTACK_DIR),
+        ROLE_BUDGETS_FILE,
+        &budgets_doc,
+    )?;
     actions.push(SetupAction::WroteRoleBudgets {
         path: budgets_path,
         changed: budgets_changed,
@@ -252,16 +274,20 @@ pub fn setup_pstack_project(request: &SetupRequest<'_>) -> Result<SetupReport, S
         pin: request.pstack_pin.to_owned(),
         managed_by: "arma".into(),
     };
-    let pin_changed = write_json_if_changed(&pin_path, &pin_doc)?;
+    let pin_changed = write_json_if_changed(
+        request.project_root,
+        Path::new(ARMA_PSTACK_DIR),
+        PIN_FILE,
+        &pin_doc,
+    )?;
     actions.push(SetupAction::WrotePin {
         path: pin_path,
         changed: pin_changed,
     });
 
-    let skills_dir = request.project_root.join(PROJECT_SKILLS_DIR);
-    ensure_dir(&skills_dir)?;
+    let skills_dir = ensure_no_symlink_dir(request.project_root, Path::new(PROJECT_SKILLS_DIR))?;
 
-    let existing = discover_project_skills(request.project_root);
+    let existing = discover_project_skills(request.project_root)?;
     let mut preserved_user = BTreeSet::new();
     let mut preserved_pstack = BTreeSet::new();
     for skill in &existing {
@@ -280,19 +306,43 @@ pub fn setup_pstack_project(request: &SetupRequest<'_>) -> Result<SetupReport, S
 
     let mut installed = Vec::new();
     if let Some(source) = request.managed_skills_source {
-        if !source.is_dir() {
-            return Err(SetupError::InvalidManagedSource(
-                source.display().to_string(),
-            ));
+        match fs::symlink_metadata(source) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(SetupError::Io {
+                    path: source.display().to_string(),
+                    message: "managed skills source must not be a symlink".into(),
+                });
+            }
+            Ok(meta) if meta.is_dir() => {}
+            _ => {
+                return Err(SetupError::InvalidManagedSource(
+                    source.display().to_string(),
+                ));
+            }
         }
         for managed in list_managed_skills(source)? {
             ensure_safe_skill_name(&managed.name)?;
             let dest = skills_dir.join(&managed.name);
-            if dest.exists() {
-                actions.push(SetupAction::SkippedExistingManaged {
-                    name: managed.name.clone(),
-                });
-                continue;
+            match fs::symlink_metadata(&dest) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(SetupError::Io {
+                        path: dest.display().to_string(),
+                        message: "refusing symlinked destination skill path".into(),
+                    });
+                }
+                Ok(_) => {
+                    actions.push(SetupAction::SkippedExistingManaged {
+                        name: managed.name.clone(),
+                    });
+                    continue;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(SetupError::Io {
+                        path: dest.display().to_string(),
+                        message: err.to_string(),
+                    });
+                }
             }
             copy_skill_dir(&managed.path, &dest)?;
             installed.push(managed.name.clone());
@@ -303,7 +353,7 @@ pub fn setup_pstack_project(request: &SetupRequest<'_>) -> Result<SetupReport, S
     }
 
     // Re-discover after installs for the compatible inventory.
-    let after = discover_project_skills(request.project_root);
+    let after = discover_project_skills(request.project_root)?;
     let mut compatible_skills = Vec::new();
     for skill in after {
         let origin = if preserved_user.contains(&skill.name) {
@@ -388,27 +438,50 @@ pub fn generate_role_budgets(
 }
 
 fn load_overrides(path: &Path) -> Result<RoleBudgetOverrides, SetupError> {
-    if !path.is_file() {
-        return Ok(RoleBudgetOverrides::default());
-    }
-    let raw = fs::read_to_string(path).map_err(|err| SetupError::Io {
-        path: path.display().to_string(),
-        message: err.to_string(),
-    })?;
+    let bytes = match read_regular_file_no_symlink(path, MAX_SETUP_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(SafeReadError::NotFound) => return Ok(RoleBudgetOverrides::default()),
+        Err(SafeReadError::Symlink) => {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: "symlink not allowed for role-budget overrides".into(),
+            });
+        }
+        Err(SafeReadError::NotRegularFile) => {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: "role-budget override path is not a regular file".into(),
+            });
+        }
+        Err(SafeReadError::TooLarge) => {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: "role-budget override file exceeds size limit".into(),
+            });
+        }
+        Err(SafeReadError::Io) => {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: "failed to read role-budget overrides".into(),
+            });
+        }
+    };
+    let raw =
+        String::from_utf8(bytes).map_err(|err| SetupError::InvalidOverride(err.to_string()))?;
     serde_json::from_str(&raw).map_err(|err| SetupError::InvalidOverride(err.to_string()))
 }
 
-fn discover_project_skills(project_root: &Path) -> Vec<DiscoveredProjectSkill> {
+fn discover_project_skills(project_root: &Path) -> Result<Vec<DiscoveredProjectSkill>, SetupError> {
     let discovery = discover_skills(&SkillRoots::from_parts(
         Some(project_root.to_path_buf()),
         None,
         None,
     ))
-    .unwrap_or_else(|_| crate::skills::SkillDiscovery {
-        skills: Vec::new(),
-        findings: Vec::new(),
-    });
-    discovery
+    .map_err(|err| SetupError::Io {
+        path: project_root.display().to_string(),
+        message: err.to_string(),
+    })?;
+    Ok(discovery
         .skills
         .into_iter()
         .filter(|skill| skill.scope == SkillScope::Project)
@@ -416,7 +489,7 @@ fn discover_project_skills(project_root: &Path) -> Vec<DiscoveredProjectSkill> {
             name: skill.metadata.name,
             path: skill.skill_dir,
         })
-        .collect()
+        .collect())
 }
 
 #[derive(Debug, Clone)]
@@ -440,9 +513,8 @@ fn list_managed_skills(source: &Path) -> Result<Vec<ManagedSkill>, SetupError> {
 
 /// Collect managed skill directories anywhere below `source`.
 ///
-/// Skill names are relative to `source` (components joined with `/`), so a
-/// skill nested at `<source>/evil/name` gets the name `evil/name`; the
-/// caller rejects such names because they are not safe path segments.
+/// Rejects symlinks anywhere under `source` so managed skill installation can
+/// never read outside `source` or loop on symlink cycles.
 fn collect_managed_skill_dirs(
     dir: &Path,
     rel_prefix: &Path,
@@ -457,83 +529,200 @@ fn collect_managed_skill_dirs(
             path: dir.display().to_string(),
             message: err.to_string(),
         })?;
-        // Do not follow symlinks: they could point outside the managed source
-        // and create cycles or traversal.
         let file_type = entry.file_type().map_err(|err| SetupError::Io {
             path: dir.display().to_string(),
             message: err.to_string(),
         })?;
+        let path = entry.path();
+        if file_type.is_symlink() {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: "symlinks are not allowed in managed skills source".into(),
+            });
+        }
         if !file_type.is_dir() {
             continue;
         }
-        let path = entry.path();
         let child_rel = rel_prefix.join(entry.file_name());
-        if path.join("SKILL.md").is_file() {
-            skills.push(ManagedSkill {
-                name: child_rel.to_string_lossy().into_owned(),
-                path: path.clone(),
-            });
+        let skill_md = path.join("SKILL.md");
+        match fs::symlink_metadata(&skill_md) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(SetupError::Io {
+                    path: skill_md.display().to_string(),
+                    message: "symlinked SKILL.md is not allowed in managed skills source".into(),
+                });
+            }
+            Ok(meta) if meta.is_file() => {
+                skills.push(ManagedSkill {
+                    name: child_rel.to_string_lossy().into_owned(),
+                    path: path.clone(),
+                });
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(SetupError::Io {
+                    path: skill_md.display().to_string(),
+                    message: err.to_string(),
+                });
+            }
         }
         collect_managed_skill_dirs(&path, &child_rel, skills)?;
     }
     Ok(())
 }
 
-/// `managed.name` is joined into the project skills directory, so it must be
-/// a single path segment: non-empty and free of separators, `.` and `..`.
+/// `managed.name` is joined into the project skills directory and registered
+/// as a skill identifier, so it must satisfy the canonical `is_skill_id` rule.
 fn ensure_safe_skill_name(name: &str) -> Result<(), SetupError> {
-    let safe = !name.is_empty()
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
-        && name != "."
-        && name != "..";
-    if !safe {
+    if !is_skill_id(name) {
         return Err(SetupError::InvalidManagedSkillName(name.to_owned()));
     }
     Ok(())
 }
 
 fn copy_skill_dir(source: &Path, dest: &Path) -> Result<(), SetupError> {
-    ensure_dir(dest)?;
     let skill_file = source.join("SKILL.md");
+    let bytes = read_regular_file_no_symlink(&skill_file, MAX_SETUP_FILE_BYTES).map_err(|err| {
+        SetupError::Io {
+            path: skill_file.display().to_string(),
+            message: format!("failed to read managed SKILL.md safely: {err:?}"),
+        }
+    })?;
+    fs::create_dir(dest).map_err(|err| SetupError::Io {
+        path: dest.display().to_string(),
+        message: err.to_string(),
+    })?;
     let dest_file = dest.join("SKILL.md");
-    fs::copy(&skill_file, &dest_file).map_err(|err| SetupError::Io {
+    let mut out = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&dest_file)
+        .map_err(|err| SetupError::Io {
+            path: dest_file.display().to_string(),
+            message: err.to_string(),
+        })?;
+    out.write_all(&bytes).map_err(|err| SetupError::Io {
         path: dest_file.display().to_string(),
         message: err.to_string(),
     })?;
     Ok(())
 }
 
-fn ensure_dir(path: &Path) -> Result<(), SetupError> {
-    fs::create_dir_all(path).map_err(|err| SetupError::Io {
-        path: path.display().to_string(),
-        message: err.to_string(),
-    })
+fn ensure_no_symlink_dir(base: &Path, relative: &Path) -> Result<PathBuf, SetupError> {
+    let mut current = base.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                current.push(part);
+                match fs::symlink_metadata(&current) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(SetupError::Io {
+                            path: current.display().to_string(),
+                            message: "symlink directory is not allowed".into(),
+                        });
+                    }
+                    Ok(meta) if !meta.is_dir() => {
+                        return Err(SetupError::Io {
+                            path: current.display().to_string(),
+                            message: "expected directory".into(),
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        fs::create_dir(&current).map_err(|err| SetupError::Io {
+                            path: current.display().to_string(),
+                            message: err.to_string(),
+                        })?;
+                    }
+                    Err(err) => {
+                        return Err(SetupError::Io {
+                            path: current.display().to_string(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+            _ => {
+                return Err(SetupError::Io {
+                    path: relative.display().to_string(),
+                    message: "invalid relative directory path".into(),
+                });
+            }
+        }
+    }
+    Ok(current)
 }
 
-fn write_json_if_changed<T: Serialize>(path: &Path, value: &T) -> Result<bool, SetupError> {
+fn write_json_if_changed<T: Serialize>(
+    base: &Path,
+    rel_dir: &Path,
+    file_name: &str,
+    value: &T,
+) -> Result<bool, SetupError> {
+    let dir = ensure_no_symlink_dir(base, rel_dir)?;
+    let path = dir.join(file_name);
     let rendered = serde_json::to_string_pretty(value).map_err(|err| SetupError::Io {
         path: path.display().to_string(),
         message: err.to_string(),
     })?;
     let rendered = format!("{rendered}\n");
-    if path.is_file() {
-        let existing = fs::read_to_string(path).map_err(|err| SetupError::Io {
-            path: path.display().to_string(),
-            message: err.to_string(),
-        })?;
-        if existing == rendered {
-            return Ok(false);
+    match read_regular_file_no_symlink(&path, MAX_SETUP_FILE_BYTES) {
+        Ok(existing) => {
+            if existing == rendered.as_bytes() {
+                return Ok(false);
+            }
+        }
+        Err(SafeReadError::NotFound) => {}
+        Err(SafeReadError::Symlink) => {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: "refusing to overwrite symlinked JSON file".into(),
+            });
+        }
+        Err(err) => {
+            return Err(SetupError::Io {
+                path: path.display().to_string(),
+                message: format!("refusing unsafe JSON destination: {err:?}"),
+            });
         }
     }
-    if let Some(parent) = path.parent() {
-        ensure_dir(parent)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(
+        ".{file_name}.tmp-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp_path)
+        .map_err(|err| SetupError::Io {
+            path: tmp_path.display().to_string(),
+            message: err.to_string(),
+        })?;
+    if let Err(err) = file
+        .write_all(rendered.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SetupError::Io {
+            path: path.display().to_string(),
+            message: err.to_string(),
+        });
     }
-    fs::write(path, rendered).map_err(|err| SetupError::Io {
-        path: path.display().to_string(),
-        message: err.to_string(),
-    })?;
+    drop(file);
+    if let Err(err) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SetupError::Io {
+            path: path.display().to_string(),
+            message: err.to_string(),
+        });
+    }
     Ok(true)
 }
 

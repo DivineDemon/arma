@@ -1008,7 +1008,7 @@ fn unquote(value: &str) -> String {
     value.to_owned()
 }
 
-fn is_skill_id(name: &str) -> bool {
+pub(crate) fn is_skill_id(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
