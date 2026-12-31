@@ -2,11 +2,31 @@
 target/
 __pycache__/
 
-# Local harness state and credentials.
+# Local harness state and credentials (synced with paths::protected_name()).
 .arma/
+.ssh/
+.aws/
+.gnupg/
+.kube/
+.docker/
+.gcloud/
+.azure/
 .env
 .env.*
 !.env.example
+.envrc
+.npmrc
+.pypirc
+.netrc
+.git-credentials
+.vault-token
+credentials.json
+id_rsa
+id_ed25519
+id_ecdsa
+id_dsa
+id_ecdsa_sk
+id_ed25519_sk
 *.local.toml
 *.sqlite
 *.sqlite-*
@@ -18,6 +38,10 @@ __pycache__/
 *.key
 *.p12
 *.pfx
+*.tfstate
+*.tfstate.backup
+*.tfvars
+*.tfvars.json
 
 # Local OS and editor/agent metadata.
 .DS_Store
