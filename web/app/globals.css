@@ -9,35 +9,49 @@
 :root {
   --radius: 0.25rem;
 
-  --background: oklch(0.9528 0.0127 86.8);            /* #F3EFE6 Drafting Paper */
-  --foreground: oklch(0.1784 0.0026 67.7);            /* #121110 Carbon Ink */
+  --background: oklch(0.9528 0.0127 86.8);
+  /* #F3EFE6 Drafting Paper */
+  --foreground: oklch(0.1784 0.0026 67.7);
+  /* #121110 Carbon Ink */
 
-  --card: oklch(0.9768 0.0086 84.6);                  /* #FAF7F1 Rag Paper */
+  --card: oklch(0.9768 0.0086 84.6);
+  /* #FAF7F1 Rag Paper */
   --card-foreground: oklch(0.1784 0.0026 67.7);
 
   --popover: oklch(0.9768 0.0086 84.6);
   --popover-foreground: oklch(0.1784 0.0026 67.7);
 
-  --primary: oklch(0.1784 0.0026 67.7);               /* #121110 */
-  --primary-foreground: oklch(0.9528 0.0127 86.8);    /* #F3EFE6 */
+  --primary: oklch(0.1784 0.0026 67.7);
+  /* #121110 */
+  --primary-foreground: oklch(0.9528 0.0127 86.8);
+  /* #F3EFE6 */
 
-  --secondary: oklch(0.9109 0.0186 86.1);             /* #E7E1D4 */
+  --secondary: oklch(0.9109 0.0186 86.1);
+  /* #E7E1D4 */
   --secondary-foreground: oklch(0.1784 0.0026 67.7);
 
-  --muted: oklch(0.9203 0.0173 84.6);                 /* #EAE4D8 */
-  --muted-foreground: oklch(0.4633 0.0162 78.2);      /* #5E584F */
+  --muted: oklch(0.9203 0.0173 84.6);
+  /* #EAE4D8 */
+  --muted-foreground: oklch(0.4633 0.0162 78.2);
+  /* #5E584F */
 
-  --accent: oklch(0.8898 0.0216 85.9);                /* #E1DACB */
+  --accent: oklch(0.8898 0.0216 85.9);
+  /* #E1DACB */
   --accent-foreground: oklch(0.1784 0.0026 67.7);
 
-  --destructive: oklch(0.5348 0.1923 29.3);           /* #C4291E */
+  --destructive: oklch(0.5348 0.1923 29.3);
+  /* #C4291E */
   --destructive-foreground: oklch(0.9796 0.0057 84.6);
 
-  --border: oklch(0.8483 0.0187 78.2);                /* #D4CCC0 */
-  --input: oklch(0.8113 0.0218 79.1);                 /* #C9C0B2 */
-  --ring: oklch(0.5348 0.1923 29.3);                  /* #C4291E */
+  --border: oklch(0.8483 0.0187 78.2);
+  /* #D4CCC0 */
+  --input: oklch(0.8113 0.0218 79.1);
+  /* #C9C0B2 */
+  --ring: oklch(0.5348 0.1923 29.3);
+  /* #C4291E */
 
-  --signal: oklch(0.5348 0.1923 29.3);                /* #C4291E */
+  --signal: oklch(0.5348 0.1923 29.3);
+  /* #C4291E */
   --signal-foreground: oklch(0.9796 0.0057 84.6);
 
   --chart-1: oklch(0.5348 0.1923 29.3);
@@ -53,35 +67,50 @@
 }
 
 .dark {
-  --background: oklch(0.1599 0.0027 67.6);            /* #0E0D0C Obsidian */
-  --foreground: oklch(0.9432 0.0111 89.7);            /* #EFECE4 Tungsten Bone */
+  --background: oklch(0.1599 0.0027 67.6);
+  /* #0E0D0C Obsidian */
+  --foreground: oklch(0.9432 0.0111 89.7);
+  /* #EFECE4 Tungsten Bone */
 
-  --card: oklch(0.1961 0.0042 84.6);                  /* #161513 Cast Iron */
+  --card: oklch(0.1961 0.0042 84.6);
+  /* #161513 Cast Iron */
   --card-foreground: oklch(0.9432 0.0111 89.7);
 
-  --popover: oklch(0.2193 0.0050 67.6);               /* #1C1A18 Breech Dark */
+  --popover: oklch(0.2193 0.0050 67.6);
+  /* #1C1A18 Breech Dark */
   --popover-foreground: oklch(0.9432 0.0111 89.7);
 
-  --primary: oklch(0.9432 0.0111 89.7);               /* #EFECE4 */
-  --primary-foreground: oklch(0.1599 0.0027 67.6);    /* #0E0D0C */
+  --primary: oklch(0.9432 0.0111 89.7);
+  /* #EFECE4 */
+  --primary-foreground: oklch(0.1599 0.0027 67.6);
+  /* #0E0D0C */
 
-  --secondary: oklch(0.2488 0.0063 78.2);             /* #23211E Graphite */
+  --secondary: oklch(0.2488 0.0063 78.2);
+  /* #23211E Graphite */
   --secondary-foreground: oklch(0.9432 0.0111 89.7);
 
-  --muted: oklch(0.2193 0.0050 67.6);                 /* #1C1A18 Soot */
-  --muted-foreground: oklch(0.6691 0.0192 81.3);      /* #9B9488 Pewter */
+  --muted: oklch(0.2193 0.0050 67.6);
+  /* #1C1A18 Soot */
+  --muted-foreground: oklch(0.6691 0.0192 81.3);
+  /* #9B9488 Pewter */
 
-  --accent: oklch(0.2745 0.0085 75.2);                /* #2A2723 Burnished Steel */
+  --accent: oklch(0.2745 0.0085 75.2);
+  /* #2A2723 Burnished Steel */
   --accent-foreground: oklch(0.9432 0.0111 89.7);
 
-  --destructive: oklch(0.6231 0.1957 28.7);           /* #E5483B Reticle Vermilion */
+  --destructive: oklch(0.6231 0.1957 28.7);
+  /* #E5483B Reticle Vermilion */
   --destructive-foreground: oklch(0.1599 0.0027 67.6);
 
-  --border: oklch(0.2868 0.0084 75.2);                /* #2D2A26 */
-  --input: oklch(0.3106 0.0097 80.7);                 /* #33302B */
-  --ring: oklch(0.6231 0.1957 28.7);                  /* #E5483B */
+  --border: oklch(0.2868 0.0084 75.2);
+  /* #2D2A26 */
+  --input: oklch(0.3106 0.0097 80.7);
+  /* #33302B */
+  --ring: oklch(0.6231 0.1957 28.7);
+  /* #E5483B */
 
-  --signal: oklch(0.6231 0.1957 28.7);                /* #E5483B */
+  --signal: oklch(0.6231 0.1957 28.7);
+  /* #E5483B */
   --signal-foreground: oklch(0.1599 0.0027 67.6);
 
   --chart-1: oklch(0.6231 0.1957 28.7);
@@ -147,7 +176,11 @@
     font-feature-settings: "zero" 1, "tnum" 1;
   }
 
-  h1, h2, h3, h4, .font-display {
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
     font-family: var(--font-heading);
     letter-spacing: -0.025em;
   }
@@ -164,18 +197,33 @@
  * ============================================================================ */
 
 @keyframes arma-bayer-march-x {
-  from { background-position: 0 0; }
-  to   { background-position: 16px 0; }
+  from {
+    background-position: 0 0;
+  }
+
+  to {
+    background-position: 16px 0;
+  }
 }
 
 @keyframes arma-bayer-march-diag {
-  from { background-position: 0 0, 2px 2px; }
-  to   { background-position: 16px 0, 18px 2px; }
+  from {
+    background-position: 0 0, 2px 2px;
+  }
+
+  to {
+    background-position: 16px 0, 18px 2px;
+  }
 }
 
 @keyframes arma-reticle-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes arma-dialog-in {
@@ -183,6 +231,7 @@
     opacity: 0;
     transform: translate(-50%, -48%) scale(0.97);
   }
+
   to {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
@@ -190,8 +239,13 @@
 }
 
 @keyframes arma-overlay-in {
-  from { opacity: 0; }
-  to   { opacity: 1; }
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
 @keyframes arma-tab-in {
@@ -199,6 +253,7 @@
     opacity: 0;
     transform: translateY(6px);
   }
+
   to {
     opacity: 1;
     transform: translateY(0);
@@ -206,13 +261,27 @@
 }
 
 @keyframes arma-accordion-down {
-  from { height: 0; opacity: 0; }
-  to   { height: var(--radix-accordion-content-height); opacity: 1; }
+  from {
+    height: 0;
+    opacity: 0;
+  }
+
+  to {
+    height: var(--radix-accordion-content-height);
+    opacity: 1;
+  }
 }
 
 @keyframes arma-accordion-up {
-  from { height: var(--radix-accordion-content-height); opacity: 1; }
-  to   { height: 0; opacity: 0; }
+  from {
+    height: var(--radix-accordion-content-height);
+    opacity: 1;
+  }
+
+  to {
+    height: 0;
+    opacity: 0;
+  }
 }
 
 /* Animated 25% Bayer strip for non-text card accents */
@@ -232,10 +301,8 @@
 
 /* Animated 50% Bayer checkerboard band for structural section separators */
 .arma-dither-dense {
-  background-image: repeating-conic-gradient(
-    var(--dither-ink-strong) 0% 25%,
-    transparent 0% 50%
-  );
+  background-image: repeating-conic-gradient(var(--dither-ink-strong) 0% 25%,
+      transparent 0% 50%);
   background-size: 4px 4px;
   animation: arma-bayer-march-x 3.2s steps(4) infinite;
 }
@@ -243,10 +310,8 @@
 /* Crisp 1-bit modal overlay scrim (no text behind it) */
 .arma-dither-scrim {
   background-color: color-mix(in oklch, var(--background) 64%, transparent);
-  background-image: repeating-conic-gradient(
-    var(--dither-scrim) 0% 25%,
-    transparent 0% 50%
-  );
+  background-image: repeating-conic-gradient(var(--dither-scrim) 0% 25%,
+      transparent 0% 50%);
   background-size: 4px 4px;
   animation: arma-overlay-in 180ms ease-out;
 }
@@ -271,6 +336,7 @@
   html {
     scroll-behavior: auto;
   }
+
   .arma-dither-dense,
   .arma-dither-strip-animated,
   .group:hover .arma-dither-strip,
@@ -281,4 +347,8 @@
   .animate-accordion-up {
     animation: none !important;
   }
+}
+
+::-webkit-scrollbar {
+  display: none;
 }

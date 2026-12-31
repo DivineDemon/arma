@@ -604,6 +604,7 @@ fn non_escaping_trick_names_are_admitted_but_stay_confined() {
         "src/\u{200f}file.rs",
         "...",
         "a/.../b",
+        "\u{feff}..",
     ];
     for raw in blocked {
         assert!(
@@ -645,8 +646,6 @@ fn non_escaping_trick_names_are_admitted_but_stay_confined() {
         "normal/path/file.rs",
         "a-b_c.d/e",
         " src/lib.rs ",
-        // BOM-prefixed dots are a literal name, not the parent component.
-        "\u{feff}..",
     ];
     let root = Path::new("/workspace/root");
     for raw in contained {
