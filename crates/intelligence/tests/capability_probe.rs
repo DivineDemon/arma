@@ -1528,3 +1528,74 @@ fn removing_a_route_after_one_sample_stops_the_probe_batch() {
     assert_eq!(report.samples_sent, 1);
     assert_eq!(report.record.confidence, Confidence::Low);
 }
+
+#[test]
+fn probe_rejects_scope_mismatch_before_reading_cache_and_handles_clock_rollback() {
+    let route = identity(
+        "openrouter",
+        account("0000000000a1"),
+        "upstream",
+        "author/free",
+        "v1",
+    );
+    let mut registry = arma_intelligence::IdentityRegistry::new();
+    record_at(
+        &mut registry,
+        route.clone(),
+        None,
+        provider_prices(zero_token_prices()),
+        10,
+    );
+    let history = publish(&[(&route, Some(ModelAvailability::Listed))]);
+    let scope = scope_for(&route);
+    let claim = inputs(included("allowance"), Promotion::None, None);
+    let mut probes = CapabilityProbes::new(policy(3, 60));
+    let mut script = Script::new();
+    script.demonstrate_all();
+
+    let first = probes
+        .probe(
+            &route,
+            ProbeContext {
+                catalog: catalog(&history, &scope, &registry, at(1_000)),
+                inputs: Some(&claim),
+            },
+            &mut script,
+        )
+        .unwrap();
+    assert_eq!(first.cache, CacheUse::Measured);
+
+    // Mismatched scope must fail closed BEFORE reading cached record.
+    let foreign_scope = CatalogScope {
+        provider_id: route.provider_id.clone(),
+        account_id: account("0000000000ff"),
+        partition: "default".into(),
+    };
+    let err = probes
+        .probe(
+            &route,
+            ProbeContext {
+                catalog: catalog(&history, &foreign_scope, &registry, at(1_005)),
+                inputs: Some(&claim),
+            },
+            &mut script,
+        )
+        .unwrap_err();
+    assert_eq!(err, ProbeError::Denied(ProbeDenial::ScopeMismatch));
+
+    // Clock rollback (now < probed_at) must not serve stale/future cache.
+    script.demonstrate_all();
+    let rolled_back = probes
+        .probe(
+            &route,
+            ProbeContext {
+                catalog: catalog(&history, &scope, &registry, at(500)),
+                inputs: Some(&claim),
+            },
+            &mut script,
+        )
+        .unwrap();
+    assert_eq!(rolled_back.cache, CacheUse::Measured);
+    assert_eq!(rolled_back.samples_sent, 3);
+    assert_eq!(rolled_back.record.probed_at, at(500));
+}

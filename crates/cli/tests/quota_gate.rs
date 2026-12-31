@@ -10,7 +10,7 @@ use std::{num::NonZeroU32, sync::Barrier, thread, time::Duration};
 use arma_domain::*;
 use arma_intelligence::{
     AccountEntitlement, Annotated, DispatchPurpose, EntitlementKind, FreeDenial, FreeInputs,
-    Promotion, SpendAuthDenial, SpendChannel, authorize_dispatch_spend,
+    Promotion, RequestTokenEnvelope, SpendAuthDenial, SpendChannel, authorize_dispatch_spend,
 };
 use arma_store::{QuotaLedger, QuotaRoundBounds, StateDirs, StoreError};
 
@@ -218,8 +218,19 @@ fn admit_then_reserve(
     purpose: DispatchPurpose,
     now: UtcTimestamp,
 ) -> Result<(), SpendAuthDenial> {
-    let auth =
-        authorize_dispatch_spend(spend, Some(pricing), Some(inputs), Some(0), 0, purpose, now)?;
+    let auth = authorize_dispatch_spend(
+        spend,
+        Some(pricing),
+        Some(inputs),
+        RequestTokenEnvelope {
+            input_tokens: 1,
+            output_tokens: 1,
+        },
+        Some(0),
+        0,
+        purpose,
+        now,
+    )?;
     assert_eq!(auth.channel, SpendChannel::SubscriptionAllowance);
     ledger.reserve(hold, now).map_err(|error| {
         panic!("authorized free route must reach the ledger: {error:?}");
@@ -245,6 +256,10 @@ fn zero_spend_blocks_payable_and_expired_free_before_any_hold() {
             SpendLimit::FreeOnly,
             Some(&paid_prices()),
             Some(&included()),
+            RequestTokenEnvelope {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
             Some(0),
             0,
             purpose,

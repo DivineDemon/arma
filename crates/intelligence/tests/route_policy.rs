@@ -10,9 +10,10 @@ use arma_domain::{
 };
 use arma_intelligence::{
     AccountAuthorization, DataPolicy, DeadlineConstraint, EligibleRoute, FitConstraints,
-    HardConstraintDenial, HardConstraints, HealthConstraint, ModelRequirementsView, QualityFloor,
-    RiskLevel, RouteCandidate, RoutingObjective, SpendConstraint, apply_hard_constraints,
-    eligible_routes, policy_version, rank_eligible, select_route,
+    HardConstraintDenial, HardConstraints, HealthConstraint, ModelRequirementsView,
+    PRICING_STALE_AFTER_MS, PolicyClock, QualityFloor, RiskLevel, RouteCandidate, RoutingObjective,
+    SpendConstraint, apply_hard_constraints, eligible_routes, policy_version, rank_eligible,
+    select_route,
 };
 
 fn account(n: u8) -> ProviderAccountId {
@@ -29,6 +30,14 @@ fn route(provider: &str, account_n: u8, model: &str) -> ModelRoute {
     }
 }
 
+fn fresh_provenance() -> Provenance {
+    Provenance {
+        source: EvidenceSource::ProviderReported,
+        method: "endpoints".into(),
+        observed_at: UtcTimestamp::from_unix_millis(10),
+    }
+}
+
 fn descriptor(selected: ModelRoute, context: u64, caps: Vec<Capability>) -> ModelDescriptor {
     ModelDescriptor {
         route: selected,
@@ -39,9 +48,9 @@ fn descriptor(selected: ModelRoute, context: u64, caps: Vec<Capability>) -> Mode
         output_modalities: Some(vec![arma_domain::Modality::Text]),
         capabilities: Some(caps),
         reasoning: None,
-        prices: None,
+        prices: Some(zero_quotes()),
         availability: None,
-        provenance: None,
+        provenance: Some(fresh_provenance()),
     }
 }
 
@@ -77,16 +86,29 @@ fn base_constraints(accounts: BTreeSet<ProviderAccountId>) -> HardConstraints {
             reject_blocked: true,
         },
         role_override: None,
+        clock: PolicyClock {
+            now: UtcTimestamp::from_unix_millis(100),
+        },
     }
 }
 
 fn capable(selected: ModelRoute, risk: RiskLevel, pico: u64, free: bool) -> RouteCandidate {
+    let mut desc = descriptor(
+        selected,
+        8_000,
+        vec![Capability::StructuredOutput, Capability::ToolCalls],
+    );
+    desc.prices = Some(if free && pico == 0 {
+        zero_quotes()
+    } else {
+        vec![
+            quote(PriceUnit::InputToken, 0),
+            quote(PriceUnit::OutputToken, 0),
+            quote(PriceUnit::Request, pico),
+        ]
+    });
     RouteCandidate {
-        descriptor: descriptor(
-            selected,
-            8_000,
-            vec![Capability::StructuredOutput, Capability::ToolCalls],
-        ),
+        descriptor: desc,
         risk_capability: risk,
         account_authorized: true,
         known_pico_usd: Some(pico),
@@ -304,6 +326,11 @@ fn fit_constraints_reject_insufficient_context_before_price_ranking() {
     small.descriptor = descriptor(tiny.clone(), 4_000, vec![Capability::StructuredOutput]);
     let mut large = capable(wide.clone(), RiskLevel::Low, 100, false);
     large.descriptor = descriptor(wide.clone(), 32_000, vec![Capability::StructuredOutput]);
+    large.descriptor.prices = Some(vec![
+        quote(PriceUnit::InputToken, 0),
+        quote(PriceUnit::OutputToken, 0),
+        quote(PriceUnit::Request, 100),
+    ]);
 
     let verdicts = apply_hard_constraints(&constraints, &[small, large.clone()]);
     assert!(matches!(
@@ -442,7 +469,7 @@ fn upper_bound_is_derived_from_descriptor_prices_and_validated() {
     let mut candidate = with_prices(
         capable(paid.clone(), RiskLevel::Low, 100, false),
         Some(prices.clone()),
-        None,
+        Some(fresh_provenance()),
     );
     candidate.upper_bound_pico_usd = Some(1);
 
@@ -470,7 +497,7 @@ fn upper_bound_is_derived_from_descriptor_prices_and_validated() {
     let request_candidate = with_prices(
         capable(paid.clone(), RiskLevel::Low, 100, false),
         Some(with_request),
-        None,
+        Some(fresh_provenance()),
     );
     let short = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 4_049);
     let verdicts = apply_hard_constraints(&short, std::slice::from_ref(&request_candidate));
@@ -489,7 +516,7 @@ fn upper_bound_is_derived_from_descriptor_prices_and_validated() {
             quote(PriceUnit::OutputToken, 4),
             quote(PriceUnit::CacheReadToken, 1),
         ]),
-        None,
+        Some(fresh_provenance()),
     );
     let wide = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 100_000);
     let verdicts = apply_hard_constraints(&wide, &[unmodeled]);
@@ -550,7 +577,7 @@ fn zero_bound_and_cap_ceilings_are_enforced() {
     let candidate = with_prices(
         capable(paid.clone(), RiskLevel::Low, 2_000, false),
         Some(prices),
-        None,
+        Some(fresh_provenance()),
     );
     for (task, day, month) in [
         (1_999, 10_000, 10_000),
@@ -618,5 +645,79 @@ fn account_authorization_requires_boolean_and_allowlist() {
     assert!(matches!(
         verdicts[0].outcome,
         Err(HardConstraintDenial::AccountUnauthorized { .. })
+    ));
+}
+
+#[test]
+fn none_provenance_none_prices_and_stale_clock_fail_closed() {
+    let target = route("strict", 19, "strict/model");
+    let accounts = BTreeSet::from([target.account_id]);
+    let capped = capped_constraints(accounts.clone(), 100_000, 100_000, 100_000, 100_000);
+    let mut free_only = capped.clone();
+    free_only.spend.spend = SpendLimit::FreeOnly;
+    free_only.spend.remaining_pico_usd = 0;
+
+    // 1. None provenance denied for both free and paid candidates.
+    let free_no_prov = with_prices(
+        capable(target.clone(), RiskLevel::Low, 0, true),
+        Some(zero_quotes()),
+        None,
+    );
+    assert!(matches!(
+        apply_hard_constraints(&free_only, &[free_no_prov])[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+    let paid_no_prov = with_prices(
+        capable(target.clone(), RiskLevel::Low, 10, false),
+        Some(vec![
+            quote(PriceUnit::InputToken, 1),
+            quote(PriceUnit::OutputToken, 1),
+        ]),
+        None,
+    );
+    assert!(matches!(
+        apply_hard_constraints(&capped, &[paid_no_prov])[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    // 2. None prices denied for both free and paid candidates.
+    let free_no_prices = with_prices(
+        capable(target.clone(), RiskLevel::Low, 0, true),
+        None,
+        Some(fresh_provenance()),
+    );
+    assert!(matches!(
+        apply_hard_constraints(&free_only, &[free_no_prices])[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+    let paid_no_prices = with_prices(
+        capable(target.clone(), RiskLevel::Low, 10, false),
+        None,
+        Some(fresh_provenance()),
+    );
+    assert!(matches!(
+        apply_hard_constraints(&capped, &[paid_no_prices])[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    // 3. Stale or future provenance rejected against PolicyClock.
+    let ttl = i64::try_from(PRICING_STALE_AFTER_MS).unwrap();
+    let mut stale_constraints = free_only.clone();
+    stale_constraints.clock = PolicyClock {
+        now: UtcTimestamp::from_unix_millis(10 + ttl + 1),
+    };
+    let fresh_free = capable(target.clone(), RiskLevel::Low, 0, true);
+    assert!(matches!(
+        apply_hard_constraints(&stale_constraints, std::slice::from_ref(&fresh_free))[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
+    ));
+
+    let mut future_constraints = free_only;
+    future_constraints.clock = PolicyClock {
+        now: UtcTimestamp::from_unix_millis(9),
+    };
+    assert!(matches!(
+        apply_hard_constraints(&future_constraints, &[fresh_free])[0].outcome,
+        Err(HardConstraintDenial::Spend { .. })
     ));
 }

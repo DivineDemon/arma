@@ -15,7 +15,7 @@ use arma_domain::{
 use serde::{Deserialize, Serialize};
 
 use crate::RiskLevel;
-use crate::free_eligibility::quote_upper_bound;
+use crate::free_eligibility::{price_is_fresh, quote_upper_bound};
 use crate::spend_authorization::capped_remaining_pico_usd;
 
 /// What the router optimizes among routes that already passed hard constraints.
@@ -158,6 +158,8 @@ pub struct HardConstraints {
     pub health: HealthConstraint,
     /// When set, only the preferred route and its configured fallbacks may pass.
     pub role_override: Option<RolePolicy>,
+    /// Evaluation clock used to enforce pricing freshness (stale/future prices fail closed).
+    pub clock: PolicyClock,
 }
 
 /// Caller-supplied facts about one route candidate. Price is advisory for ranking.
@@ -297,7 +299,12 @@ fn check_candidate(
         });
     }
 
-    check_spend(constraints.spend, candidate, &requirements)?;
+    check_spend(
+        constraints.spend,
+        constraints.clock,
+        candidate,
+        &requirements,
+    )?;
 
     if constraints.health.reject_blocked && candidate.health_blocked {
         return Err(HardConstraintDenial::HealthBlocked);
@@ -330,57 +337,69 @@ enum DescriptorPricing<'a> {
     Unverified,
 }
 
-fn pricing_provenance_verified(candidate: &RouteCandidate) -> bool {
-    match &candidate.descriptor.provenance {
-        Some(provenance) => {
-            provenance.source == EvidenceSource::ProviderReported
-                && !provenance.method.trim().is_empty()
-                && !provenance.method.chars().any(char::is_control)
-        }
-        None => true,
+fn pricing_provenance_verified(candidate: &RouteCandidate, clock: Option<PolicyClock>) -> bool {
+    let Some(provenance) = &candidate.descriptor.provenance else {
+        return false;
+    };
+    if provenance.source != EvidenceSource::ProviderReported
+        || provenance.method.trim().is_empty()
+        || provenance.method.chars().any(char::is_control)
+    {
+        return false;
     }
+    if let Some(clock) = clock
+        && !price_is_fresh(provenance.observed_at, clock.now)
+    {
+        return false;
+    }
+    true
 }
 
-fn descriptor_pricing(candidate: &RouteCandidate) -> DescriptorPricing<'_> {
+fn descriptor_pricing(
+    candidate: &RouteCandidate,
+    clock: Option<PolicyClock>,
+) -> DescriptorPricing<'_> {
     let Some(prices) = candidate.descriptor.prices.as_deref() else {
         return DescriptorPricing::Absent;
     };
-    if !pricing_provenance_verified(candidate) {
+    if !pricing_provenance_verified(candidate, clock) {
         return DescriptorPricing::Unverified;
     }
     DescriptorPricing::Verified(prices)
 }
 
 /// A route is free only when every independent price signal agrees that it
-/// costs nothing. A raw `free` flag or zero cost alone is not trusted.
-fn candidate_is_free(candidate: &RouteCandidate) -> bool {
+/// costs nothing, with provider-reported (and fresh when `clock` is supplied)
+/// provenance and explicit zero quotes.
+fn candidate_is_free(candidate: &RouteCandidate, clock: Option<PolicyClock>) -> bool {
     if !candidate.free
         || candidate.known_pico_usd != Some(0)
         || !matches!(candidate.upper_bound_pico_usd, None | Some(0))
-        || !pricing_provenance_verified(candidate)
+        || !pricing_provenance_verified(candidate, clock)
     {
         return false;
     }
-    match descriptor_pricing(candidate) {
-        DescriptorPricing::Absent => true,
+    match descriptor_pricing(candidate, clock) {
         DescriptorPricing::Verified(prices) => quote_upper_bound(prices, 1, 1) == Some(0),
-        DescriptorPricing::Unverified => false,
+        DescriptorPricing::Absent | DescriptorPricing::Unverified => false,
     }
 }
 
 fn check_spend(
     spend: SpendConstraint,
+    clock: PolicyClock,
     candidate: &RouteCandidate,
     requirements: &ModelRequirements,
 ) -> Result<(), HardConstraintDenial> {
-    let free = candidate_is_free(candidate);
+    let free = candidate_is_free(candidate, Some(clock));
     match spend.spend {
         SpendLimit::FreeOnly => {
             if free {
                 Ok(())
             } else {
                 Err(HardConstraintDenial::Spend {
-                    detail: "free-only policy rejects payable or unknown-price routes".into(),
+                    detail: "free-only policy rejects payable, stale, or unknown-price routes"
+                        .into(),
                 })
             }
         }
@@ -394,33 +413,30 @@ fn check_spend(
                     detail: "zero upper bound cannot authorize payable or billed spend".into(),
                 });
             }
-            let derived = match descriptor_pricing(candidate) {
-                DescriptorPricing::Absent => None,
-                DescriptorPricing::Verified(prices) => Some(
-                    quote_upper_bound(
-                        prices,
-                        requirements.input_tokens,
-                        requirements.output_tokens,
-                    )
-                    .ok_or_else(|| HardConstraintDenial::Spend {
-                        detail: "pricing quotes cannot bound this request".into(),
-                    })?,
-                ),
+            let derived = match descriptor_pricing(candidate, Some(clock)) {
+                DescriptorPricing::Absent => {
+                    return Err(HardConstraintDenial::Spend {
+                        detail: "pricing quotes are required to authorize spend".into(),
+                    });
+                }
                 DescriptorPricing::Unverified => {
                     return Err(HardConstraintDenial::Spend {
-                        detail: "pricing evidence is not provider-reported".into(),
+                        detail: "pricing evidence is missing, stale, or not provider-reported"
+                            .into(),
                     });
                 }
+                DescriptorPricing::Verified(prices) => quote_upper_bound(
+                    prices,
+                    requirements.input_tokens,
+                    requirements.output_tokens,
+                )
+                .ok_or_else(|| HardConstraintDenial::Spend {
+                    detail: "pricing quotes cannot bound this request".into(),
+                })?,
             };
-            let required = match (supplied, derived) {
-                (Some(supplied), Some(derived)) => supplied.max(derived),
-                (Some(supplied), None) => supplied,
-                (None, Some(derived)) => derived,
-                (None, None) => {
-                    return Err(HardConstraintDenial::Spend {
-                        detail: "payable route missing verified upper bound".into(),
-                    });
-                }
+            let required = match supplied {
+                Some(supplied) => supplied.max(derived),
+                None => derived,
             };
             if required == 0 {
                 return Err(HardConstraintDenial::Spend {
@@ -459,8 +475,8 @@ pub fn rank_eligible(
             ranked.sort_by(|left, right| {
                 let left_c = &left.candidate;
                 let right_c = &right.candidate;
-                candidate_is_free(right_c)
-                    .cmp(&candidate_is_free(left_c))
+                candidate_is_free(right_c, None)
+                    .cmp(&candidate_is_free(left_c, None))
                     .then_with(|| match (left_c.known_pico_usd, right_c.known_pico_usd) {
                         (Some(a), Some(b)) => a.cmp(&b),
                         (Some(_), None) => std::cmp::Ordering::Less,
@@ -489,7 +505,8 @@ pub fn policy_version() -> &'static str {
 }
 
 /// Clock marker so callers can pin evaluation time without reading wall clocks here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyClock {
     pub now: UtcTimestamp,
 }

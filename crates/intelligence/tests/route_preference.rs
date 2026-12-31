@@ -299,3 +299,28 @@ fn raw_free_flag_with_unknown_cost_is_not_usable_as_free() {
     let decision = prefer_route(&policy, &[unknown]);
     assert!(matches!(decision, PreferenceDecision::NoneAvailable { .. }));
 }
+
+#[test]
+fn zero_cost_paid_route_is_denied_on_zero_and_nonzero_budget() {
+    let gold = load();
+    let paid_zero = candidate(
+        "paid-zero-spoof",
+        gold.low_risk_features,
+        RiskLevel::High,
+        false,
+        Some(0),
+    );
+    for remaining in [0_u64, 1_000_000] {
+        let policy = PreferencePolicy::with_defaults(
+            QualityFloor {
+                min_risk: RiskLevel::Low,
+            },
+            remaining,
+        );
+        let decision = prefer_route(&policy, std::slice::from_ref(&paid_zero));
+        assert!(
+            matches!(decision, PreferenceDecision::NoneAvailable { .. }),
+            "zero-cost paid route must be rejected at remaining={remaining}, got {decision:?}"
+        );
+    }
+}

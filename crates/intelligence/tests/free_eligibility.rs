@@ -581,3 +581,92 @@ fn stale_pricing_evidence_is_treated_as_unknown() {
         Some(FreeDenial::UnknownPrice)
     );
 }
+
+#[test]
+fn multiset_collision_and_duplicate_price_units_are_denied() {
+    let now = at(1_000);
+    let route = identity(
+        "openrouter",
+        account("0000000000a9"),
+        "upstream",
+        "author/colliding:free",
+        "v1",
+    );
+    let mut registry = IdentityRegistry::new();
+    let route_prices = vec![
+        quote(PriceUnit::InputToken, 0),
+        quote(PriceUnit::OutputToken, 0),
+        quote(PriceUnit::CacheReadToken, 0),
+    ];
+    record(
+        &mut registry,
+        route.clone(),
+        None,
+        provider_prices(route_prices),
+        Fact::Absent,
+    );
+
+    let history = CatalogHistory::new();
+    let scope = scope_for(&route);
+    let mut desc = descriptor(&route, Some(ModelAvailability::Listed));
+    // Catalog carries a duplicate OutputToken(0) to collide in length, or a payable Request(500).
+    desc.prices = Some(vec![
+        quote(PriceUnit::InputToken, 0),
+        quote(PriceUnit::OutputToken, 0),
+        quote(PriceUnit::OutputToken, 0),
+    ]);
+    desc.provenance = Some(provenance(EvidenceSource::ProviderReported, "catalog", 20));
+    assert!(matches!(
+        history
+            .publish(
+                &scope,
+                CatalogSnapshot {
+                    account_id: scope.account_id,
+                    provider_id: scope.provider_id.clone(),
+                    models: vec![desc],
+                },
+                None,
+            )
+            .unwrap(),
+        PublishOutcome::Published(_)
+    ));
+
+    let claim = inputs(included("allowance"), Promotion::None, Some(":free"));
+    assert!(matches!(
+        admit_free_only(&history, &scope, &registry, &route, Some(&claim), now).unwrap(),
+        FreeOnlyDecision::Deny {
+            reason: FreeOnlyDenial::Classification(FreeDenial::UnknownPrice),
+            ..
+        }
+    ));
+
+    // Duplicate PriceUnit directly in classify_free must also fail closed.
+    let annotated_dup = arma_intelligence::Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 0),
+            quote(PriceUnit::OutputToken, 0),
+            quote(PriceUnit::OutputToken, 0),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    };
+    assert_eq!(
+        classify_free(Some(&annotated_dup), Some(&claim), now).denial,
+        Some(FreeDenial::UnknownPrice)
+    );
+}
+
+#[test]
+fn stale_entitlement_evidence_fails_closed() {
+    let ttl = i64::try_from(arma_intelligence::ENTITLEMENT_STALE_AFTER_MS).unwrap();
+    let now = at(21 + ttl);
+    // Fresh pricing at `now`, but entitlement observed at t=20 is past TTL.
+    let fresh_prices = arma_intelligence::Annotated {
+        value: Some(zero_token_prices()),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 21 + ttl),
+    };
+    let stale_claim = inputs(included("allowance"), Promotion::None, Some(":free"));
+    assert_eq!(
+        classify_free(Some(&fresh_prices), Some(&stale_claim), now).denial,
+        Some(FreeDenial::UnknownEntitlement)
+    );
+}

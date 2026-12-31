@@ -75,6 +75,10 @@ pub struct FreeInputs {
 /// allowance against a stale rate.
 pub const PRICING_STALE_AFTER_MS: u64 = 15 * 60 * 1000;
 
+/// Maximum age of provider-reported account entitlement evidence accepted by a
+/// decision. Stale entitlements fail closed as unknown.
+pub const ENTITLEMENT_STALE_AFTER_MS: u64 = PRICING_STALE_AFTER_MS;
+
 /// Why free-only admission rejected the route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FreeDenial {
@@ -264,7 +268,12 @@ fn catalog_agrees(
     }
     match (&price.value, &model.prices) {
         (Some(route), Some(catalog)) => {
-            route.len() == catalog.len() && route.iter().all(|q| catalog.contains(q))
+            let (Some(route_table), Some(catalog_table)) =
+                (unique_price_table(route), unique_price_table(catalog))
+            else {
+                return false;
+            };
+            route_table == catalog_table
         }
         _ => false,
     }
@@ -336,11 +345,15 @@ fn price_denial(
     if quotes.is_empty() {
         return Some(FreeDenial::UnknownPrice);
     }
-    if quotes.iter().any(|quote| quote.pico_usd != 0) {
+    let Some(by_unit) = unique_price_table(quotes) else {
+        return Some(FreeDenial::UnknownPrice);
+    };
+    if by_unit.iter().flatten().any(|&pico_usd| pico_usd != 0) {
         return Some(FreeDenial::PayablePrice);
     }
-    let priced = |unit| quotes.iter().any(|quote| quote.unit == unit);
-    if !(priced(PriceUnit::InputToken) && priced(PriceUnit::OutputToken)) {
+    if !(by_unit[price_unit_slot(PriceUnit::InputToken)].is_some()
+        && by_unit[price_unit_slot(PriceUnit::OutputToken)].is_some())
+    {
         return Some(FreeDenial::UnknownPrice);
     }
     None
@@ -354,7 +367,7 @@ pub(crate) fn entitlement_denial(
         AccountEntitlement::Missing => Some(FreeDenial::MissingEntitlement),
         AccountEntitlement::Observed { kind, provenance } => {
             if provenance.source != EvidenceSource::ProviderReported
-                || provenance.observed_at > now
+                || !evidence_is_fresh(provenance.observed_at, now, ENTITLEMENT_STALE_AFTER_MS)
                 || !valid_method(&provenance.method)
             {
                 return Some(FreeDenial::UnknownEntitlement);
@@ -388,20 +401,47 @@ fn valid_method(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-fn price_is_fresh(observed_at: UtcTimestamp, now: UtcTimestamp) -> bool {
+fn evidence_is_fresh(observed_at: UtcTimestamp, now: UtcTimestamp, stale_after_ms: u64) -> bool {
     if observed_at > now {
         return false;
     }
     let age = now.unix_millis().saturating_sub(observed_at.unix_millis());
-    age <= i64::try_from(PRICING_STALE_AFTER_MS).unwrap_or(i64::MAX)
+    age <= i64::try_from(stale_after_ms).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn price_is_fresh(observed_at: UtcTimestamp, now: UtcTimestamp) -> bool {
+    evidence_is_fresh(observed_at, now, PRICING_STALE_AFTER_MS)
+}
+
+const fn price_unit_slot(unit: PriceUnit) -> usize {
+    match unit {
+        PriceUnit::InputToken => 0,
+        PriceUnit::OutputToken => 1,
+        PriceUnit::CacheReadToken => 2,
+        PriceUnit::CacheWriteToken => 3,
+        PriceUnit::Request => 4,
+        PriceUnit::Image => 5,
+    }
+}
+
+fn unique_price_table(quotes: &[PriceQuote]) -> Option<[Option<u64>; 6]> {
+    let mut table = [None; 6];
+    for quote in quotes {
+        let slot = price_unit_slot(quote.unit);
+        if table[slot].replace(quote.pico_usd).is_some() {
+            return None;
+        }
+    }
+    Some(table)
 }
 
 /// Derive a conservative pico-USD upper bound for a request envelope from
 /// verified pricing quotes.
 ///
-/// Input and output token quotes are both required and each must appear once.
-/// Request charges are additive. Nonzero cache/image quotes cannot be bounded
-/// from a token envelope and fail closed. Overflow also fails closed.
+/// Input and output token quotes are both required and every [`PriceUnit`] may
+/// appear at most once. Request charges are additive. Nonzero cache/image
+/// quotes cannot be bounded from a token envelope and fail closed. Overflow
+/// also fails closed.
 pub(crate) fn quote_upper_bound(
     quotes: &[PriceQuote],
     input_tokens: u64,
@@ -410,32 +450,95 @@ pub(crate) fn quote_upper_bound(
     if quotes.is_empty() {
         return None;
     }
-    let mut input = None;
-    let mut output = None;
-    let mut request = 0_u64;
-    for quote in quotes {
-        match quote.unit {
-            PriceUnit::InputToken => {
-                if input.replace(quote.pico_usd).is_some() {
-                    return None;
-                }
-            }
-            PriceUnit::OutputToken => {
-                if output.replace(quote.pico_usd).is_some() {
-                    return None;
-                }
-            }
-            PriceUnit::Request => {
-                request = request.checked_add(quote.pico_usd)?;
-            }
-            PriceUnit::CacheReadToken | PriceUnit::CacheWriteToken | PriceUnit::Image => {
-                if quote.pico_usd != 0 {
-                    return None;
-                }
-            }
+    let table = unique_price_table(quotes)?;
+    let input = table[price_unit_slot(PriceUnit::InputToken)]?;
+    let output = table[price_unit_slot(PriceUnit::OutputToken)]?;
+    let request = table[price_unit_slot(PriceUnit::Request)].unwrap_or(0);
+    for unmodeled in [
+        PriceUnit::CacheReadToken,
+        PriceUnit::CacheWriteToken,
+        PriceUnit::Image,
+    ] {
+        if table[price_unit_slot(unmodeled)].is_some_and(|pico_usd| pico_usd != 0) {
+            return None;
         }
     }
-    let input_cost = input?.checked_mul(input_tokens.max(1))?;
-    let output_cost = output?.checked_mul(output_tokens.max(1))?;
+    let input_cost = input.checked_mul(input_tokens.max(1))?;
+    let output_cost = output.checked_mul(output_tokens.max(1))?;
     input_cost.checked_add(output_cost)?.checked_add(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arma_domain::{ModelId, ModelRoute, ProviderAccountId, ProviderId};
+
+    #[test]
+    fn catalog_agrees_rejects_multiset_collision_in_both_directions() {
+        let now = UtcTimestamp::from_unix_millis(1_000);
+        let prov = Provenance {
+            source: EvidenceSource::ProviderReported,
+            method: "catalog".into(),
+            observed_at: UtcTimestamp::from_unix_millis(100),
+        };
+        let dup_zero = vec![
+            PriceQuote {
+                unit: PriceUnit::InputToken,
+                pico_usd: 0,
+            },
+            PriceQuote {
+                unit: PriceUnit::OutputToken,
+                pico_usd: 0,
+            },
+            PriceQuote {
+                unit: PriceUnit::OutputToken,
+                pico_usd: 0,
+            },
+        ];
+        let payable = vec![
+            PriceQuote {
+                unit: PriceUnit::InputToken,
+                pico_usd: 0,
+            },
+            PriceQuote {
+                unit: PriceUnit::OutputToken,
+                pico_usd: 0,
+            },
+            PriceQuote {
+                unit: PriceUnit::Request,
+                pico_usd: 500,
+            },
+        ];
+        let make_model = |prices: Vec<PriceQuote>| ModelDescriptor {
+            route: ModelRoute {
+                provider_id: ProviderId("openrouter".into()),
+                account_id: ProviderAccountId::generate(),
+                model_id: ModelId("m".into()),
+            },
+            display_name: None,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            input_modalities: None,
+            output_modalities: None,
+            capabilities: None,
+            reasoning: None,
+            prices: Some(prices),
+            availability: None,
+            provenance: Some(prov.clone()),
+        };
+
+        let route_dup = Annotated {
+            value: Some(dup_zero.clone()),
+            provenance: prov.clone(),
+        };
+        let model_payable = make_model(payable.clone());
+        assert!(!catalog_agrees(&model_payable, &route_dup, now));
+
+        let route_payable = Annotated {
+            value: Some(payable),
+            provenance: prov.clone(),
+        };
+        let model_dup = make_model(dup_zero);
+        assert!(!catalog_agrees(&model_dup, &route_payable, now));
+    }
 }

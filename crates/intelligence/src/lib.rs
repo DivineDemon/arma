@@ -122,9 +122,9 @@ pub use formal_verification_skill::{
     probe_formal_tools, promote_formal_verification_skill, select_formal_tool,
 };
 pub use free_eligibility::{
-    AccountEntitlement, EntitlementKind, FreeClassification, FreeDenial, FreeInputs,
-    FreeOnlyDecision, FreeOnlyDenial, PRICING_STALE_AFTER_MS, Promotion, admit_free_only,
-    classify_free, free_only_fallbacks,
+    AccountEntitlement, ENTITLEMENT_STALE_AFTER_MS, EntitlementKind, FreeClassification,
+    FreeDenial, FreeInputs, FreeOnlyDecision, FreeOnlyDenial, PRICING_STALE_AFTER_MS, Promotion,
+    admit_free_only, classify_free, free_only_fallbacks,
 };
 pub use graph_plan::{
     ATTEMPTS_PER_UNIT, DecompositionDecision, DecompositionReason, GraphCoverage, GraphPlan,
@@ -251,7 +251,8 @@ pub use skills::{
     SkillSource, copy_tree_no_symlinks, discover_skills, duplicate_names, hash_skill_tree,
 };
 pub use spend_authorization::{
-    DispatchPurpose, SpendAuthDenial, SpendAuthorization, SpendChannel, authorize_dispatch_spend,
+    DispatchPurpose, RequestTokenEnvelope, SpendAuthDenial, SpendAuthorization, SpendChannel,
+    authorize_dispatch_spend,
 };
 pub use status_projection::{RouteStatus, StatusError, StatusNotification, StatusProjection};
 pub use strategy_compose::{

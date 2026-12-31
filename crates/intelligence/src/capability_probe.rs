@@ -360,6 +360,11 @@ impl CapabilityProbes {
         sampler: &mut dyn CapabilitySampler,
     ) -> Result<ProbeReport, ProbeError> {
         validate_identity(route)?;
+        if route.provider_id != context.catalog.scope.provider_id
+            || route.account_id != context.catalog.scope.account_id
+        {
+            return Err(ProbeError::Denied(ProbeDenial::ScopeMismatch));
+        }
         if let Some(record) = self.records.get(route)
             && self.within_cooldown(record.probed_at, context.catalog.now)
         {
@@ -398,6 +403,9 @@ impl CapabilityProbes {
     }
 
     fn within_cooldown(&self, probed_at: UtcTimestamp, now: UtcTimestamp) -> bool {
+        if now < probed_at {
+            return false;
+        }
         match probed_at.unix_millis().checked_add(self.policy.cooldown_ms) {
             Some(ready) => now.unix_millis() < ready,
             None => true,
@@ -609,20 +617,17 @@ fn sample_price(quotes: Option<&[PriceQuote]>, policy: ProbePolicy) -> Result<u6
     };
     let mut input = None;
     let mut output = None;
-    let mut request = 0_u64;
+    let mut request = None;
     for quote in quotes {
         match quote.unit {
             PriceUnit::InputToken if input.is_none() => input = Some(quote.pico_usd),
             PriceUnit::OutputToken if output.is_none() => output = Some(quote.pico_usd),
-            PriceUnit::Request => {
-                request = request
-                    .checked_add(quote.pico_usd)
-                    .ok_or(ProbeError::Denied(ProbeDenial::CostOverflow))?;
-            }
+            PriceUnit::Request if request.is_none() => request = Some(quote.pico_usd),
             PriceUnit::CacheReadToken | PriceUnit::CacheWriteToken | PriceUnit::Image
                 if quote.pico_usd == 0 => {}
             PriceUnit::InputToken
             | PriceUnit::OutputToken
+            | PriceUnit::Request
             | PriceUnit::CacheReadToken
             | PriceUnit::CacheWriteToken
             | PriceUnit::Image => {
@@ -630,6 +635,7 @@ fn sample_price(quotes: Option<&[PriceQuote]>, policy: ProbePolicy) -> Result<u6
             }
         }
     }
+    let request = request.unwrap_or(0);
     let (Some(input), Some(output)) = (input, output) else {
         return Err(ProbeError::Denied(ProbeDenial::NotAuthorized(
             FreeDenial::UnknownPrice,

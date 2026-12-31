@@ -8,14 +8,15 @@
 use std::{collections::BTreeSet, fs, num::NonZeroU64, path::Path};
 
 use arma_domain::{
-    Capability, Confidence, Modality, ModelDescriptor, ModelId, ModelRoute, ProviderAccountId,
-    ProviderId, ReasoningEffort, Role, SpendLimit,
+    Capability, Confidence, EvidenceSource, Modality, ModelDescriptor, ModelId, ModelRoute,
+    PriceQuote, PriceUnit, Provenance, ProviderAccountId, ProviderId, ReasoningEffort, Role,
+    SpendLimit, UtcTimestamp,
 };
 use arma_intelligence::{
     AccountAuthorization, Ambiguity, ClassifyDisposition, Complexity, DataPolicy,
     DeadlineConstraint, DecompositionPotential, FitConstraints, HardConstraintDenial,
     HardConstraints, HealthConstraint, LogicalEffort, ModelRequirementsView,
-    NativeReasoningSurface, NormalizedReasoning, PreferenceDecision, PreferencePath,
+    NativeReasoningSurface, NormalizedReasoning, PolicyClock, PreferenceDecision, PreferencePath,
     PreferencePolicy, QualityFloor, ReasoningBudget, ReasoningFamily, ReasoningPolicyRequest,
     RiskLevel, RouteCandidate, RoutingObjective, ScheduleCandidate, ScheduleDecision,
     SchedulePolicy, ScoreCandidate, SpendConstraint, TaskFeatureVector, TaskProfile, TaskType,
@@ -146,6 +147,40 @@ fn route_of(candidate: &MatrixCandidate) -> ModelRoute {
 }
 
 fn descriptor(candidate: &MatrixCandidate) -> ModelDescriptor {
+    let prices = candidate.known_pico_usd.map(|pico| {
+        if candidate.free && pico == 0 {
+            vec![
+                PriceQuote {
+                    unit: PriceUnit::InputToken,
+                    pico_usd: 0,
+                },
+                PriceQuote {
+                    unit: PriceUnit::OutputToken,
+                    pico_usd: 0,
+                },
+            ]
+        } else {
+            vec![
+                PriceQuote {
+                    unit: PriceUnit::InputToken,
+                    pico_usd: 0,
+                },
+                PriceQuote {
+                    unit: PriceUnit::OutputToken,
+                    pico_usd: 0,
+                },
+                PriceQuote {
+                    unit: PriceUnit::Request,
+                    pico_usd: pico,
+                },
+            ]
+        }
+    });
+    let provenance = prices.as_ref().map(|_| Provenance {
+        source: EvidenceSource::ProviderReported,
+        method: "fixture".into(),
+        observed_at: UtcTimestamp::from_unix_millis(10),
+    });
     ModelDescriptor {
         route: route_of(candidate),
         display_name: None,
@@ -155,9 +190,9 @@ fn descriptor(candidate: &MatrixCandidate) -> ModelDescriptor {
         output_modalities: Some(vec![Modality::Text]),
         capabilities: Some(vec![Capability::StructuredOutput, Capability::ToolCalls]),
         reasoning: None,
-        prices: None,
+        prices,
         availability: None,
-        provenance: None,
+        provenance,
     }
 }
 
@@ -245,6 +280,9 @@ fn constraints_for(
             reject_blocked: true,
         },
         role_override: None,
+        clock: PolicyClock {
+            now: UtcTimestamp::from_unix_millis(100),
+        },
     }
 }
 

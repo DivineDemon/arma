@@ -2,10 +2,18 @@ use std::num::NonZeroU64;
 
 use arma_domain::{EvidenceSource, PriceQuote, PriceUnit, Provenance, SpendLimit, UtcTimestamp};
 use arma_intelligence::{
-    AccountEntitlement, Annotated, DispatchPurpose, EntitlementKind, FreeDenial, FreeInputs,
-    Promotion, SpendAuthDenial, SpendChannel, authorize_dispatch_spend,
+    AccountEntitlement, Annotated, DispatchPurpose, ENTITLEMENT_STALE_AFTER_MS, EntitlementKind,
+    FreeDenial, FreeInputs, Promotion, RequestTokenEnvelope, SpendAuthDenial, SpendChannel,
+    authorize_dispatch_spend,
 };
 use proptest::prelude::*;
+
+fn unit_envelope() -> RequestTokenEnvelope {
+    RequestTokenEnvelope {
+        input_tokens: 1,
+        output_tokens: 1,
+    }
+}
 
 fn at(ms: i64) -> UtcTimestamp {
     UtcTimestamp::from_unix_millis(ms)
@@ -97,6 +105,7 @@ fn capped_spend_enforces_task_day_and_month_ceilings() {
             capped(task, day, month),
             Some(&prices),
             Some(&inputs),
+            unit_envelope(),
             Some(40),
             remaining,
             DispatchPurpose::Primary,
@@ -120,6 +129,7 @@ fn capped_spend_enforces_task_day_and_month_ceilings() {
         capped(40, 100, 100),
         Some(&prices),
         Some(&inputs),
+        unit_envelope(),
         Some(40),
         1_000,
         DispatchPurpose::Primary,
@@ -141,6 +151,7 @@ fn zero_upper_bound_is_rejected_for_billed_and_payable_spend() {
         capped(1_000, 1_000, 1_000),
         Some(&zero),
         Some(&billed()),
+        unit_envelope(),
         Some(0),
         1_000,
         DispatchPurpose::Primary,
@@ -157,6 +168,7 @@ fn zero_upper_bound_is_rejected_for_billed_and_payable_spend() {
         capped(1_000, 1_000, 1_000),
         Some(&payable),
         Some(&billed()),
+        unit_envelope(),
         Some(0),
         1_000,
         DispatchPurpose::Primary,
@@ -178,6 +190,7 @@ fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail
         capped(100, 100, 100),
         Some(&payable),
         Some(&inputs),
+        unit_envelope(),
         Some(1),
         11,
         DispatchPurpose::Primary,
@@ -196,6 +209,7 @@ fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail
         capped(100, 100, 100),
         Some(&payable),
         Some(&inputs),
+        unit_envelope(),
         Some(1),
         12,
         DispatchPurpose::Primary,
@@ -221,6 +235,7 @@ fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail
         capped(100, 100, 100),
         Some(&with_request),
         Some(&inputs),
+        unit_envelope(),
         Some(1),
         16,
         DispatchPurpose::Primary,
@@ -248,6 +263,7 @@ fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail
         capped(10_000, 10_000, 10_000),
         Some(&unmodeled),
         Some(&inputs),
+        unit_envelope(),
         Some(40),
         1_000,
         DispatchPurpose::Primary,
@@ -271,6 +287,7 @@ fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail
         capped(10_000, 10_000, 10_000),
         Some(&duplicate),
         Some(&inputs),
+        unit_envelope(),
         Some(40),
         1_000,
         DispatchPurpose::Primary,
@@ -284,13 +301,67 @@ fn understated_bound_is_raised_to_verified_quote_floor_and_unmodeled_quotes_fail
 }
 
 #[test]
-fn stale_pricing_evidence_fails_closed_in_capped_mode() {
+fn large_token_envelope_exceeding_cap_is_denied_even_with_low_caller_bound() {
+    let payable = payable_prices();
+    let inputs = billed();
+    // 100,000 input * 5 + 10,000 output * 7 = 570,000 pico-USD.
+    let large = RequestTokenEnvelope {
+        input_tokens: 100_000,
+        output_tokens: 10_000,
+    };
+    let denial = authorize_dispatch_spend(
+        capped(100_000, 1_000_000, 1_000_000),
+        Some(&payable),
+        Some(&inputs),
+        large,
+        Some(12),
+        100_000,
+        DispatchPurpose::Primary,
+        at(100),
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::CapExceeded {
+            required_pico_usd: 570_000,
+            remaining_pico_usd: 100_000,
+            purpose: DispatchPurpose::Primary,
+        }
+    );
+
+    let dup_request = Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::OutputToken, 7),
+            quote(PriceUnit::Request, 1),
+            quote(PriceUnit::Request, 2),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 10),
+    };
+    assert_eq!(
+        authorize_dispatch_spend(
+            capped(1_000_000, 1_000_000, 1_000_000),
+            Some(&dup_request),
+            Some(&inputs),
+            unit_envelope(),
+            Some(100),
+            1_000_000,
+            DispatchPurpose::Primary,
+            at(100),
+        ),
+        Err(SpendAuthDenial::Classification(FreeDenial::UnknownPrice))
+    );
+}
+
+#[test]
+fn stale_pricing_and_entitlement_evidence_fail_closed_in_capped_mode() {
     let prices = payable_prices();
     let ttl = i64::try_from(arma_intelligence::PRICING_STALE_AFTER_MS).unwrap();
     let denial = authorize_dispatch_spend(
         capped(10_000, 10_000, 10_000),
         Some(&prices),
         Some(&billed()),
+        unit_envelope(),
         Some(40),
         1_000,
         DispatchPurpose::Primary,
@@ -300,6 +371,32 @@ fn stale_pricing_evidence_fails_closed_in_capped_mode() {
     assert_eq!(
         denial,
         SpendAuthDenial::Classification(FreeDenial::UnknownPrice)
+    );
+
+    // Fresh pricing, stale billed entitlement.
+    let ent_ttl = i64::try_from(ENTITLEMENT_STALE_AFTER_MS).unwrap();
+    let now = at(11 + ent_ttl);
+    let fresh_prices = Annotated {
+        value: Some(vec![
+            quote(PriceUnit::InputToken, 5),
+            quote(PriceUnit::OutputToken, 7),
+        ]),
+        provenance: provenance(EvidenceSource::ProviderReported, "endpoints", 11 + ent_ttl),
+    };
+    let denial = authorize_dispatch_spend(
+        capped(10_000, 10_000, 10_000),
+        Some(&fresh_prices),
+        Some(&billed()),
+        unit_envelope(),
+        Some(40),
+        1_000,
+        DispatchPurpose::Primary,
+        now,
+    )
+    .unwrap_err();
+    assert_eq!(
+        denial,
+        SpendAuthDenial::Classification(FreeDenial::UnknownEntitlement)
     );
 }
 
@@ -312,6 +409,7 @@ fn zero_spend_admits_subscription_allowance_for_every_purpose() {
             SpendLimit::FreeOnly,
             Some(&prices),
             Some(&inputs),
+            unit_envelope(),
             None,
             0,
             purpose,
@@ -333,6 +431,7 @@ fn zero_spend_rejects_billed_api_entitlement_for_every_purpose() {
                 SpendLimit::FreeOnly,
                 Some(&prices),
                 Some(&inputs),
+                unit_envelope(),
                 Some(0),
                 0,
                 purpose,
@@ -358,6 +457,7 @@ fn capped_mode_distinguishes_subscription_from_api_spend() {
         },
         Some(&prices),
         Some(&included),
+        unit_envelope(),
         None,
         0,
         DispatchPurpose::Primary,
@@ -381,6 +481,7 @@ fn capped_mode_distinguishes_subscription_from_api_spend() {
         },
         Some(&payable),
         Some(&billed()),
+        unit_envelope(),
         Some(40),
         50,
         DispatchPurpose::Research,
@@ -402,6 +503,7 @@ fn capped_mode_distinguishes_subscription_from_api_spend() {
             },
             Some(&payable),
             Some(&billed()),
+            unit_envelope(),
             None,
             50,
             DispatchPurpose::Probe,
@@ -463,10 +565,20 @@ fn is_zero_spend_forbidden(pricing: Option<&Annotated<Vec<PriceQuote>>>) -> bool
         Some(price)
             if price.provenance.source != EvidenceSource::ProviderReported
                 || price.value.as_ref().is_none_or(|quotes| {
+                    let mut seen = Vec::with_capacity(quotes.len());
+                    let mut has_dup = false;
+                    for q in quotes {
+                        if seen.contains(&q.unit) {
+                            has_dup = true;
+                            break;
+                        }
+                        seen.push(q.unit);
+                    }
                     quotes.is_empty()
+                        || has_dup
                         || quotes.iter().any(|q| q.pico_usd != 0)
-                        || !(quotes.iter().any(|q| q.unit == PriceUnit::InputToken)
-                            && quotes.iter().any(|q| q.unit == PriceUnit::OutputToken))
+                        || !(seen.contains(&PriceUnit::InputToken)
+                            && seen.contains(&PriceUnit::OutputToken))
                 }) =>
         {
             true
@@ -491,6 +603,7 @@ proptest! {
             SpendLimit::FreeOnly,
             pricing.as_ref(),
             Some(&included()),
+            unit_envelope(),
             Some(0),
             0,
             purpose,
@@ -524,6 +637,7 @@ proptest! {
             SpendLimit::FreeOnly,
             pricing.as_ref(),
             Some(&inputs),
+            unit_envelope(),
             upper,
             0,
             purpose,

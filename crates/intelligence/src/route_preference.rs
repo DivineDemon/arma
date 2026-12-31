@@ -269,6 +269,13 @@ fn paid_fits(candidate: &ScoreCandidate, ceiling: u64, reasons: &mut Vec<String>
         ));
         return false;
     };
+    if cost == 0 {
+        reasons.push(format!(
+            "skip {}: paid route cannot use zero known price",
+            candidate.candidate_id
+        ));
+        return false;
+    }
     if cost > ceiling {
         reasons.push(format!(
             "skip {}: cost {cost} exceeds ceiling {ceiling}",

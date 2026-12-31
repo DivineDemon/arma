@@ -55,14 +55,26 @@ pub enum SpendAuthDenial {
     },
 }
 
+/// Token envelope for one dispatch request used to derive the verified quote
+/// upper bound before authorizing spend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestTokenEnvelope {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 /// Authorize one dispatch against the current spend policy.
 ///
 /// `remaining_pico_usd` is the strictest remaining capped allowance the
 /// coordinator has already computed. It is unused under [`SpendLimit::FreeOnly`].
+/// `envelope` supplies the actual request token bounds so verified pricing
+/// quotes are scaled against real request size rather than a 1x1 token floor.
+#[allow(clippy::too_many_arguments)]
 pub fn authorize_dispatch_spend(
     spend: SpendLimit,
     pricing: Option<&Annotated<Vec<PriceQuote>>>,
     inputs: Option<&FreeInputs>,
+    envelope: RequestTokenEnvelope,
     upper_bound_pico_usd: Option<u64>,
     remaining_pico_usd: u64,
     purpose: DispatchPurpose,
@@ -126,12 +138,15 @@ pub fn authorize_dispatch_spend(
                 // billed API usage whose invoiced cost is unknown.
                 return Err(SpendAuthDenial::Classification(cause));
             }
-            // Validate the caller-supplied bound against the verified quote:
-            // at minimum one input and one output token must be covered, plus
-            // any request charge. Unmodeled nonzero units fail closed.
+            // Validate the caller-supplied bound against the verified quote for
+            // the actual request token envelope (at least 1 input + 1 output
+            // token plus any request charge). Unmodeled nonzero units or
+            // arithmetic overflow fail closed.
             let verified_floor = pricing
                 .and_then(|pricing| pricing.value.as_deref())
-                .and_then(|quotes| quote_upper_bound(quotes, 1, 1))
+                .and_then(|quotes| {
+                    quote_upper_bound(quotes, envelope.input_tokens, envelope.output_tokens)
+                })
                 .ok_or(SpendAuthDenial::Classification(FreeDenial::UnknownPrice))?;
             let required = upper.max(verified_floor);
             if cause == FreeDenial::PayablePrice && required == 0 {
