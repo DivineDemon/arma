@@ -83,14 +83,9 @@ impl NativeExecutionEvidence {
         valid_until: Instant,
     ) -> Result<Self, TurnError> {
         sandbox::require_native_execution().map_err(|_| TurnError::PolicyDenied)?;
-        containment
-            .verify(
-                NativeAgentKind::Antigravity,
-                containment.workspace(),
-                containment.account_home(),
-                containment.workspace_access(),
-            )
-            .map_err(|_| TurnError::PolicyDenied)?;
+        if containment.agent() != NativeAgentKind::Antigravity {
+            return Err(TurnError::PolicyDenied);
+        }
         Ok(Self {
             account_id,
             containment,
@@ -204,6 +199,7 @@ pub struct AntigravityTurnSession {
     native: NativeSessionRef,
     workspace: PathBuf,
     account_home: PathBuf,
+    workspace_access: NativeWorkspaceAccess,
     transport: Option<ProcessTransport>,
     containment: Option<NativeContainment>,
     last_completed_turn: u64,
@@ -216,15 +212,22 @@ impl AntigravityTurnSession {
         account_home: PathBuf,
         transport: ProcessTransport,
         containment: Option<NativeContainment>,
+        workspace_access: NativeWorkspaceAccess,
     ) -> Self {
         Self {
             native,
             workspace,
             account_home,
+            workspace_access,
             transport: Some(transport),
             containment,
             last_completed_turn: 0,
         }
+    }
+
+    pub fn with_workspace_access(mut self, workspace_access: NativeWorkspaceAccess) -> Self {
+        self.workspace_access = workspace_access;
+        self
     }
 
     pub fn native_session(&self) -> &NativeSessionRef {
@@ -264,7 +267,7 @@ impl AntigravityTurnSession {
                 NativeAgentKind::Antigravity,
                 &self.workspace,
                 &self.account_home,
-                session_containment.workspace_access(),
+                self.workspace_access,
             )
             .map_err(|_| TurnError::PolicyDenied)?;
         evidence.verify(self.native.account_id, session_containment)?;

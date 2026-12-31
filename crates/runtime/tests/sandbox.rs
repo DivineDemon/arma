@@ -1556,14 +1556,19 @@ p_allowed = {p_allowed}
 p_blocked = {p_blocked}
 
 # 1. Verify proxy environment is injected and NO_PROXY does not bypass 127.0.0.1
+import base64
 proxy_env = os.environ.get("HTTP_PROXY", "")
-assert proxy_env.startswith("http://127.0.0.1:"), f"missing HTTP_PROXY: {{proxy_env!r}}"
+parsed_proxy = urllib.parse.urlparse(proxy_env)
+assert parsed_proxy.scheme == "http" and parsed_proxy.hostname == "127.0.0.1", f"missing HTTP_PROXY: {{proxy_env!r}}"
 assert os.environ.get("NO_PROXY") == "", f"unexpected NO_PROXY: {{os.environ.get('NO_PROXY')!r}}"
 assert urllib.request.proxy_bypass("127.0.0.1") is False
 
-parsed_proxy = urllib.parse.urlparse(proxy_env)
 proxy_host = parsed_proxy.hostname
 proxy_port = parsed_proxy.port
+proxy_auth_hdr = ""
+if parsed_proxy.username is not None and parsed_proxy.password is not None:
+    tok = base64.b64encode(f"{{parsed_proxy.username}}:{{parsed_proxy.password}}".encode("ascii")).decode("ascii")
+    proxy_auth_hdr = f"Proxy-Authorization: Basic {{tok}}\r\n"
 
 # 2. Granted HTTP GET (Fetch) succeeds through EgressProxy
 with urllib.request.urlopen(f"http://127.0.0.1:{{p_allowed}}/allowed", timeout=3) as resp:
@@ -1614,6 +1619,7 @@ with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
     smuggle = (
         f"GET http://127.0.0.1:{{p_allowed}}/allowed HTTP/1.1\r\n"
         f"Host: 127.0.0.1:{{p_allowed}}\r\n"
+        f"{{proxy_auth_hdr}}"
         "Content-Length: 5\r\n\r\nexfil"
     ).encode("ascii")
     s.sendall(smuggle)
@@ -1624,7 +1630,8 @@ with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
 with socket.create_connection((proxy_host, proxy_port), timeout=2) as s:
     connect_req = (
         f"CONNECT 127.0.0.1:{{p_allowed}} HTTP/1.1\r\n"
-        f"Host: 127.0.0.1:{{p_allowed}}\r\n\r\n"
+        f"Host: 127.0.0.1:{{p_allowed}}\r\n"
+        f"{{proxy_auth_hdr}}\r\n"
     ).encode("ascii")
     s.sendall(connect_req)
     raw_resp = recv_status_line(s)
@@ -1883,12 +1890,16 @@ with urllib.request.urlopen(req, timeout=3) as resp:
 
         let tunnel_py = format!(
             r#"
-import os, socket, ssl, sys, urllib.error, urllib.parse, urllib.request
+import base64, os, socket, ssl, sys, urllib.error, urllib.parse, urllib.request
 
 tunnel_port = {tunnel_port}
 ungranted_port = {ungranted_port}
 parsed = urllib.parse.urlparse(os.environ["HTTPS_PROXY"])
 phost, pport = parsed.hostname, parsed.port
+proxy_auth_hdr = ""
+if parsed.username is not None and parsed.password is not None:
+    tok = base64.b64encode(f"{{parsed.username}}:{{parsed.password}}".encode("ascii")).decode("ascii")
+    proxy_auth_hdr = f"Proxy-Authorization: Basic {{tok}}\r\n"
 
 # 1. Public CA bundle is readable for TLS verification, while /etc/ssl/private is hidden/denied!
 paths = ssl.get_default_verify_paths()
@@ -1928,7 +1939,7 @@ def recv_exact(sock, n):
 # 3. CONNECT to ungranted port is denied with 403
 with socket.create_connection((phost, pport), timeout=2) as s:
     s.sendall(
-        f"CONNECT 127.0.0.1:{{ungranted_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{ungranted_port}}\r\n\r\n".encode("ascii")
+        f"CONNECT 127.0.0.1:{{ungranted_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{ungranted_port}}\r\n{{proxy_auth_hdr}}\r\n".encode("ascii")
     )
     resp = recv_until(s, b"\r\n\r\n").decode("latin1")
     assert resp.startswith("HTTP/1.1 403 "), f"expected 403 for ungranted CONNECT, got {{resp!r}}"
@@ -1936,7 +1947,7 @@ with socket.create_connection((phost, pport), timeout=2) as s:
 # 4. Granted Https CONNECT tunnel streams bidirectionally end-to-end
 with socket.create_connection((phost, pport), timeout=3) as s:
     s.sendall(
-        f"CONNECT 127.0.0.1:{{tunnel_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{tunnel_port}}\r\n\r\n".encode("ascii")
+        f"CONNECT 127.0.0.1:{{tunnel_port}} HTTP/1.1\r\nHost: 127.0.0.1:{{tunnel_port}}\r\n{{proxy_auth_hdr}}\r\n".encode("ascii")
     )
     hdr = b""
     while b"\r\n\r\n" not in hdr:
@@ -1969,8 +1980,8 @@ with socket.create_connection((phost, pport), timeout=3) as s:
                     protocol: NetworkProtocol::Https,
                     host: "127.0.0.1".into(),
                     port: tunnel_port,
-                    operation: NetworkOperation::Fetch,
-                    data: DataClass::Public,
+                    operation: NetworkOperation::Send,
+                    data: DataClass::ProjectPrivate,
                 }],
                 ..Default::default()
             },
@@ -2550,7 +2561,7 @@ import os, socket, sys, urllib.error, urllib.request
 req = sys.stdin.readline().strip()
 assert req == "NET_CHECK", f"unexpected req {{req!r}}"
 assert os.environ.get("NO_PROXY") == "", f"expected empty NO_PROXY, got {{os.environ.get('NO_PROXY')!r}}"
-assert os.environ.get("HTTP_PROXY", "").startswith("http://127.0.0.1:")
+assert os.environ.get("HTTP_PROXY", "").startswith("http://") and "127.0.0.1:" in os.environ.get("HTTP_PROXY", "")
 
 with urllib.request.urlopen("http://127.0.0.1:{p_get}/ok", timeout=3) as r:
     assert r.status == 200

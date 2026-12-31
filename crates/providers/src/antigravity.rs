@@ -103,6 +103,7 @@ pub struct AntigravityConnection {
     account_home: std::path::PathBuf,
     transport: ProcessTransport,
     containment: Option<NativeContainment>,
+    workspace_access: NativeWorkspaceAccess,
 }
 
 impl AntigravityConnection {
@@ -273,6 +274,7 @@ impl AntigravityConnection {
             transport,
             conversation,
             None,
+            NativeWorkspaceAccess::ReadOnly,
         )
         .await
     }
@@ -322,6 +324,7 @@ impl AntigravityConnection {
             transport,
             conversation,
             Some(launched.containment),
+            launch.workspace_access,
         )
         .await
     }
@@ -333,6 +336,7 @@ impl AntigravityConnection {
         mut transport: ProcessTransport,
         conversation: Option<&str>,
         containment: Option<NativeContainment>,
+        workspace_access: NativeWorkspaceAccess,
     ) -> Result<Self, AntigravityError> {
         let frame = transport
             .split()
@@ -369,6 +373,7 @@ impl AntigravityConnection {
             native,
             workspace,
             account_home,
+            workspace_access,
             transport,
             containment,
         })
@@ -398,6 +403,7 @@ impl AntigravityConnection {
             self.account_home,
             self.transport,
             self.containment,
+            self.workspace_access,
         )
     }
 

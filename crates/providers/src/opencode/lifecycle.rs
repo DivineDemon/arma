@@ -104,10 +104,9 @@ impl OpenCodeAdapter {
             .unwrap_or_else(|_| PathBuf::from(client.workspace()));
         let account_home = client.account_home().to_path_buf();
         let containment = client.containment().cloned();
-        let workspace_access = containment.as_ref().map_or(
-            NativeWorkspaceAccess::ReadOnly,
-            NativeContainment::workspace_access,
-        );
+        // Default strictly to ReadOnly: callers MUST explicitly opt in to
+        // WorkspaceWrite via `with_workspace_access`.
+        let workspace_access = NativeWorkspaceAccess::ReadOnly;
         Ok(Self {
             account,
             workspace,

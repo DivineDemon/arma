@@ -46,12 +46,12 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::CStr,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     net::TcpListener,
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
-        io::{AsRawFd, OwnedFd},
+        io::OwnedFd,
         process::ExitStatusExt,
     },
     path::{Component, Path, PathBuf},
@@ -67,7 +67,7 @@ use landlock::{
 };
 use rustix::{
     event::{self, PollFd, PollFlags, Timespec},
-    fs::{MemfdFlags, OFlags, StatVfsMountFlags, fcntl_getfl, fcntl_setfl, memfd_create, statvfs},
+    fs::{OFlags, StatVfsMountFlags, fcntl_getfl, fcntl_setfl, statvfs},
     io::Errno,
     mount::{
         MountFlags, MountPropagationFlags, UnmountFlags, mount, mount_bind, mount_bind_recursive,
@@ -147,7 +147,6 @@ impl Drop for MaskStageDir {
 pub(crate) struct LaunchGuard {
     _stage_dir: Option<TempDir>,
     _mask_dir: Option<MaskStageDir>,
-    _seccomp_memfd: Option<OwnedFd>,
 }
 
 pub(crate) struct PreparedLaunch {
@@ -171,6 +170,8 @@ struct LinuxSandboxSpec {
     args: Vec<String>,
     scopes: Vec<ResolvedScope>,
     masked: Vec<MaskedEntry>,
+    #[serde(default)]
+    excluded_roots: Vec<PathBuf>,
     worker_slot: Option<WorkerSlotDirs>,
     #[serde(default)]
     account_home: Option<PathBuf>,
@@ -993,6 +994,7 @@ fn prepare_builtin_launch(
         args: command.args.clone(),
         scopes,
         masked: ctx.masked.to_vec(),
+        excluded_roots: ctx.excluded_roots.to_vec(),
         worker_slot: ctx.worker_slot.cloned(),
         account_home: ctx.account_home.map(Path::to_path_buf),
         extra_exec_dirs: tool_mounts.exec_dirs,
@@ -1029,7 +1031,6 @@ fn prepare_builtin_launch(
         _guard: LaunchGuard {
             _stage_dir: Some(stage_dir),
             _mask_dir: None,
-            _seccomp_memfd: None,
         },
     })
 }
@@ -1052,12 +1053,6 @@ fn prepare_bwrap_launch(
         return Err(SandboxError::BackendUnavailable);
     }
 
-    let bpf =
-        build_seccomp_bpf(ctx.requires_network).map_err(|_| SandboxError::BackendUnavailable)?;
-    let seccomp_memfd =
-        create_inheritable_seccomp_memfd(&bpf).map_err(|_| SandboxError::BackendUnavailable)?;
-    let seccomp_fd_arg = seccomp_memfd.as_raw_fd().to_string();
-
     let stage_dir = TempBuilder::new()
         .prefix(".arma-bwrap-")
         .permissions(fs::Permissions::from_mode(0o700))
@@ -1072,6 +1067,7 @@ fn prepare_bwrap_launch(
         args: command.args.clone(),
         scopes: scopes.to_vec(),
         masked: ctx.masked.to_vec(),
+        excluded_roots: ctx.excluded_roots.to_vec(),
         worker_slot: ctx.worker_slot.cloned(),
         account_home: ctx.account_home.map(Path::to_path_buf),
         extra_exec_dirs: tool_mounts.exec_dirs.clone(),
@@ -1136,6 +1132,13 @@ fn prepare_bwrap_launch(
     let effective_nofile = effective_rlimit(Resource::Nofile, ctx.resources.max_open_files);
     let effective_fsize = effective_rlimit(Resource::Fsize, ctx.resources.max_file_size_bytes);
 
+    // Prepare bwrap WITHOUT premature `--cap-drop ALL` or `--seccomp`:
+    // `run_bwrap_sandbox` (our trusted RO helper inside the user/mount ns)
+    // first remounts writable scopes / `account_home` / `$HOME` / `$TMPDIR`
+    // with genuine kernel `MS_NOEXEC` (closing the `ld-linux` noexec bypass),
+    // then drops ALL capabilities + sets `PR_SET_DUMPABLE=0` + `PR_SET_NO_NEW_PRIVS`,
+    // applies strict Landlock, and installs the seccomp-BPF filter directly
+    // (no inheritable `seccomp_memfd` at all).
     let mut launch = Command::new(prlimit);
     launch
         .arg(format!(
@@ -1156,8 +1159,6 @@ fn prepare_bwrap_launch(
         .arg("--unshare-ipc")
         .arg("--unshare-uts")
         .arg("--die-with-parent")
-        .arg("--cap-drop")
-        .arg("ALL")
         .arg("--tmpfs")
         .arg("/");
 
@@ -1278,8 +1279,6 @@ fn prepare_bwrap_launch(
         .arg("/")
         .arg("--chdir")
         .arg(&command.working_dir)
-        .arg("--seccomp")
-        .arg(seccomp_fd_arg)
         .arg("--")
         .arg(BWRAP_HELPER_PATH);
     if helper.is_self_subcommand() {
@@ -1292,7 +1291,6 @@ fn prepare_bwrap_launch(
         _guard: LaunchGuard {
             _stage_dir: Some(stage_dir),
             _mask_dir: mask_stage_dir,
-            _seccomp_memfd: Some(seccomp_memfd),
         },
     })
 }
@@ -1407,23 +1405,6 @@ fn trace_executable_chain(requested: &Path) -> io::Result<(Vec<(PathBuf, PathBuf
         io::ErrorKind::InvalidInput,
         "executable symlink chain exceeded maximum hops",
     ))
-}
-
-fn create_inheritable_seccomp_memfd(bpf: &BpfProgram) -> io::Result<OwnedFd> {
-    // MemfdFlags::empty() deliberately leaves FD_CLOEXEC unset so bwrap can
-    // read `--seccomp <fd>` across execve without unsafe `pre_exec`.
-    let fd = memfd_create("arma-seccomp-bpf", MemfdFlags::empty()).map_err(io::Error::from)?;
-    let mut file = File::from(fd);
-    let mut bytes = Vec::with_capacity(bpf.len().saturating_mul(8));
-    for inst in bpf {
-        bytes.extend_from_slice(&inst.code.to_ne_bytes());
-        bytes.push(inst.jt);
-        bytes.push(inst.jf);
-        bytes.extend_from_slice(&inst.k.to_ne_bytes());
-    }
-    file.write_all(&bytes)?;
-    file.seek(SeekFrom::Start(0))?;
-    Ok(OwnedFd::from(file))
 }
 
 #[derive(Debug, Clone)]
@@ -1690,6 +1671,15 @@ pub fn run_helper() -> ExitCode {
 /// no-execute writable scopes and `account_home`) before spawning the target,
 /// and hosts the in-namespace loopback proxy relay when network access is
 /// enabled.
+fn allow_exec_in_write_dirs(spec: &LinuxSandboxSpec) -> bool {
+    spec.tool_profile == ToolProfile::CargoToolchain
+        || (matches!(spec.tool_profile, ToolProfile::NativeAgent(_))
+            && spec
+                .scopes
+                .iter()
+                .any(|s| s.kind == ScopeKind::Directory && s.writable))
+}
+
 fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
     set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
 
@@ -1714,7 +1704,28 @@ fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     validate_spec(&spec)?;
 
-    // Bind the loopback relay listener before Landlock so the untrusted target
+    // Step 1: Enforce real kernel `MS_NOEXEC | MS_NOSUID | MS_NODEV` on all
+    // writable bind mounts, worker slot dirs, and `account_home` BEFORE
+    // dropping capabilities — closing the `ld-linux` `noexec` bypass on bwrap.
+    let allow_exec = allow_exec_in_write_dirs(&spec);
+    for scoped in &spec.scopes {
+        if scoped.kind == ScopeKind::Directory && scoped.writable {
+            remount_bind_with_flags(&scoped.path, true, !allow_exec)?;
+        } else if scoped.kind == ScopeKind::File {
+            remount_bind_with_flags(&scoped.path, scoped.writable, true)?;
+        } else {
+            remount_bind_with_flags(&scoped.path, false, true)?;
+        }
+    }
+    if let Some(slot) = &spec.worker_slot {
+        remount_bind_with_flags(&slot.home, true, true)?;
+        remount_bind_with_flags(&slot.tmp, true, !allow_exec)?;
+    }
+    if let Some(account_home) = &spec.account_home {
+        remount_bind_with_flags(account_home, true, true)?;
+    }
+
+    // Bind the loopback relay listener before Landlock/seccomp so the target
     // needs only `AccessNet::ConnectTcp` on the proxy port.
     let inner_listener = if let Some(ref proxy) = spec.net_proxy {
         Some(TcpListener::bind(("127.0.0.1", proxy.inner_port))?)
@@ -1722,7 +1733,20 @@ fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
         None
     };
 
+    // Step 2: Drop ALL capabilities, lock `PR_SET_NO_NEW_PRIVS`, and set `PR_SET_DUMPABLE=0`.
+    drop_all_capabilities_and_lock_nnp()?;
+
+    // Step 3: Apply strict Landlock rules (requiring kernel Landlock support).
     apply_landlock(&spec, true)?;
+
+    // Step 4: Install seccomp-BPF filter directly before spawning target.
+    let bpf = build_seccomp_bpf(spec.requires_network)?;
+    seccompiler::apply_filter(&bpf).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("seccomp filter install failed: {error}"),
+        )
+    })?;
 
     if let Some(listener) = inner_listener {
         net_proxy::spawn_loopback_unix_relay(listener, PathBuf::from(SANDBOX_PROXY_SOCK_PATH));
@@ -1968,6 +1992,9 @@ fn validate_spec(spec: &LinuxSandboxSpec) -> io::Result<()> {
     for masked in &spec.masked {
         validate_abs_path(&masked.path)?;
     }
+    for excluded in &spec.excluded_roots {
+        validate_abs_path(excluded)?;
+    }
     if let Some(slot) = &spec.worker_slot {
         validate_abs_path(&slot.home)?;
         validate_abs_path(&slot.tmp)?;
@@ -2178,10 +2205,7 @@ fn setup_pivoted_rootfs(spec: &LinuxSandboxSpec) -> io::Result<()> {
     fs::create_dir_all(&workdir_dst)?;
 
     // Bind-mount ONLY exact scoped files/directories.
-    let allow_exec_in_write_dirs = matches!(
-        spec.tool_profile,
-        ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
-    );
+    let allow_exec_in_write_dirs = allow_exec_in_write_dirs(spec);
     for scoped in &spec.scopes {
         let src_meta = fs::symlink_metadata(&scoped.path)?;
         if src_meta.file_type().is_symlink() {
@@ -2478,6 +2502,7 @@ fn drop_all_capabilities_and_lock_nnp() -> io::Result<()> {
         }
     }
     set_no_new_privs(true).map_err(io::Error::from)?;
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
     set_capabilities(
         None,
         CapabilitySets {
@@ -2535,8 +2560,12 @@ fn apply_landlock(spec: &LinuxSandboxSpec, require_kernel_landlock: bool) -> io:
         }
     }
 
-    // 2. System shared libraries & tool-profile exec dirs: Read + ReadDir + Execute.
+    // 2. System shared libraries: Read + ReadDir ONLY (never blanket Execute on
+    //    `/usr/lib` which holds helper executables); grant Execute only to
+    //    explicit dynamic linker loaders (`ld-*.so*`) and tool-profile exec dirs.
     let lib_dir_rights = AccessFs::from_read(abi);
+    let ro_file_rights = BitFlags::from_flag(AccessFs::ReadFile);
+    let ro_dir_rights = BitFlags::from_flag(AccessFs::ReadFile) | AccessFs::ReadDir;
     for dir in [
         "/usr/lib",
         "/usr/lib64",
@@ -2547,7 +2576,19 @@ fn apply_landlock(spec: &LinuxSandboxSpec, require_kernel_landlock: bool) -> io:
     ] {
         let path = Path::new(dir);
         if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
-            created = add_landlock_path(created, path, lib_dir_rights)?;
+            created = add_landlock_path(created, path, ro_dir_rights)?;
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name();
+                    let name = fname.to_string_lossy();
+                    if (name.starts_with("ld-linux") || name.starts_with("ld-musl"))
+                        && name.contains(".so")
+                        && entry.path().is_file()
+                    {
+                        created = add_landlock_path(created, &entry.path(), exec_rights)?;
+                    }
+                }
+            }
         }
     }
     for dir in &spec.extra_exec_dirs {
@@ -2558,8 +2599,6 @@ fn apply_landlock(spec: &LinuxSandboxSpec, require_kernel_landlock: bool) -> io:
 
     // 3. Dynamic loader cache, native-agent system entries, tool read-only dirs,
     //    CA bundles (when network enabled), and PID-scoped /proc (read-only, no exec).
-    let ro_file_rights = BitFlags::from_flag(AccessFs::ReadFile);
-    let ro_dir_rights = BitFlags::from_flag(AccessFs::ReadFile) | AccessFs::ReadDir;
     if Path::new("/etc/ld.so.cache").is_file() {
         created = add_landlock_path(created, Path::new("/etc/ld.so.cache"), ro_file_rights)?;
     }
@@ -2620,11 +2659,7 @@ fn apply_landlock(spec: &LinuxSandboxSpec, require_kernel_landlock: bool) -> io:
     let rw_dir_noexec = (AccessFs::from_read(abi) | AccessFs::from_write(abi))
         & !BitFlags::from_flag(AccessFs::Execute);
     let rw_dir_exec = AccessFs::from_read(abi) | AccessFs::from_write(abi);
-    let allow_exec_in_write_dirs = matches!(
-        spec.tool_profile,
-        ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
-    );
-
+    let allow_exec_in_write_dirs = allow_exec_in_write_dirs(spec);
     for scoped in &spec.scopes {
         let rights = match (scoped.kind, scoped.writable) {
             (ScopeKind::Directory, true) if allow_exec_in_write_dirs => rw_dir_exec,
@@ -2764,6 +2799,7 @@ pub(crate) fn build_seccomp_bpf(requires_network: bool) -> io::Result<BpfProgram
         libc::SYS_mount_setattr,
         // Cross-process inspection / debugging / kernel attack surface
         libc::SYS_ptrace,
+        libc::SYS_pidfd_getfd,
         libc::SYS_process_vm_readv,
         libc::SYS_process_vm_writev,
         libc::SYS_bpf,

@@ -614,3 +614,42 @@ fn fallback_store_and_keyring_error_classifier_preserve_concrete_sanitized_diagn
         KeyringFailure::NotFound
     );
 }
+
+#[test]
+fn redactor_handles_100_backslash_input_without_exponential_backtracking_and_scrubs_escaped_b64() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::time::Instant;
+
+    let slashes_secret = Secret::from_value("\\".repeat(30)).unwrap();
+    let slashes_input = "\\".repeat(100);
+    let started = Instant::now();
+    let out = redact(slashes_input.as_bytes(), &[&slashes_secret]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(200),
+        "redactor took {:?} on repeated backslashes (DoS regression)",
+        started.elapsed()
+    );
+    assert!(
+        !out.windows(30)
+            .any(|w| w == slashes_secret.expose().as_bytes())
+    );
+
+    // JSON-escaped `\/` and URL-encoded Base64 enclosing `user:secret`.
+    let raw_secret = Secret::from_value("s3cr3t?val>1".to_string()).unwrap();
+    let b64 = STANDARD.encode(format!("user:{}", raw_secret.expose()));
+    let json_escaped_b64 = b64.replace('/', "\\/");
+    let url_encoded_b64 = b64
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D");
+    let adjacent_b64 = format!("Basic{b64}");
+
+    for payload in [json_escaped_b64, url_encoded_b64, adjacent_b64] {
+        let scrubbed =
+            String::from_utf8_lossy(&redact(payload.as_bytes(), &[&raw_secret])).into_owned();
+        assert!(
+            !scrubbed.contains(&b64) && scrubbed.contains("[redacted]"),
+            "encoded Base64 leaked in payload {payload:?} -> {scrubbed:?}"
+        );
+    }
+}

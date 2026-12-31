@@ -390,6 +390,7 @@ pub(crate) struct NetProxyBinding {
     pub(crate) client_proxy_port: u16,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) unix_socket_path: Option<PathBuf>,
+    pub(crate) auth_token: Option<String>,
 }
 
 pub(crate) struct LaunchContext<'a> {
@@ -502,13 +503,23 @@ fn resolve_verified_worker_slot(
     }))
 }
 
+fn format_proxy_url(binding: &NetProxyBinding) -> OsString {
+    match &binding.auth_token {
+        Some(token) => OsString::from(format!(
+            "http://arma:{token}@127.0.0.1:{}",
+            binding.client_proxy_port
+        )),
+        None => OsString::from(format!("http://127.0.0.1:{}", binding.client_proxy_port)),
+    }
+}
+
 fn build_child_environment(
     root: &ProjectRoot,
     tool_profile: ToolProfile,
     command: &permissions::Command,
     canonical_executable: &Path,
     worker_slot: Option<&WorkerSlotDirs>,
-    proxy_port: Option<u16>,
+    proxy_binding: Option<&NetProxyBinding>,
 ) -> Vec<(&'static str, OsString)> {
     let mut env_pairs: Vec<(&'static str, OsString)> = Vec::new();
     if let Some(worker_env) = root.worker_environment() {
@@ -544,8 +555,8 @@ fn build_child_environment(
             env_pairs.push(("CARGO_HOME", slot.home.join(".cargo").into_os_string()));
         }
     }
-    if let Some(port) = proxy_port {
-        let proxy_url = OsString::from(format!("http://127.0.0.1:{port}"));
+    if let Some(binding) = proxy_binding {
+        let proxy_url = format_proxy_url(binding);
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -750,8 +761,11 @@ fn run_internal(
         }
     }
     let masked: Vec<MaskedEntry> = masked_map
-        .into_iter()
-        .map(|(path, is_dir)| MaskedEntry { path, is_dir })
+        .iter()
+        .map(|(path, is_dir)| MaskedEntry {
+            path: path.clone(),
+            is_dir: *is_dir,
+        })
         .collect();
 
     let excluded_roots = root.excluded_absolute_paths();
@@ -780,13 +794,15 @@ fn run_internal(
             net_proxy::EgressProxy::start_unix(usable_grants, has_project_files, inner_port)?
         };
         #[cfg(target_os = "macos")]
-        let proxy = net_proxy::EgressProxy::start_tcp(usable_grants, has_project_files)?;
+        let proxy =
+            net_proxy::EgressProxy::start_tcp_authenticated(usable_grants, has_project_files)?;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let proxy: net_proxy::EgressProxy = return Err(SandboxError::NetworkUnavailable);
 
         let binding = NetProxyBinding {
             client_proxy_port: proxy.client_proxy_port(),
             unix_socket_path: proxy.unix_socket_path().map(Path::to_path_buf),
+            auth_token: proxy.auth_token().map(str::to_owned),
         };
         (Some(proxy), Some(binding))
     } else {
@@ -828,11 +844,14 @@ fn run_internal(
         command,
         &canonical_executable,
         worker_slot.as_ref(),
-        proxy_binding.as_ref().map(|b| b.client_proxy_port),
+        proxy_binding.as_ref(),
     );
     let env_refs: Vec<(&str, &std::ffi::OsStr)> =
         env_owned.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
 
+    let has_writable_dir = scopes
+        .iter()
+        .any(|s| s.kind == ScopeKind::Directory && s.writable);
     let evidence = crate::subprocess::supervise_with_env(
         prepared.command,
         &command.working_dir,
@@ -842,7 +861,25 @@ fn run_internal(
     );
     drop(prepared._guard);
     drop(active_proxy);
-    Ok(evidence?)
+    let evidence = evidence?;
+    // Post-run protected/excluded file verification for writable directory scopes:
+    // fail closed if a sandboxed process planted new protected/excluded entries,
+    // symlinks, or hardlinks inside any writable scoped directory.
+    if has_writable_dir {
+        let mut post_masked: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for dir_rel in &scoped_dir_rels {
+            for (path, is_dir) in root.collect_masked_entries_in_dir(dir_rel)? {
+                let entry = post_masked.entry(path).or_insert(false);
+                *entry |= is_dir;
+            }
+        }
+        for (path, is_dir) in post_masked {
+            if masked_map.get(&path) != Some(&is_dir) {
+                return Err(SandboxError::Path(PathError::Excluded));
+            }
+        }
+    }
+    Ok(evidence)
 }
 
 /// Launch a native-agent subprocess tree (`Codex`, `OpenCode`, or
@@ -988,13 +1025,14 @@ fn spawn_native_agent_internal(
             net_proxy::EgressProxy::start_unix(usable_grants, true, inner_port)?
         };
         #[cfg(target_os = "macos")]
-        let proxy = net_proxy::EgressProxy::start_tcp(usable_grants, true)?;
+        let proxy = net_proxy::EgressProxy::start_tcp_authenticated(usable_grants, true)?;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let proxy: net_proxy::EgressProxy = return Err(SandboxError::NetworkUnavailable);
 
         let binding = NetProxyBinding {
             client_proxy_port: proxy.client_proxy_port(),
             unix_socket_path: proxy.unix_socket_path().map(Path::to_path_buf),
+            auth_token: proxy.auth_token().map(str::to_owned),
         };
         (Some(proxy), Some(binding))
     } else {
@@ -1039,7 +1077,7 @@ fn spawn_native_agent_internal(
         &effective_slot,
         &canonical_executable,
         root.path(),
-        proxy_binding.as_ref().map(|b| b.client_proxy_port),
+        proxy_binding.as_ref(),
         launch.extra_env,
     );
     prepared.command.current_dir(&launch.command.working_dir);
@@ -1181,26 +1219,61 @@ fn validate_native_extra_env(extra_env: &[(&str, &OsStr)]) -> Result<(), Sandbox
             upper.as_str(),
             "HOME"
                 | "TMPDIR"
+                | "TMP"
+                | "TEMP"
                 | "CODEX_HOME"
+                | "CARGO_HOME"
+                | "RUSTUP_HOME"
+                | "RUSTC_WRAPPER"
+                | "RUSTC_WORKSPACE_WRAPPER"
+                | "RUSTFLAGS"
+                | "CARGO_ENCODED_RUSTFLAGS"
                 | "PATH"
                 | "HTTP_PROXY"
                 | "HTTPS_PROXY"
                 | "ALL_PROXY"
                 | "NO_PROXY"
                 | "CARGO_HTTP_PROXY"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+                | "GIT_SSH_COMMAND"
+                | "GIT_EXEC_PATH"
+                | "GIT_ASKPASS"
+                | "GIT_CONFIG_PARAMETERS"
+                | "GIT_CONFIG_COUNT"
+                | "SSH_ASKPASS"
                 | "BASH_ENV"
                 | "ENV"
+                | "ZDOTDIR"
+                | "CDPATH"
+                | "GLOBIGNORE"
+                | "SHELLOPTS"
+                | "BASHOPTS"
                 | "PROMPT_COMMAND"
                 | "IFS"
                 | "GCONV_PATH"
                 | "LOCPATH"
                 | "NODE_OPTIONS"
+                | "NODE_EXTRA_CA_CERTS"
+                | "NODE_PATH"
                 | "PYTHONSTARTUP"
                 | "PYTHONPATH"
+                | "PYTHONHOME"
+                | "PYTHONUSERBASE"
                 | "PERL5OPT"
+                | "PERL5LIB"
                 | "RUBYOPT"
+                | "RUBYLIB"
+                | "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+                | "AGY_CLI_DISABLE_AUTO_UPDATE"
         );
-        let forbidden_prefix = upper.starts_with("LD_") || upper.starts_with("DYLD_");
+        let forbidden_prefix = upper.starts_with("LD_")
+            || upper.starts_with("DYLD_")
+            || upper.starts_with("BASH_FUNC_")
+            || upper.starts_with("CARGO_TARGET_")
+            || upper.starts_with("GIT_CONFIG_KEY_")
+            || upper.starts_with("GIT_CONFIG_VALUE_");
         if forbidden_exact || forbidden_prefix {
             return Err(SandboxError::UnsupportedScope);
         }
@@ -1282,7 +1355,7 @@ fn build_native_child_environment(
     slot: &WorkerSlotDirs,
     canonical_executable: &Path,
     project_root: &Path,
-    proxy_port: Option<u16>,
+    proxy_binding: Option<&NetProxyBinding>,
     extra_env: &[(&str, &OsStr)],
 ) -> Vec<(OsString, OsString)> {
     let mut env_pairs: Vec<(OsString, OsString)> = Vec::new();
@@ -1350,8 +1423,8 @@ fn build_native_child_environment(
     }
     env_pairs.push((OsString::from("PATH"), joined_path));
 
-    if let Some(port) = proxy_port {
-        let proxy_url = OsString::from(format!("http://127.0.0.1:{port}"));
+    if let Some(binding) = proxy_binding {
+        let proxy_url = format_proxy_url(binding);
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -1529,4 +1602,39 @@ pub fn select(
         }
     }
     Err(SandboxError::BackendUnavailable)
+}
+
+#[cfg(test)]
+mod s06_env_tests {
+    use super::*;
+
+    #[test]
+    fn validate_native_extra_env_blocks_linker_vcs_and_shell_injection_vars() {
+        for forbidden in [
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTFLAGS",
+            "CARGO_HOME",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            "GIT_SSH_COMMAND",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "SSH_ASKPASS",
+            "SSL_CERT_FILE",
+            "NODE_EXTRA_CA_CERTS",
+            "PYTHONHOME",
+            "ZDOTDIR",
+            "BASH_FUNC_myfn%%",
+            "AGY_CLI_DISABLE_AUTO_UPDATE",
+        ] {
+            assert!(
+                matches!(
+                    validate_native_extra_env(&[(forbidden, OsStr::new("evil"))]),
+                    Err(SandboxError::UnsupportedScope)
+                ),
+                "expected {forbidden} to be rejected"
+            );
+        }
+        assert!(validate_native_extra_env(&[("MY_APP_MODE", OsStr::new("dev"))]).is_ok());
+    }
 }

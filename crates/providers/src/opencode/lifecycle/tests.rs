@@ -641,7 +641,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}'
         Duration::from_secs(10),
         make_sink(),
     )
-    .unwrap();
+    .unwrap()
+    .with_workspace_access(NativeWorkspaceAccess::WorkspaceWrite);
     let opened_rw = rw_adapter.open_session(session()).await.unwrap();
     let _events: Vec<_> = rw_adapter
         .stream_turn(request(opened_rw.id))

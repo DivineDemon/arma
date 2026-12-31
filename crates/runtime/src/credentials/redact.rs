@@ -4,6 +4,8 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 
+use zeroize::{Zeroize, Zeroizing};
+
 use super::MAX_SECRET_BYTES;
 
 const DEFAULT_MARKER: &[u8] = b"[redacted]";
@@ -21,8 +23,8 @@ const MAX_B64_TOKEN_BYTES: usize = (MAX_SECRET_BYTES * 4) / 3 + 256;
 struct PreparedSecret<'a> {
     raw: &'a str,
     raw_bytes: &'a [u8],
-    b64_variants: Vec<Vec<u8>>,
-    exact_patterns: Vec<Vec<u8>>,
+    b64_variants: Vec<Zeroizing<Vec<u8>>>,
+    exact_patterns: Vec<Zeroizing<Vec<u8>>>,
 }
 
 impl<'a> PreparedSecret<'a> {
@@ -37,27 +39,38 @@ impl<'a> PreparedSecret<'a> {
             URL_SAFE.encode(raw_bytes),
             URL_SAFE_NO_PAD.encode(raw_bytes),
         ] {
-            push_unique(&mut b64_variants, encoded.into_bytes());
+            push_unique(&mut b64_variants, Zeroizing::new(encoded.into_bytes()));
         }
 
         let mut exact_patterns = Vec::with_capacity(8);
-        push_unique(&mut exact_patterns, raw_bytes.to_vec());
+        push_unique(&mut exact_patterns, Zeroizing::new(raw_bytes.to_vec()));
         for b64 in &b64_variants {
             push_unique(&mut exact_patterns, b64.clone());
         }
         if let Ok(json_quoted) = serde_json::to_string(raw)
             && json_quoted.len() >= 2
         {
+            let json_quoted = Zeroizing::new(json_quoted);
             let single = &json_quoted[1..json_quoted.len() - 1];
-            push_unique(&mut exact_patterns, single.as_bytes().to_vec());
+            push_unique(
+                &mut exact_patterns,
+                Zeroizing::new(single.as_bytes().to_vec()),
+            );
             if single.contains('/') {
-                push_unique(&mut exact_patterns, single.replace('/', "\\/").into_bytes());
+                push_unique(
+                    &mut exact_patterns,
+                    Zeroizing::new(single.replace('/', "\\/").into_bytes()),
+                );
             }
             if let Ok(double_quoted) = serde_json::to_string(single)
                 && double_quoted.len() >= 2
             {
+                let double_quoted = Zeroizing::new(double_quoted);
                 let double = &double_quoted[1..double_quoted.len() - 1];
-                push_unique(&mut exact_patterns, double.as_bytes().to_vec());
+                push_unique(
+                    &mut exact_patterns,
+                    Zeroizing::new(double.as_bytes().to_vec()),
+                );
             }
         }
 
@@ -91,14 +104,14 @@ pub fn redact(input: &[u8], secrets: &[&Secret]) -> Vec<u8> {
     }
 
     let marker = select_marker(&prepared);
-    let mut current = input.to_vec();
+    let mut current = Zeroizing::new(input.to_vec());
 
     for _ in 0..MAX_REDACTION_PASSES {
         let ranges = find_all_matches(&current, &prepared);
         if ranges.is_empty() {
-            return current;
+            return std::mem::take(&mut *current);
         }
-        current = replace_coalesced(&current, &ranges, &marker);
+        current = Zeroizing::new(replace_coalesced(&current, &ranges, &marker));
     }
 
     // Defensive termination guarantee: if adversarial multi-secret splice rules
@@ -108,11 +121,11 @@ pub fn redact(input: &[u8], secrets: &[&Secret]) -> Vec<u8> {
     for _ in 0..MAX_REDACTION_PASSES {
         let ranges = find_all_matches(&current, &prepared);
         if ranges.is_empty() {
-            return current;
+            return std::mem::take(&mut *current);
         }
-        current = replace_coalesced(&current, &ranges, b"");
+        current = Zeroizing::new(replace_coalesced(&current, &ranges, b""));
     }
-    current
+    std::mem::take(&mut *current)
 }
 
 fn select_marker(prepared: &[PreparedSecret<'_>]) -> Vec<u8> {
@@ -221,24 +234,33 @@ fn collect_json_escaped_matches(input: &[u8], target: &str, ranges: &mut Vec<(us
 
 fn match_json_escaped_at(input: &[u8], start: usize, target: &str) -> Option<usize> {
     let chars: Vec<char> = target.chars().collect();
-    match_json_chars(input, start, &chars)
+    // Memoize failed `(pos, remaining_len)` states so adversarial runs of
+    // backslashes cannot trigger exponential `O(3^N)` backtracking.
+    let mut failed = std::collections::HashSet::new();
+    match_json_chars(input, start, &chars, &mut failed)
 }
 
-fn match_json_chars(input: &[u8], pos: usize, remaining: &[char]) -> Option<usize> {
+fn match_json_chars(
+    input: &[u8],
+    pos: usize,
+    remaining: &[char],
+    failed: &mut std::collections::HashSet<(usize, usize)>,
+) -> Option<usize> {
     let Some((&expected, rest)) = remaining.split_first() else {
         return Some(pos);
     };
-    if pos >= input.len() {
+    if pos >= input.len() || failed.contains(&(pos, remaining.len())) {
         return None;
     }
 
     let mut advances = [0usize; 4];
     let count = candidate_json_char_advances(input, pos, expected, &mut advances);
     for &next_pos in &advances[..count] {
-        if let Some(end) = match_json_chars(input, next_pos, rest) {
+        if let Some(end) = match_json_chars(input, next_pos, rest, failed) {
             return Some(end);
         }
     }
+    failed.insert((pos, remaining.len()));
     None
 }
 
@@ -337,13 +359,27 @@ fn collect_decoded_base64_token_matches(
 ) {
     let mut idx = 0;
     while idx < input.len() {
-        if !is_b64_body_byte(input[idx]) {
+        if !is_b64_candidate_start(input, idx) {
             idx += 1;
             continue;
         }
         let start = idx;
-        while idx < input.len() && is_b64_body_byte(input[idx]) {
-            idx += 1;
+        while idx < input.len() {
+            if is_b64_body_byte(input[idx]) {
+                idx += 1;
+            } else if input[idx] == b'\\' && idx + 1 < input.len() && input[idx + 1] == b'/' {
+                // Handle JSON-escaped `\/` inside Base64 tokens.
+                idx += 2;
+            } else if input[idx] == b'%'
+                && idx + 2 < input.len()
+                && let Some(decoded) = decode_hex_pair(input[idx + 1], input[idx + 2])
+                && (is_b64_body_byte(decoded) || decoded == b'=')
+            {
+                // Handle URL-encoded `%2B`, `%2F`, `%3D` inside Base64 tokens.
+                idx += 3;
+            } else {
+                break;
+            }
         }
         let mut pad = 0usize;
         while pad < 2 && idx < input.len() && input[idx] == b'=' {
@@ -351,13 +387,67 @@ fn collect_decoded_base64_token_matches(
             pad += 1;
         }
         let end = idx;
-        let len = end - start;
-        if (MIN_B64_TOKEN_BYTES..=MAX_B64_TOKEN_BYTES).contains(&len)
-            && b64_token_contains_secret(&input[start..end], prepared)
-        {
-            ranges.push((start, end));
+        let span = &input[start..end];
+        if span.len() >= MIN_B64_TOKEN_BYTES && span.len() <= MAX_B64_TOKEN_BYTES * 3 {
+            let normalized = normalize_b64_candidate(span);
+            if b64_token_contains_secret(&normalized, prepared) {
+                ranges.push((start, end));
+                continue;
+            }
+            // Adjacent prefix/suffix text (e.g., `Basic<b64>` or `tok<b64>`):
+            // check each 4-byte alignment offset on the normalized token.
+            if normalized.len() >= MIN_B64_TOKEN_BYTES + 4 {
+                for offset in 1..4usize {
+                    if offset < normalized.len()
+                        && normalized.len() - offset >= MIN_B64_TOKEN_BYTES
+                        && b64_token_contains_secret(&normalized[offset..], prepared)
+                    {
+                        ranges.push((start, end));
+                        break;
+                    }
+                }
+            }
         }
     }
+}
+
+fn is_b64_candidate_start(input: &[u8], idx: usize) -> bool {
+    let b = input[idx];
+    if is_b64_body_byte(b) {
+        return true;
+    }
+    if b == b'\\' && idx + 1 < input.len() && input[idx + 1] == b'/' {
+        return true;
+    }
+    if b == b'%'
+        && idx + 2 < input.len()
+        && let Some(decoded) = decode_hex_pair(input[idx + 1], input[idx + 2])
+    {
+        return is_b64_body_byte(decoded);
+    }
+    false
+}
+
+fn normalize_b64_candidate(span: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(span.len()));
+    let mut i = 0;
+    while i < span.len() {
+        if span[i] == b'\\' && i + 1 < span.len() && span[i + 1] == b'/' {
+            out.push(b'/');
+            i += 2;
+        } else if span[i] == b'%'
+            && i + 2 < span.len()
+            && let Some(decoded) = decode_hex_pair(span[i + 1], span[i + 2])
+            && (is_b64_body_byte(decoded) || decoded == b'=')
+        {
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(span[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 fn b64_token_contains_secret(token: &[u8], prepared: &[PreparedSecret<'_>]) -> bool {
@@ -376,7 +466,7 @@ fn b64_token_contains_secret(token: &[u8], prepared: &[PreparedSecret<'_>]) -> b
                         .windows(item.raw_bytes.len())
                         .any(|w| w == item.raw_bytes)
             });
-            zeroize::Zeroize::zeroize(&mut decoded);
+            decoded.zeroize();
             if matched {
                 return true;
             }
@@ -424,7 +514,7 @@ fn replace_coalesced(input: &[u8], ranges: &[(usize, usize)], marker: &[u8]) -> 
     out
 }
 
-fn push_unique(list: &mut Vec<Vec<u8>>, candidate: Vec<u8>) {
+fn push_unique(list: &mut Vec<Zeroizing<Vec<u8>>>, candidate: Zeroizing<Vec<u8>>) {
     if !candidate.is_empty() && !list.contains(&candidate) {
         list.push(candidate);
     }

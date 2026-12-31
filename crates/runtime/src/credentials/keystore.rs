@@ -173,6 +173,7 @@ impl EncryptedFileKeystore {
             file.sync_all()
                 .map_err(|e| io_failure("sync_temp_entry", e))?;
             fs::rename(&tmp_path, &target).map_err(|e| io_failure("commit_entry", e))?;
+            sync_directory(&self.dir)?;
             Ok(())
         })();
         if write_result.is_err() {
@@ -193,7 +194,8 @@ impl EncryptedFileKeystore {
                         },
                     ));
                 }
-                fs::remove_file(&target).map_err(|e| io_failure("remove_entry", e))
+                fs::remove_file(&target).map_err(|e| io_failure("remove_entry", e))?;
+                sync_directory(&self.dir)
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(io_failure("stat_entry", err)),
@@ -377,17 +379,22 @@ impl SecretServiceCli {
             })
         })?;
         if let Some(mut stdin) = proc_child.stdin.take() {
-            stdin.write_all(secret.expose().as_bytes()).map_err(|e| {
-                CredentialError::Keyring(KeyringFailure::PlatformFailure {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+            let encoded = Zeroizing::new(format!(
+                "arma-b64:{}",
+                STANDARD.encode(secret.expose().as_bytes())
+            ));
+            let write_result = stdin.write_all(encoded.as_bytes());
+            drop(stdin);
+            if let Err(e) = write_result {
+                let _ = proc_child.kill();
+                let _ = proc_child.wait();
+                return Err(CredentialError::Keyring(KeyringFailure::PlatformFailure {
                     detail: format!("secret-tool stdin failed: {:?}", e.kind()),
-                })
-            })?;
+                }));
+            }
         }
-        let status = proc_child.wait().map_err(|e| {
-            CredentialError::Keyring(KeyringFailure::PlatformFailure {
-                detail: format!("secret-tool wait failed: {:?}", e.kind()),
-            })
-        })?;
+        let status = wait_with_deadline(&mut proc_child, Duration::from_secs(3))?;
         if status.success() {
             Ok(())
         } else {
@@ -455,7 +462,14 @@ impl SecretServiceCli {
         if raw.ends_with(b"\n") {
             raw.pop();
         }
-        let owned = std::mem::take(&mut *raw);
+        let owned = if let Some(b64) = raw.strip_prefix(b"arma-b64:") {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+            STANDARD
+                .decode(b64)
+                .map_err(|_| CredentialError::Keyring(KeyringFailure::BadEncoding))?
+        } else {
+            std::mem::take(&mut *raw)
+        };
         let utf8 = String::from_utf8(owned).map_err(|err| {
             let mut bad = err.into_bytes();
             bad.zeroize();
@@ -596,6 +610,17 @@ fn ensure_secure_directory(dir: &Path, create: bool) -> Result<(), CredentialErr
     }
 }
 
+fn sync_directory(dir: &Path) -> Result<(), CredentialError> {
+    let dir_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(o_nofollow_flag())
+        .open(dir)
+        .map_err(|e| io_failure("open_keystore_dir_sync", e))?;
+    dir_file
+        .sync_all()
+        .map_err(|e| io_failure("sync_keystore_dir", e))
+}
+
 fn load_or_create_master_key(dir: &Path) -> Result<MasterKey, CredentialError> {
     let key_path = dir.join(MASTER_KEY_FILE);
     match fs::symlink_metadata(&key_path) {
@@ -613,19 +638,31 @@ fn load_or_create_master_key(dir: &Path) -> Result<MasterKey, CredentialError> {
             let mut key = MasterKey([0u8; MASTER_KEY_BYTES]);
             getrandom::fill(&mut key.0)
                 .map_err(|_| CredentialError::Keystore(KeystoreFailure::EntropyUnavailable))?;
-            match open_private_new_file(&key_path, "create_master_key") {
-                Ok(mut file) => {
-                    verify_private_file_metadata(&file, "master key")?;
-                    file.write_all(&key.0)
-                        .map_err(|e| io_failure("write_master_key", e))?;
-                    file.sync_all()
-                        .map_err(|e| io_failure("sync_master_key", e))?;
-                    Ok(key)
+            // Write to a private temp file, fsync it, then atomically publish
+            // via hardlink (never overwrites a racing creator) and fsync dir so
+            // no partial master key is ever observable.
+            let tmp_path = dir.join(format!(".master.key.tmp-{}", uuid::Uuid::new_v4()));
+            let publish = (|| -> Result<bool, CredentialError> {
+                let mut file = open_private_new_file(&tmp_path, "create_master_key_tmp")?;
+                verify_private_file_metadata(&file, "master key")?;
+                file.write_all(&key.0)
+                    .map_err(|e| io_failure("write_master_key", e))?;
+                file.sync_all()
+                    .map_err(|e| io_failure("sync_master_key", e))?;
+                drop(file);
+                match fs::hard_link(&tmp_path, &key_path) {
+                    Ok(()) => {
+                        sync_directory(dir)?;
+                        Ok(true)
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                    Err(e) => Err(io_failure("publish_master_key", e)),
                 }
-                Err(CredentialError::Keystore(KeystoreFailure::Io {
-                    kind: std::io::ErrorKind::AlreadyExists,
-                    ..
-                })) => read_master_key_file(&key_path),
+            })();
+            let _ = fs::remove_file(&tmp_path);
+            match publish {
+                Ok(true) => Ok(key),
+                Ok(false) => read_master_key_file(&key_path),
                 Err(err) => Err(err),
             }
         }

@@ -248,6 +248,13 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
         }
     }
 
+    let allow_exec_in_write_dirs = plan.tool_profile == ToolProfile::CargoToolchain
+        || (matches!(plan.tool_profile, ToolProfile::NativeAgent(_))
+            && plan
+                .scopes
+                .iter()
+                .any(|s| s.kind == ScopeKind::Directory && s.writable));
+
     // Scoped project files and directories.
     for scoped in &plan.scopes {
         let lit = sbpl_string_literal(&scoped.path)?;
@@ -272,10 +279,7 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
                 // Full creation/write/unlink/rename strictly within this write-scoped directory.
                 writeln!(profile, "(allow file-read* file-write* (subpath {lit}))")
                     .expect("String write");
-                if matches!(
-                    plan.tool_profile,
-                    ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
-                ) {
+                if allow_exec_in_write_dirs {
                     writeln!(
                         profile,
                         "(allow process-exec file-map-executable (subpath {lit}))"
@@ -301,10 +305,7 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
             "(allow file-read* file-write* (subpath {home_lit}) (subpath {tmp_lit}))"
         )
         .expect("String write");
-        if matches!(
-            plan.tool_profile,
-            ToolProfile::CargoToolchain | ToolProfile::NativeAgent(_)
-        ) {
+        if allow_exec_in_write_dirs {
             writeln!(
                 profile,
                 "(allow process-exec file-map-executable (subpath {tmp_lit}))"
@@ -356,6 +357,14 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
             "(deny file-read* file-write* process-exec (subpath {lit}) (literal {lit}))"
         )
         .expect("String write");
+        if let Some(text) = excluded.to_str() {
+            let ci = ere_case_insensitive(text);
+            writeln!(
+                profile,
+                "(deny file-read* file-write* process-exec (regex #\"^{ci}(/.*)?$\"))"
+            )
+            .expect("String write");
+        }
     }
 
     for masked in &plan.masked {
@@ -459,7 +468,7 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
     )
     .expect("String write");
 
-    // Never allow reading/writing Cargo publish credentials or host TLS private keys.
+    // Never allow reading/writing Cargo publish credentials, Homebrew/local var/etc, or host TLS private keys.
     for cred in &plan.cargo_home_denied_creds {
         let lit = sbpl_string_literal(cred)?;
         writeln!(
@@ -468,17 +477,29 @@ pub(crate) fn render_seatbelt_profile(plan: &SeatbeltPlan) -> Result<String, San
         )
         .expect("String write");
     }
-    profile.push_str(
-        "(deny file-read* file-write* process-exec (subpath \"/private/etc/ssl/private\") (literal \"/private/etc/ssl/private\"))\n",
-    );
+    for denied_dir in [
+        "/opt/homebrew/var",
+        "/opt/homebrew/etc",
+        "/usr/local/var",
+        "/usr/local/etc",
+        "/private/etc/ssl/private",
+    ] {
+        let lit = sbpl_string_literal(Path::new(denied_dir))?;
+        writeln!(
+            profile,
+            "(deny file-read* file-write* process-exec (subpath {lit}) (literal {lit}))"
+        )
+        .expect("String write");
+    }
 
     // Re-assert full network denial, then (when scoped network is active) open
-    // ONLY outbound TCP to the host-side allowlisting proxy on `localhost:<port>`.
+    // ONLY outbound IPv4 TCP to the host-side allowlisting proxy on
+    // `127.0.0.1:<port>` (blocking IPv6 `[::1]:<port>` escapes).
     profile.push_str("(deny network*)\n");
     if let Some(port) = active_proxy_port {
         writeln!(
             profile,
-            "(allow network-outbound (remote tcp \"localhost:{port}\"))"
+            "(allow network-outbound (remote tcp4 \"localhost:{port}\"))"
         )
         .expect("String write");
     }
@@ -693,14 +714,29 @@ pub(crate) fn build_seatbelt_plan(
                 "/bin",
                 "/usr/bin",
                 "/usr/libexec",
-                "/usr/local",
-                "/opt/homebrew",
                 "/Library/Developer/CommandLineTools",
                 "/Applications/Xcode.app/Contents/Developer",
             ] {
                 let p = Path::new(dir);
                 if p.is_dir() {
                     extra_exec.push(p.to_path_buf());
+                }
+            }
+            // Narrow Homebrew and `/usr/local` strictly to binary/library
+            // subtrees so `var/` databases and `etc/` secrets are never exposed.
+            for prefix in ["/usr/local", "/opt/homebrew"] {
+                let base = Path::new(prefix);
+                for sub in ["bin", "lib", "libexec", "Cellar", "opt", "Frameworks"] {
+                    let p = base.join(sub);
+                    if p.is_dir() {
+                        extra_exec.push(p);
+                    }
+                }
+                for sub in ["share", "include"] {
+                    let p = base.join(sub);
+                    if p.is_dir() {
+                        extra_read.push(p);
+                    }
                 }
             }
             for candidate in [&command.executable, ctx.canonical_executable] {
@@ -2062,11 +2098,16 @@ mod tests {
                     assert!(!evaluate_sbpl(&ast, "file-write-create", denied));
                 }
 
-                // Network allowed ONLY to scoped localhost proxy TCP port.
+                // Network allowed ONLY to scoped IPv4 localhost proxy TCP port (never IPv6 ::1).
                 assert!(evaluate_sbpl(
                     &ast,
                     "network-outbound",
-                    "tcp:localhost:39222"
+                    "tcp4:localhost:39222"
+                ));
+                assert!(!evaluate_sbpl(
+                    &ast,
+                    "network-outbound",
+                    "tcp6:localhost:39222"
                 ));
                 assert!(!evaluate_sbpl(&ast, "network-outbound", "tcp:*:443"));
                 assert!(!evaluate_sbpl(
@@ -2074,6 +2115,29 @@ mod tests {
                     "network-outbound",
                     "udp:localhost:39222"
                 ));
+                // Homebrew and /usr/local var/etc remain strictly denied.
+                for sys_secret in [
+                    "/opt/homebrew/var/postgres/data",
+                    "/opt/homebrew/etc/secret.conf",
+                    "/usr/local/var/db",
+                    "/usr/local/etc/token",
+                ] {
+                    assert!(!evaluate_sbpl(&ast, "file-read-data", sys_secret));
+                }
+                // Case-insensitive excluded root ERE denies mixed-case aliases on APFS.
+                assert!(!evaluate_sbpl(
+                    &ast,
+                    "file-read-data",
+                    "/tmp/native/ws/PRIVATE_EXCL/secret.txt"
+                ));
+                // NativeAgent(ReadOnly) must NOT grant process-exec in $TMPDIR.
+                if !writable {
+                    assert!(!evaluate_sbpl(
+                        &ast,
+                        "process-exec",
+                        "/tmp/native/slot/tmp/evil"
+                    ));
+                }
             }
 
             // Overlapping account_home and project_root MUST fail closed!
@@ -2102,16 +2166,21 @@ mod tests {
         let rendered = render_seatbelt_profile(&plan).unwrap();
         let ast = parse_sbpl(&rendered).unwrap();
 
-        // ONLY outbound TCP to localhost:39128 is allowed!
+        // ONLY outbound IPv4 TCP to localhost:39128 is allowed (IPv6 ::1 denied)!
         assert!(evaluate_sbpl(
             &ast,
             "network-outbound",
-            "tcp:localhost:39128"
+            "tcp4:localhost:39128"
         ));
         assert!(!evaluate_sbpl(
             &ast,
             "network-outbound",
-            "tcp:localhost:8080"
+            "tcp6:localhost:39128"
+        ));
+        assert!(!evaluate_sbpl(
+            &ast,
+            "network-outbound",
+            "tcp4:localhost:8080"
         ));
         assert!(!evaluate_sbpl(&ast, "network-outbound", "tcp:*:443"));
         assert!(!evaluate_sbpl(
@@ -2122,9 +2191,9 @@ mod tests {
         assert!(!evaluate_sbpl(
             &ast,
             "network-inbound",
-            "tcp:localhost:39128"
+            "tcp4:localhost:39128"
         ));
-        assert!(!evaluate_sbpl(&ast, "network-bind", "tcp:localhost:39128"));
+        assert!(!evaluate_sbpl(&ast, "network-bind", "tcp4:localhost:39128"));
 
         // Public CA bundles are readable while /private/etc/ssl/private is strictly denied.
         assert!(evaluate_sbpl(

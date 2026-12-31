@@ -230,6 +230,8 @@ impl ProjectRoot {
         const MAX_SCAN_ENTRIES: usize = 65_536;
 
         let mut masked = Vec::new();
+        let mut hardlink_counts: std::collections::HashMap<(u64, u64), (u64, usize)> =
+            std::collections::HashMap::new();
         let mut visited = 0usize;
         let mut stack: Vec<(PathBuf, OwnedFd, usize)> = vec![(start_rel, start_fd, 0)];
 
@@ -277,8 +279,23 @@ impl ProjectRoot {
                     if kind == FileType::Symlink {
                         return Err(PathError::Unconfined);
                     }
+                    if kind == FileType::RegularFile && stat.st_nlink != 1 {
+                        return Err(PathError::InvalidFile);
+                    }
                     masked.push((self.path.join(&entry_rel), kind == FileType::Directory));
                     continue;
+                }
+                // Track non-protected regular files with multiple links so
+                // legitimate intra-scope hardlinks (e.g. Cargo `target/` outputs)
+                // succeed while any link escaping the scanned scope fails closed.
+                if kind == FileType::RegularFile && stat.st_nlink != 1 {
+                    #[allow(clippy::unnecessary_cast)]
+                    let key = (stat.st_dev as u64, stat.st_ino as u64);
+                    #[allow(clippy::unnecessary_cast)]
+                    let entry = hardlink_counts
+                        .entry(key)
+                        .or_insert((stat.st_nlink as u64, 0));
+                    entry.1 = entry.1.saturating_add(1);
                 }
                 if kind == FileType::Directory {
                     let child_fd = platform::open_confined(
@@ -293,6 +310,11 @@ impl ProjectRoot {
                     }
                     stack.push((entry_rel, child_fd, depth + 1));
                 }
+            }
+        }
+        for (expected_nlink, seen_count) in hardlink_counts.into_values() {
+            if seen_count as u64 != expected_nlink {
+                return Err(PathError::InvalidFile);
             }
         }
         masked.sort();
@@ -337,13 +359,21 @@ impl ProjectRoot {
             self.authorize(&prefix, policy, subject, |path| Effect::Write(path))?;
             let parent = self.check_parents(&prefix)?;
             let name = file_name(&prefix)?;
-            if entry(&parent, name)?.is_none() {
+            let created_here = if entry(&parent, name)?.is_none() {
                 match unix::mkdirat(&parent, name, Mode::RWXU) {
-                    Ok(()) | Err(Errno::EXIST) => {}
+                    Ok(()) => true,
+                    Err(Errno::EXIST) => false,
                     Err(error) => return Err(os_error(error)),
                 }
+            } else {
+                false
+            };
+            if let Err(err) = self.check_directory_path(&prefix) {
+                if created_here {
+                    let _ = unix::unlinkat(&parent, name, AtFlags::REMOVEDIR);
+                }
+                return Err(err);
             }
-            self.check_directory_path(&prefix)?;
         }
         Ok(())
     }
@@ -620,9 +650,10 @@ fn fold_str_nfc_lower(text: &str, out: &mut Vec<u8>) {
         return;
     }
     let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    let casemap = icu_casemap::CaseMapperBorrowed::new();
     let composed = nfc.normalize(text);
-    let lowered = composed.to_lowercase();
-    let final_nfc = nfc.normalize(&lowered);
+    let folded = casemap.fold_string(&composed);
+    let final_nfc = nfc.normalize(&folded);
     out.extend_from_slice(final_nfc.as_bytes());
 }
 
@@ -841,18 +872,19 @@ fn probe_confined_open_flags(
 }
 
 fn ensure_kernel_flag_support() -> Result<(), PathError> {
-    static KERNEL_FLAGS_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let ok = *KERNEL_FLAGS_OK.get_or_init(|| {
-        probe_confined_open_flags(|root, rel, flags| {
-            platform::open_confined(root, rel, flags, Mode::empty())
-        })
-        .is_ok()
-    });
-    if ok {
-        Ok(())
-    } else {
-        Err(PathError::Unsupported)
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static KERNEL_FLAGS_OK: AtomicBool = AtomicBool::new(false);
+    if KERNEL_FLAGS_OK.load(Ordering::Acquire) {
+        return Ok(());
     }
+    // Only cache success: a transient error (e.g. EMFILE/ENOSPC creating the
+    // probe tempdir) must not permanently poison the process.
+    probe_confined_open_flags(|root, rel, flags| {
+        platform::open_confined(root, rel, flags, Mode::empty())
+    })?;
+    KERNEL_FLAGS_OK.store(true, Ordering::Release);
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -1067,6 +1099,51 @@ mod tests {
             fold_component(non_utf8_upper),
             fold_component(non_utf8_lower)
         );
+
+        // Full Unicode case folding (icu_casemap): Greek final sigma & German sharp s.
+        assert_eq!(
+            fold_component(OsStr::new("ΑΒΣ")),
+            fold_component(OsStr::new("αβσ"))
+        );
+        assert_eq!(
+            fold_component(OsStr::new("αβσ")),
+            fold_component(OsStr::new("αβς"))
+        );
+        assert_eq!(
+            fold_component(OsStr::new("straße")),
+            fold_component(OsStr::new("STRASSE"))
+        );
+    }
+
+    #[test]
+    fn collect_masked_entries_rejects_hardlink_inside_scoped_dir() {
+        let fixture = tempfile::tempdir().unwrap();
+        let repo = fixture.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir(repo.join("src")).unwrap();
+        let outside = fixture.path().join("outside.txt");
+        fs::write(&outside, b"external secret").unwrap();
+        fs::hard_link(&outside, repo.join("src/linked.txt")).unwrap();
+
+        let root = ProjectRoot::discover(ProjectId::generate(), &repo, vec![]).unwrap();
+        assert!(matches!(
+            root.collect_masked_entries_in_dir(Path::new("src")),
+            Err(PathError::InvalidFile)
+        ));
+
+        // Legitimate intra-scope hardlink succeeds for non-protected files.
+        fs::remove_file(repo.join("src/linked.txt")).unwrap();
+        fs::write(repo.join("src/a.bin"), b"compiled").unwrap();
+        fs::hard_link(repo.join("src/a.bin"), repo.join("src/b.bin")).unwrap();
+        assert!(root.collect_masked_entries_in_dir(Path::new("src")).is_ok());
+
+        // Hardlink alias to a protected file MUST fail closed even inside the same dir.
+        fs::write(repo.join("src/.env"), b"SECRET=1").unwrap();
+        fs::hard_link(repo.join("src/.env"), repo.join("src/alias.txt")).unwrap();
+        assert!(matches!(
+            root.collect_masked_entries_in_dir(Path::new("src")),
+            Err(PathError::InvalidFile)
+        ));
     }
 
     #[cfg(target_os = "linux")]
