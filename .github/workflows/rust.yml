@@ -39,10 +39,16 @@ jobs:
           mkdir -p "$HOME/.local/tools/tla"
           curl -fsSL "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar" -o "$HOME/.local/tools/tla/tla2tools.jar"
           echo "31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c  $HOME/.local/tools/tla/tla2tools.jar" | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -)
-      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1
-        with:
-          lean-version-file: specs/lean/lean-toolchain
-          build: false
+      - name: Install Lean toolchain (pinned by specs/lean/lean-toolchain)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          TC="$(tr -d '[:space:]' < specs/lean/lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain install "$TC"
+          "$HOME/.elan/bin/elan" default "$TC"
       - uses: dtolnay/rust-toolchain@d92bbbb03544f480ed5c7ba4b54020e4ed2c4f65 # 1.89.0
         with:
           components: rustfmt, clippy
