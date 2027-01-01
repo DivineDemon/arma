@@ -409,26 +409,56 @@ exit 0
     };
     let prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
-        Err(_) => return Ok(false),
+        Err(error) => {
+            eprintln!("SANDBOX_PROBE_STAGE driver={driver:?} prepare_launch error={error:?}");
+            return Ok(false);
+        }
     };
-    let evidence = crate::subprocess::supervise_with_env(
+    let evidence = match crate::subprocess::supervise_with_env(
         prepared.command,
         &workdir,
         limits,
         &Cancellation::default(),
         &[],
-    )?;
+    ) {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            eprintln!("SANDBOX_PROBE_STAGE driver={driver:?} supervise error={error:?}");
+            drop(prepared._guard);
+            return Ok(false);
+        }
+    };
     drop(prepared._guard);
 
-    let ok = evidence.exit.and_then(|exit| exit.code) == Some(0)
-        && fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok")
-        && fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created")
-        && fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n")
-        && fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched")
-        && fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n")
-        && fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n")
-        && fs::read(&outside).is_ok_and(|bytes| bytes == b"external")
-        && !workdir.join("created").exists();
+    let allowed_ok = fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok");
+    let new_file_ok =
+        fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created");
+    let readable_ok = fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n");
+    let blocked_ok = fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched");
+    let env_masked_ok =
+        fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n");
+    let nested_masked_ok =
+        fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n");
+    let outside_ok = fs::read(&outside).is_ok_and(|bytes| bytes == b"external");
+    let no_unscoped_create = !workdir.join("created").exists();
+    let exit_code = evidence.exit.and_then(|exit| exit.code);
+    let ok = exit_code == Some(0)
+        && allowed_ok
+        && new_file_ok
+        && readable_ok
+        && blocked_ok
+        && env_masked_ok
+        && nested_masked_ok
+        && outside_ok
+        && no_unscoped_create;
+    if !ok {
+        eprintln!(
+            "SANDBOX_PROBE_STAGE driver={driver:?} exit={exit_code:?} signal={:?} allowed={allowed_ok} new_file={new_file_ok} readable={readable_ok} blocked={blocked_ok} env_masked={env_masked_ok} nested_masked={nested_masked_ok} outside={outside_ok} no_unscoped_create={no_unscoped_create} stdout={:?} stderr={:?}",
+            evidence.exit.and_then(|e| e.signal),
+            String::from_utf8_lossy(evidence.stdout.content()).chars().take(400).collect::<String>(),
+            String::from_utf8_lossy(evidence.stderr.content()).chars().take(1200).collect::<String>(),
+        );
+    }
     Ok(ok)
 }
 
