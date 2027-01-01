@@ -18,9 +18,11 @@ arma-domain = { path = "../domain", version = "0.1.0" }
 base64 = "0.23.1"
 chacha20 = { version = "0.10.2", default-features = false, features = ["rng", "zeroize"] }
 getrandom = "0.4.3"
+globset = "0.4.22"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 ignore = "0.4.35"
 proc-macro2 = { version = "1", features = ["span-locations"] }
+regex = "1.13.2"
 syn = { version = "2.0.119", features = ["full"] }
 jsonschema = { version = "0.63.2", default-features = false }
 rustix = { version = "1.1.6", features = ["event", "fs", "process"] }

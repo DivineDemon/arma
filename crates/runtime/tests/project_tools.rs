@@ -40,7 +40,7 @@ impl Fixture {
             subject,
             Grants {
                 read: vec![root.path().into()],
-                tool: ["read", "search", "list"]
+                tool: ["read", "search", "list", "grep", "glob"]
                     .map(|name| project_tools::identity(name, digest))
                     .into(),
                 ..Grants::default()
@@ -691,7 +691,7 @@ fn gitignore_rules_apply_under_a_full_grant_and_survive_a_narrow_directory_grant
         project.subject,
         Grants {
             read: vec![project.root_path.join("src")],
-            tool: ["read", "search", "list"]
+            tool: ["read", "search", "list", "grep", "glob"]
                 .map(|name| project_tools::identity(name, Sha256Digest([9; 32])))
                 .into(),
             ..Grants::default()
@@ -825,7 +825,7 @@ fn narrow_grant_denies_root_gitignore_but_keeps_nested_rules_and_protection() {
         project.subject,
         Grants {
             read: vec![project.root_path.join("src")],
-            tool: ["read", "search", "list"]
+            tool: ["read", "search", "list", "grep", "glob"]
                 .map(|name| project_tools::identity(name, Sha256Digest([9; 32])))
                 .into(),
             ..Grants::default()
@@ -1156,4 +1156,638 @@ fn search_finds_match_in_first_window_of_single_line_file_over_256kib() {
             .unwrap()
             .contains("UNIQUE_SINGLE_LINE_NEEDLE")
     );
+}
+
+#[test]
+fn grep_basic_regex_match_without_context() {
+    let project = Fixture::new();
+    project.write("src/a.txt", "alpha\none needle\ntwo\nbeta\n");
+    project.write("src/b.txt", "nothing here\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["file_path"], "src/a.txt");
+    assert_eq!(items[0]["line_number"], 2);
+    assert_eq!(items[0]["match_text"], "one needle");
+    assert_eq!(items[0]["context_before"], json!([]));
+    assert_eq!(items[0]["context_after"], json!([]));
+    assert_eq!(found["truncated"], false);
+}
+
+#[test]
+fn grep_reports_context_lines_around_each_match() {
+    let project = Fixture::new();
+    project.write("src/a.txt", "alpha\none needle\ntwo\nbeta\nneedle again\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "context_lines": 1}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["line_number"], 2);
+    assert_eq!(items[0]["context_before"], json!(["alpha"]));
+    assert_eq!(items[0]["context_after"], json!(["two"]));
+    assert_eq!(items[1]["line_number"], 5);
+    assert_eq!(items[1]["context_before"], json!(["beta"]));
+    assert_eq!(items[1]["context_after"], json!([]));
+}
+
+#[test]
+fn grep_is_case_insensitive_only_when_requested() {
+    let project = Fixture::new();
+    project.write("src/a.txt", "alpha\nNEEDLE here\n");
+    let insensitive = project
+        .invoke(
+            "grep",
+            json!({"pattern": "needle", "case_sensitive": false}),
+        )
+        .unwrap();
+    let items = insensitive["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["line_number"], 2);
+    let sensitive = project
+        .invoke("grep", json!({"pattern": "needle"}))
+        .unwrap();
+    assert_eq!(sensitive["items"], json!([]));
+}
+
+#[test]
+fn grep_include_and_exclude_globs() {
+    let project = Fixture::new();
+    project.write("a.txt", "hit\nneedle in a\n");
+    project.write("b.rs", "needle in b\n");
+    project.write("skip.txt", "needle in skip\n");
+    let found = project
+        .invoke(
+            "grep",
+            json!({"pattern": "needle", "include": "*.txt", "exclude": "skip.txt"}),
+        )
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["file_path"], "a.txt");
+}
+
+#[test]
+fn grep_respects_max_results_cap() {
+    let project = Fixture::new();
+    project.write("a.txt", "needle\nneedle\nneedle\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "max_results": 2}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(found["truncated"], true);
+}
+
+#[test]
+fn grep_supports_multiline_regex_patterns() {
+    let project = Fixture::new();
+    project.write("a.txt", "foo one\nbar two\nbaz three\nfoo four\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "foo|baz"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["line_number"], 1);
+    assert_eq!(items[1]["line_number"], 3);
+    assert_eq!(items[2]["line_number"], 4);
+}
+
+#[test]
+fn grep_without_matches_returns_empty() {
+    let project = Fixture::new();
+    project.write("a.txt", "alpha\nbeta\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle"}))
+        .unwrap();
+    assert_eq!(found["items"], json!([]));
+    assert_eq!(found["truncated"], false);
+}
+
+#[test]
+fn grep_rejects_empty_and_invalid_regexes() {
+    let project = Fixture::new();
+    assert!(
+        project.invoke("grep", json!({"pattern": ""})).is_err(),
+        "an empty pattern must be rejected"
+    );
+    assert!(
+        project.invoke("grep", json!({"pattern": "["})).is_err(),
+        "an invalid regex must be rejected"
+    );
+}
+
+#[test]
+fn grep_truncates_overlong_match_lines() {
+    let project = Fixture::new();
+    let long = format!("needle {}", "x".repeat(5000));
+    project.write("long.txt", format!("{long}\n"));
+    let found = project
+        .invoke("grep", json!({"pattern": "needle"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let text = items[0]["match_text"].as_str().unwrap();
+    assert!(text.contains("needle"));
+    assert!(
+        text.len() <= 1027,
+        "snippet must stay bounded: {}",
+        text.len()
+    );
+}
+
+#[test]
+fn grep_skips_binary_and_non_utf8_files() {
+    let project = Fixture::new();
+    project.write("bin.dat", b"needle\0needle\n");
+    project.write("bad.txt", b"needle\n\xff\n");
+    project.write("tainted.txt", b"needle\n\0\n");
+    project.write("good.txt", "needle\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["file_path"], "good.txt");
+}
+
+#[test]
+fn grep_rejects_traversal_and_absolute_base_paths() {
+    let project = Fixture::new();
+    assert!(
+        project
+            .invoke("grep", json!({"pattern": "x", "path": "../outside"}))
+            .is_err()
+    );
+    assert!(
+        project
+            .invoke("grep", json!({"pattern": "x", "path": "/tmp"}))
+            .is_err()
+    );
+    assert!(
+        project
+            .invoke("glob", json!({"pattern": "*", "path": "../outside"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn grep_honors_the_path_filter() {
+    let project = Fixture::new();
+    project.write("root.txt", "needle root\n");
+    project.write("src/nested.txt", "needle nested\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "path": "src"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["file_path"], "src/nested.txt");
+}
+
+#[test]
+fn glob_simple_pattern_matches_by_basename() {
+    let project = Fixture::new();
+    project.write("a.rs", "x");
+    project.write("b.txt", "x");
+    project.write("src/c.rs", "x");
+    let found = project.invoke("glob", json!({"pattern": "*.rs"})).unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0], "a.rs");
+    assert_eq!(items[1], "src/c.rs");
+}
+
+#[test]
+fn glob_recursive_pattern_matches_nested_files() {
+    let project = Fixture::new();
+    project.write("a.rs", "x");
+    project.write("b.txt", "x");
+    project.write("src/c.rs", "x");
+    project.write("src/deep/d.rs", "x");
+    let found = project
+        .invoke("glob", json!({"pattern": "**/*.rs"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], "a.rs");
+    assert_eq!(items[1], "src/c.rs");
+    assert_eq!(items[2], "src/deep/d.rs");
+}
+
+#[test]
+fn glob_exclude_filter_removes_matching_paths() {
+    let project = Fixture::new();
+    project.write("a.rs", "x");
+    project.write("src/c.rs", "x");
+    let found = project
+        .invoke("glob", json!({"pattern": "**/*.rs", "exclude": "src/c.rs"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items, json!(["a.rs"]).as_array().unwrap());
+}
+
+#[test]
+fn glob_rejects_empty_pattern() {
+    let project = Fixture::new();
+    assert!(
+        project.invoke("glob", json!({"pattern": ""})).is_err(),
+        "an empty pattern must be rejected"
+    );
+}
+
+#[test]
+fn glob_respects_max_results() {
+    let project = Fixture::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        project.write(name, "x");
+    }
+    let found = project
+        .invoke("glob", json!({"pattern": "*", "max_results": 2}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(found["truncated"], true);
+}
+
+#[test]
+fn glob_pattern_matching_a_directory_only() {
+    let project = Fixture::new();
+    project.write("a.rs", "x");
+    project.write("src/c.rs", "x");
+    let found = project.invoke("glob", json!({"pattern": "src"})).unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items, json!(["src"]).as_array().unwrap());
+}
+
+#[test]
+fn glob_non_matching_pattern_returns_nothing() {
+    let project = Fixture::new();
+    project.write("a.rs", "x");
+    let found = project
+        .invoke("glob", json!({"pattern": "*.toml"}))
+        .unwrap();
+    assert_eq!(found["items"], json!([]));
+}
+
+#[test]
+fn glob_deep_nested_paths() {
+    let project = Fixture::new();
+    project.write("src/x/y/z.rs", "x");
+    project.write("src/w.rs", "x");
+    let found = project
+        .invoke("glob", json!({"pattern": "**/z.rs"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items, json!(["src/x/y/z.rs"]).as_array().unwrap());
+}
+
+#[test]
+fn concurrent_grep_and_glob_on_distinct_paths() {
+    let project = Fixture::new();
+    project.write("a/one.txt", "needle a\n");
+    project.write("b/two.txt", "needle b\n");
+    let shared = std::sync::Arc::new(project);
+    let mut handles = Vec::new();
+    for index in 0..4 {
+        let shared = std::sync::Arc::clone(&shared);
+        handles.push(std::thread::spawn(move || {
+            if index % 2 == 0 {
+                let path = if index % 4 == 0 { "a" } else { "b" };
+                shared.invoke("grep", json!({"pattern": "needle", "path": path}))
+            } else {
+                shared.invoke("glob", json!({"pattern": "**/*.txt"}))
+            }
+        }));
+    }
+    for (index, handle) in handles.into_iter().enumerate() {
+        let result = handle.join().unwrap().unwrap();
+        if index % 2 == 0 {
+            let items = result["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "thread {index}");
+            assert_eq!(
+                items[0]["match_text"],
+                json!(if index % 4 == 0 {
+                    "needle a"
+                } else {
+                    "needle b"
+                })
+            );
+        } else {
+            let items = result["items"].as_array().unwrap();
+            assert_eq!(items.len(), 2, "thread {index}");
+        }
+    }
+}
+
+// ===========================================================================
+// Gauntlet 2.5 — independent adversarial verification (grep/glob hardening)
+// ===========================================================================
+
+#[test]
+fn gauntlet25_grep_cap_reached_before_binary_nul_still_discards_file() {
+    // Three matching lines then a NUL line, with max_results=2. The cap is
+    // reached before the NUL is read; the binary-file invariant must still
+    // discard every match from this file rather than committing them early.
+    let project = Fixture::new();
+    let mut bytes: Vec<u8> = b"needle\nneedle\nneedle\n".to_vec();
+    bytes.push(0);
+    bytes.extend_from_slice(b"tail\n");
+    project.write("bin.txt", bytes);
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "max_results": 2}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert!(
+        items.is_empty(),
+        "matches from a NUL-containing file must be discarded even when the \
+         result cap is reached before the NUL: {items:?}"
+    );
+}
+
+#[test]
+fn gauntlet25_grep_nul_in_drained_long_line_tail_still_taints_file() {
+    let project = Fixture::new();
+    // Match in the retained prefix, but a NUL hidden past the line cap in the
+    // un-retained tail. The tail is drained and scanned, so the file is binary.
+    let mut line = format!("needle {}", "x".repeat(120_000)).into_bytes();
+    line.push(0);
+    line.extend_from_slice(b"tail\n");
+    project.write("longbin.txt", line);
+    let found = project
+        .invoke("grep", json!({"pattern": "needle"}))
+        .unwrap();
+    assert_eq!(
+        found["items"].as_array().unwrap().len(),
+        0,
+        "a NUL in the drained tail must still discard the whole file"
+    );
+}
+
+#[test]
+fn gauntlet25_grep_huge_context_count_is_clamped_to_hard_max() {
+    let project = Fixture::new();
+    let mut lines: Vec<String> = (0..201).map(|i| format!("line {i}")).collect();
+    lines[100] = "needle here".to_owned();
+    project.write("many.txt", lines.join("\n") + "\n");
+    let found = project
+        .invoke(
+            "grep",
+            json!({"pattern": "needle", "context_lines": 4_294_967_295u64}),
+        )
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let before = items[0]["context_before"].as_array().unwrap();
+    let after = items[0]["context_after"].as_array().unwrap();
+    assert!(before.len() <= 50, "before={}", before.len());
+    assert!(after.len() <= 50, "after={}", after.len());
+    assert_eq!(before.len(), 50, "exactly the hard cap of 50 before");
+    assert_eq!(after.len(), 50, "exactly the hard cap of 50 after");
+}
+
+#[test]
+fn gauntlet25_grep_long_context_lines_are_bounded() {
+    let project = Fixture::new();
+    let long_a = "A".repeat(20_000);
+    let long_b = "B".repeat(20_000);
+    project.write("ctx.txt", format!("{long_a}\nneedle\n{long_b}\n"));
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "context_lines": 1}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    for line in items[0]["context_before"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(items[0]["context_after"].as_array().unwrap().iter())
+    {
+        let text = line.as_str().unwrap();
+        assert!(
+            text.len() <= 1027,
+            "context line must be bounded, got {}",
+            text.len()
+        );
+        assert!(text.contains('…'), "overlong context line must be marked");
+    }
+}
+
+#[test]
+fn gauntlet25_grep_huge_line_tail_match_is_reported_honestly_incomplete() {
+    let project = Fixture::new();
+    let line = format!("{}{}", "x".repeat(120_000), "TAIL_NEEDLE");
+    project.write("tail.txt", format!("{line}\n"));
+    let found = project
+        .invoke("grep", json!({"pattern": "TAIL_NEEDLE"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    // The bounded reader cannot scan the whole 120 KiB line, so the tail
+    // match is not returned, but the response must be marked incomplete
+    // rather than silently claiming a complete empty result.
+    assert_eq!(items.len(), 0, "tail beyond the line cap is not matched");
+    assert_eq!(
+        found["truncated"], true,
+        "an unscannable overlong line must mark the response truncated"
+    );
+}
+
+#[test]
+fn gauntlet25_grep_huge_line_head_match_returns_bounded_snippet() {
+    let project = Fixture::new();
+    let line = format!("HEAD_NEEDLE{}", "x".repeat(120_000));
+    project.write("head.txt", format!("{line}\n"));
+    let found = project
+        .invoke("grep", json!({"pattern": "HEAD_NEEDLE"}))
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let snippet = items[0]["match_text"].as_str().unwrap();
+    assert!(snippet.contains("HEAD_NEEDLE"));
+    assert!(snippet.len() <= 1027, "snippet len {}", snippet.len());
+    assert_eq!(found["truncated"], true);
+}
+
+#[test]
+fn gauntlet25_grep_zero_width_end_anchor_windows_at_match_range() {
+    let project = Fixture::new();
+    let line = "x".repeat(5_000);
+    project.write("zw.txt", format!("{line}\n"));
+    let found = project.invoke("grep", json!({"pattern": "$"})).unwrap();
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let snippet = items[0]["match_text"].as_str().unwrap();
+    assert!(snippet.len() <= 1027);
+    // The only zero-width end match is at the end of the line; the window
+    // must be the line tail (leading ellipsis), not the prefix produced by
+    // re-finding an empty matched substring at byte 0.
+    assert!(
+        snippet.starts_with('…'),
+        "end-anchor match must window the tail: {snippet:?}"
+    );
+    assert!(snippet.ends_with('…'));
+}
+
+#[test]
+fn gauntlet25_grep_and_glob_reject_unknown_fields() {
+    let project = Fixture::new();
+    assert!(
+        project
+            .invoke("grep", json!({"pattern": "x", "bogus": 1}))
+            .is_err()
+    );
+    assert!(
+        project
+            .invoke("glob", json!({"pattern": "*", "bogus": 1}))
+            .is_err()
+    );
+}
+
+#[test]
+fn gauntlet25_grep_exactly_at_cap_is_marked_truncated() {
+    // Exactly max_results matching lines and no more. The implementation
+    // cannot prove no further matches exist without scanning, and stopping
+    // at the cap is treated conservatively as "possibly more".
+    let project = Fixture::new();
+    project.write("a.txt", "needle\nneedle\n");
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "max_results": 2}))
+        .unwrap();
+    assert_eq!(found["items"].as_array().unwrap().len(), 2);
+    assert_eq!(found["truncated"], true);
+}
+
+#[test]
+fn gauntlet25_glob_exactly_at_cap_is_marked_truncated() {
+    let project = Fixture::new();
+    project.write("a.txt", "x");
+    project.write("b.txt", "x");
+    let found = project
+        .invoke("glob", json!({"pattern": "*.txt", "max_results": 2}))
+        .unwrap();
+    assert_eq!(found["items"].as_array().unwrap().len(), 2);
+    assert_eq!(found["truncated"], true);
+}
+
+#[test]
+fn gauntlet25_grep_dense_12k_lines_respects_small_cap() {
+    let project = Fixture::new();
+    let body = "needle\n".repeat(12_000);
+    project.write("dense.txt", body);
+    let started = std::time::Instant::now();
+    let found = project
+        .invoke("grep", json!({"pattern": "needle", "max_results": 10}))
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(found["items"].as_array().unwrap().len(), 10);
+    assert_eq!(found["truncated"], true);
+    assert!(elapsed.as_secs() < 5, "dense scan too slow: {elapsed:?}");
+}
+
+#[test]
+fn gauntlet25_grep_pathological_regex_does_not_backtrack_explosively() {
+    let project = Fixture::new();
+    let evil = format!("{}c", "a".repeat(40));
+    project.write("evil.txt", format!("{evil}\n"));
+    let started = std::time::Instant::now();
+    let found = project
+        .invoke("grep", json!({"pattern": "(a+)+$"}))
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(found["items"].as_array().unwrap().len(), 0);
+    assert!(
+        elapsed.as_secs() < 5,
+        "catastrophic-style pattern took {elapsed:?}"
+    );
+}
+
+#[test]
+fn gauntlet25_symlinked_outside_directory_is_never_walked() {
+    let project = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.txt"), "NEEDLE_SECRET\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.directory.path().join("link-out")).unwrap();
+    project.write("plain.txt", "NEEDLE_PLAIN\n");
+
+    let grep = project
+        .invoke("grep", json!({"pattern": "NEEDLE"}))
+        .unwrap();
+    let paths: Vec<&str> = grep["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["file_path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["plain.txt"]);
+
+    let glob = project
+        .invoke("glob", json!({"pattern": "**/*secret*"}))
+        .unwrap();
+    assert_eq!(glob["items"], json!([]));
+}
+
+#[test]
+fn gauntlet25_symlinked_base_path_is_rejected() {
+    let project = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.txt"), "needle\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.directory.path().join("evil-base")).unwrap();
+    let result = project.invoke("grep", json!({"pattern": "needle", "path": "evil-base"}));
+    assert!(
+        result.is_err(),
+        "a symlinked base directory must not be opened"
+    );
+    let glob = project.invoke("glob", json!({"pattern": "*", "path": "evil-base"}));
+    assert!(glob.is_err());
+}
+
+#[test]
+fn gauntlet25_traversal_variants_are_rejected() {
+    let project = Fixture::new();
+    for bad in ["../../../etc", "foo/../../etc", "/etc", "foo/../../../tmp"] {
+        assert!(
+            project
+                .invoke("grep", json!({"pattern": "x", "path": bad}))
+                .is_err(),
+            "grep path {bad} must be rejected"
+        );
+        assert!(
+            project
+                .invoke("glob", json!({"pattern": "*", "path": bad}))
+                .is_err(),
+            "glob path {bad} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn gauntlet25_unicode_case_insensitive_matches() {
+    let project = Fixture::new();
+    project.write("u.txt", "café ÉCLAIR\n");
+    let found = project
+        .invoke(
+            "grep",
+            json!({"pattern": "ÉCLAIR", "case_sensitive": false}),
+        )
+        .unwrap();
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn gauntlet25_glob_exclude_matches_at_any_depth() {
+    let project = Fixture::new();
+    project.write("a.rs", "x");
+    project.write("a_test.rs", "x");
+    project.write("src/b.rs", "x");
+    project.write("src/b_test.rs", "x");
+    let found = project
+        .invoke(
+            "glob",
+            json!({"pattern": "**/*.rs", "exclude": "*_test.rs"}),
+        )
+        .unwrap();
+    let items = found["items"].as_array().unwrap();
+    let expected = json!(["a.rs", "src/b.rs"]);
+    assert_eq!(items, expected.as_array().unwrap());
 }

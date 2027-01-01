@@ -4,15 +4,17 @@ use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
     ffi::OsStr,
-    io::{self, Read},
+    io::{self, BufRead, Read},
     num::NonZeroUsize,
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
 use arma_domain::{SchemaVersion, Sha256Digest};
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use regex::{Regex, RegexBuilder};
 use rustix::fs::FileType;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,7 +64,17 @@ pub fn register(
         SchemaVersion::V1,
         SearchTool(root.clone()),
     )?;
-    registry.register(identity("list", digest), SchemaVersion::V1, ListTool(root))?;
+    registry.register(
+        identity("list", digest),
+        SchemaVersion::V1,
+        ListTool(root.clone()),
+    )?;
+    registry.register(
+        identity("grep", digest),
+        SchemaVersion::V1,
+        GrepTool(root.clone()),
+    )?;
+    registry.register(identity("glob", digest), SchemaVersion::V1, GlobTool(root))?;
     Ok(())
 }
 
@@ -199,6 +211,14 @@ pub(crate) enum InspectError {
     InvalidRange,
     #[error("file exceeds the read byte limit")]
     TooLarge,
+    #[error("the grep pattern must contain at least one character")]
+    GrepPattern,
+    #[error("the grep pattern is not a valid regular expression")]
+    Regex,
+    #[error("invalid glob pattern")]
+    GlobPattern,
+    #[error("invalid search path")]
+    InvalidPath,
     #[error("could not encode inspection output")]
     Encode(#[from] serde_json::Error),
 }
@@ -331,6 +351,593 @@ impl ToolHandler for ListTool {
             })?;
         results.truncated |= !complete;
         Ok(results)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// grep
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrepRequest {
+    pattern: String,
+    path: Option<PathBuf>,
+    include: Option<String>,
+    exclude: Option<String>,
+    context_lines: Option<u32>,
+    max_results: Option<u32>,
+    case_sensitive: Option<bool>,
+}
+
+/// One regex match with the bounded line context that produced it.
+#[derive(Serialize)]
+struct GrepMatch {
+    file_path: String,
+    line_number: usize,
+    match_text: String,
+    context_before: Vec<String>,
+    context_after: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct GrepResponse {
+    items: Vec<GrepMatch>,
+    truncated: bool,
+}
+
+/// Hard ceiling on `context_lines` (per side). Requesting more is clamped so
+/// the context window and response stay bounded regardless of the `u32` value.
+const GREP_CONTEXT_LINES_MAX: usize = 50;
+/// Maximum bytes of one line retained for regex matching and context. Longer
+/// lines are still drained to their newline (preserving line numbering and
+/// whole-file binary detection), but only a char-boundary prefix is scanned;
+/// such a line marks the response incomplete via `truncated`.
+const GREP_LINE_MAX_BYTES: usize = 8 * 1024;
+
+struct GrepTool(Arc<ProjectRoot>);
+
+impl ToolHandler for GrepTool {
+    type Request = GrepRequest;
+    type Response = GrepResponse;
+
+    fn invoke(
+        &self,
+        request: GrepRequest,
+        context: ToolContext<'_>,
+    ) -> Result<GrepResponse, ToolFailure> {
+        if request.pattern.is_empty() {
+            return Err(InspectError::GrepPattern.into());
+        }
+        let mut regex_builder = RegexBuilder::new(&request.pattern);
+        if !request.case_sensitive.unwrap_or(true) {
+            regex_builder.case_insensitive(true);
+        }
+        let regex = regex_builder.build().map_err(|_| InspectError::Regex)?;
+        let base = search_base(&request.path)?;
+        let include = glob_set_option(&request.include)?;
+        let exclude = glob_set_option(&request.exclude)?;
+        // Clamp the caller-controlled context width to the hard ceiling so a
+        // huge `u32` cannot buffer the whole file or duplicate it per match.
+        let context_lines =
+            (request.context_lines.unwrap_or(0) as usize).min(GREP_CONTEXT_LINES_MAX);
+        let max_results = request.max_results.unwrap_or(100) as usize;
+        if max_results == 0 {
+            return Ok(GrepResponse {
+                items: Vec::new(),
+                truncated: false,
+            });
+        }
+        let mut scan = GrepScan::new(
+            &regex,
+            include.as_ref(),
+            exclude.as_ref(),
+            context_lines,
+            max_results,
+        );
+        let complete =
+            Visibility::new(&self.0, context).walk(&base, |path, file| scan.visit(path, file))?;
+        // `line_capped` covers a line too long to scan in full; the walk cap
+        // (`!complete`) covers the entry budget and an early stop, and
+        // `reached_cap` covers the match cap. Any of them means the result may
+        // be incomplete.
+        let truncated = !complete || scan.reached_cap() || scan.had_capped_line();
+        Ok(GrepResponse {
+            items: scan.matches,
+            truncated,
+        })
+    }
+}
+
+struct GrepScan<'a> {
+    regex: &'a Regex,
+    include: Option<&'a GlobSet>,
+    exclude: Option<&'a GlobSet>,
+    context_lines: usize,
+    max_results: usize,
+    matches: Vec<GrepMatch>,
+    /// A committed text file contained a line too long to scan in full.
+    line_capped: bool,
+}
+
+impl<'a> GrepScan<'a> {
+    fn new(
+        regex: &'a Regex,
+        include: Option<&'a GlobSet>,
+        exclude: Option<&'a GlobSet>,
+        context_lines: usize,
+        max_results: usize,
+    ) -> Self {
+        Self {
+            regex,
+            include,
+            exclude,
+            context_lines,
+            max_results,
+            matches: Vec::new(),
+            line_capped: false,
+        }
+    }
+
+    fn reached_cap(&self) -> bool {
+        self.matches.len() >= self.max_results
+    }
+
+    fn had_capped_line(&self) -> bool {
+        self.line_capped
+    }
+
+    fn visit(&mut self, path: &str, file: Option<std::fs::File>) -> Result<bool, InspectError> {
+        let Some(file) = file else {
+            return Ok(true);
+        };
+        if let Some(set) = self.include
+            && !set.is_match(path)
+        {
+            return Ok(true);
+        }
+        if let Some(set) = self.exclude
+            && set.is_match(path)
+        {
+            return Ok(true);
+        }
+        if self.matches.len() >= self.max_results {
+            return Ok(false);
+        }
+        let regex = self.regex;
+        let context_lines = self.context_lines;
+        let max_matches = self.max_results - self.matches.len();
+        // Matches of a binary (NUL / invalid UTF-8) file are discarded, so
+        // the file is scanned into a local vector and committed only when
+        // it was fully scanned as text.
+        let mut lines = FileLines::new(file);
+        let mut file_matches: Vec<GrepMatch> = Vec::new();
+        let outcome = scan_grep_file(
+            path,
+            &mut lines,
+            regex,
+            context_lines,
+            max_matches,
+            &mut file_matches,
+        );
+        match outcome {
+            ScanOutcome::CapReached => {
+                // The cap cut this file short; keep the matches already
+                // collected (they are within the cap) and stop the search.
+                self.line_capped |= lines.had_capped_line();
+                self.matches.extend(file_matches);
+                return Ok(false);
+            }
+            ScanOutcome::Tainted => {}
+            ScanOutcome::Complete => {
+                self.line_capped |= lines.had_capped_line();
+                self.matches.extend(file_matches);
+                if self.reached_cap() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Why a file's scan ended.
+enum ScanOutcome {
+    /// Every line was scanned and the file was valid text.
+    Complete,
+    /// The match cap was reached before the file ended.
+    CapReached,
+    /// The file contains NUL or invalid UTF-8, so its matches are dropped.
+    Tainted,
+}
+
+/// Stream one file's lines and collect matches up to `max_matches`.
+fn scan_grep_file(
+    path: &str,
+    lines: &mut FileLines<std::fs::File>,
+    regex: &Regex,
+    context_lines: usize,
+    max_matches: usize,
+    matches: &mut Vec<GrepMatch>,
+) -> ScanOutcome {
+    let mut window: VecDeque<(usize, String)> = VecDeque::new();
+    let mut next: usize = 1;
+    // Once the per-file quota is full we stop collecting, but the line pump
+    // keeps draining the file so a NUL / invalid-UTF-8 marker after the quota
+    // is still observed and the whole file is classified as binary. Returning
+    // early at the first surplus match would bypass that classification.
+    let mut quota_full = false;
+    loop {
+        // Fill the window with line `next` and up to `context_lines`
+        // following lines, so match context is complete without buffering
+        // the whole file.
+        while window
+            .back()
+            .is_none_or(|(number, _)| *number < next.saturating_add(context_lines))
+        {
+            match lines.next() {
+                Some((number, text)) => window.push_back((number, text)),
+                None => break,
+            }
+        }
+        // Keep only the lines that can serve as context for upcoming matches.
+        while window
+            .front()
+            .is_some_and(|(number, _)| *number < next.saturating_sub(context_lines))
+        {
+            window.pop_front();
+        }
+        let Some(position) = window.iter().position(|(number, _)| *number == next) else {
+            break;
+        };
+        if !quota_full {
+            let line_text = &window[position].1;
+            // One leftmost match per line; its exact byte range drives the
+            // bounded snippet (correct for zero-width and repeated matches).
+            if let Some(match_range) = regex.find(line_text) {
+                if matches.len() >= max_matches {
+                    quota_full = true;
+                } else {
+                    let (context_before, context_after) =
+                        context_window(&window, position, next, context_lines);
+                    matches.push(GrepMatch {
+                        file_path: path.to_owned(),
+                        line_number: next,
+                        match_text: line_snippet(line_text, match_range.start(), match_range.end()),
+                        context_before,
+                        context_after,
+                    });
+                    if matches.len() >= max_matches {
+                        quota_full = true;
+                    }
+                }
+            }
+        }
+        next += 1;
+    }
+    if lines.tainted() {
+        return ScanOutcome::Tainted;
+    }
+    if quota_full {
+        ScanOutcome::CapReached
+    } else {
+        ScanOutcome::Complete
+    }
+}
+
+/// The `context_lines` lines immediately before and after `line_number`,
+/// taken from the buffered window entries.
+fn context_window(
+    window: &VecDeque<(usize, String)>,
+    position: usize,
+    line_number: usize,
+    context_lines: usize,
+) -> (Vec<String>, Vec<String>) {
+    let before = window
+        .iter()
+        .take(position)
+        .filter(|(number, _)| number.saturating_add(context_lines) >= line_number)
+        .map(|(_, text)| bound_context_line(text))
+        .collect();
+    let after = window
+        .iter()
+        .skip(position + 1)
+        .filter(|(number, _)| *number <= line_number.saturating_add(context_lines))
+        .map(|(_, text)| bound_context_line(text))
+        .collect();
+    (before, after)
+}
+
+/// Bound one context line to the same rendered-line budget as a match line,
+/// so an arbitrarily long neighboring line cannot inflate the response.
+fn bound_context_line(text: &str) -> String {
+    if text.len() <= SEARCH_LINE_MAX_BYTES {
+        text.to_owned()
+    } else {
+        truncate_search_line(text, None).into_owned()
+    }
+}
+
+/// Render a matching line as a bounded window around the exact regex match
+/// byte range `[match_start, match_end)`.
+///
+/// Short lines are returned unchanged. Long lines are reduced to a char-boundary
+/// window containing the reported match and decorated with ellipsis markers.
+/// Using the match range directly (instead of re-finding the matched substring)
+/// keeps zero-width and repeated/overlapping matches anchored at the actual
+/// match position. The result never exceeds [`SEARCH_LINE_SNIPPET_MAX_BYTES`].
+fn line_snippet(text: &str, match_start: usize, match_end: usize) -> String {
+    if text.len() <= SEARCH_LINE_MAX_BYTES {
+        return text.to_owned();
+    }
+    let content_cap = SEARCH_LINE_MAX_BYTES - SEARCH_LINE_ELLIPSIS.len();
+    let (start, end) = match_window(text, match_start, match_end, content_cap);
+    let mut snippet = String::with_capacity(SEARCH_LINE_SNIPPET_MAX_BYTES);
+    if start > 0 {
+        snippet.push_str(SEARCH_LINE_ELLIPSIS);
+    }
+    snippet.push_str(&text[start..end]);
+    // A trailing marker is always appended for a truncated line.
+    snippet.push_str(SEARCH_LINE_ELLIPSIS);
+    debug_assert!(snippet.len() <= SEARCH_LINE_SNIPPET_MAX_BYTES);
+    snippet
+}
+
+/// Streaming line source for one file. Lines are produced in order; a file
+/// that is not valid UTF-8 (or contains NUL) is marked tainted so the
+/// caller can drop its matches.
+///
+/// Each line retains at most [`GREP_LINE_MAX_BYTES`] for matching/context. The
+/// un-retained tail of an overlong line is still drained up to its newline so
+/// line numbering stays correct and NUL bytes in the tail still taint the file.
+struct FileLines<R: Read> {
+    reader: std::io::BufReader<R>,
+    buffer: Vec<u8>,
+    produced: usize,
+    tainted: bool,
+    /// At least one line was longer than the retention cap.
+    capped: bool,
+    done: bool,
+}
+
+impl<R: Read> FileLines<R> {
+    fn new(file: R) -> Self {
+        Self {
+            reader: std::io::BufReader::new(file),
+            buffer: Vec::new(),
+            produced: 1,
+            tainted: false,
+            capped: false,
+            done: false,
+        }
+    }
+
+    fn tainted(&self) -> bool {
+        self.tainted
+    }
+
+    fn had_capped_line(&self) -> bool {
+        self.capped
+    }
+
+    fn next(&mut self) -> Option<(usize, String)> {
+        if self.done {
+            return None;
+        }
+        self.buffer.clear();
+        // Bound retained bytes: the `Take` adapter stops `read_until` from
+        // growing `buffer` past the cap even for a newline-free giant line.
+        let limit = GREP_LINE_MAX_BYTES as u64;
+        let read = match self
+            .reader
+            .by_ref()
+            .take(limit)
+            .read_until(b'\n', &mut self.buffer)
+        {
+            Ok(read) => read,
+            Err(_) => {
+                self.done = true;
+                return None;
+            }
+        };
+        if read == 0 {
+            self.done = true;
+            return None;
+        }
+        let line_ended = self.buffer.last() == Some(&b'\n');
+        // Whether THIS line extended past the retention cap (newline found
+        // only while draining the un-retained tail).
+        let mut overlong = false;
+        if !line_ended {
+            // No newline inside the retained prefix: this is either an
+            // overlong line or an unterminated final line. Drain the rest
+            // without retaining it, scanning for NUL and locating the newline.
+            let mut found_newline = false;
+            loop {
+                let chunk = match self.reader.fill_buf() {
+                    Ok([]) => break,
+                    Ok(chunk) => chunk,
+                    Err(_) => {
+                        self.done = true;
+                        return None;
+                    }
+                };
+                let newline = chunk.iter().position(|&byte| byte == b'\n');
+                let scan_end = newline.unwrap_or(chunk.len());
+                if chunk[..scan_end].contains(&0) {
+                    self.tainted = true;
+                }
+                let consume = newline.map_or(chunk.len(), |index| index + 1);
+                self.reader.consume(consume);
+                if newline.is_some() {
+                    found_newline = true;
+                    break;
+                }
+            }
+            if self.tainted {
+                self.done = true;
+                return None;
+            }
+            if found_newline {
+                // A newline existed beyond the retained prefix: the line was
+                // genuinely longer than the cap, so its tail was not scanned.
+                overlong = true;
+                self.capped = true;
+            }
+        }
+        let number = self.produced;
+        self.produced += 1;
+        let mut end = self.buffer.len();
+        if end > 0 && self.buffer[end - 1] == b'\n' {
+            end -= 1;
+        }
+        if end > 0 && self.buffer[end - 1] == b'\r' {
+            end -= 1;
+        }
+        let content = &self.buffer[..end];
+        if content.contains(&0) {
+            // NUL anywhere in the retained prefix marks the file binary.
+            self.tainted = true;
+            self.done = true;
+            return None;
+        }
+        let text = match std::str::from_utf8(content) {
+            Ok(text) => text,
+            Err(error) if error.error_len().is_none() && overlong => {
+                // The byte cap cut inside a trailing multibyte sequence. Keep
+                // the valid prefix; the discarded tail is not match-scanned.
+                let valid_up_to = error.valid_up_to();
+                std::str::from_utf8(&content[..valid_up_to])
+                    .expect("valid_up_to is a UTF-8 boundary")
+            }
+            Err(_) => {
+                // Invalid UTF-8 in a complete line: the file is not text.
+                self.tainted = true;
+                self.done = true;
+                return None;
+            }
+        };
+        Some((number, text.to_owned()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// glob
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobRequest {
+    pattern: String,
+    path: Option<PathBuf>,
+    exclude: Option<String>,
+    max_results: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct GlobResponse {
+    items: Vec<String>,
+    truncated: bool,
+}
+
+struct GlobTool(Arc<ProjectRoot>);
+
+impl ToolHandler for GlobTool {
+    type Request = GlobRequest;
+    type Response = GlobResponse;
+
+    fn invoke(
+        &self,
+        request: GlobRequest,
+        context: ToolContext<'_>,
+    ) -> Result<GlobResponse, ToolFailure> {
+        if request.pattern.is_empty() {
+            return Err(InspectError::GlobPattern.into());
+        }
+        let patterns = glob_patterns(&request.pattern)?;
+        let set = build_globset(&patterns)?;
+        let exclude = glob_set_option(&request.exclude)?;
+        let max_results = request.max_results.unwrap_or(1000) as usize;
+        let base = search_base(&request.path)?;
+        let mut paths: Vec<String> = Vec::new();
+        let complete = Visibility::new(&self.0, context).walk(&base, |path, _file| {
+            if !set.is_match(path) {
+                return Ok(true);
+            }
+            if let Some(exclude) = &exclude
+                && exclude.is_match(path)
+            {
+                return Ok(true);
+            }
+            paths.push(path.to_owned());
+            if paths.len() >= max_results {
+                return Ok(false);
+            }
+            Ok(true)
+        })?;
+        paths.sort();
+        paths.dedup();
+        let truncated = !complete || paths.len() > max_results;
+        if paths.len() > max_results {
+            paths.truncate(max_results);
+        }
+        Ok(GlobResponse {
+            items: paths,
+            truncated,
+        })
+    }
+}
+
+/// Resolve the optional search base path. `None`, an empty path, or `"."`
+/// mean the project root. Absolute paths and `..` traversal are rejected.
+fn search_base(path: &Option<PathBuf>) -> Result<PathBuf, InspectError> {
+    let Some(path) = path else {
+        return Ok(PathBuf::new());
+    };
+    if path.as_os_str().is_empty() || path == Path::new(".") {
+        return Ok(PathBuf::new());
+    }
+    if path.is_absolute() {
+        return Err(InspectError::InvalidPath);
+    }
+    for component in path.components() {
+        if matches!(component, Component::ParentDir) {
+            return Err(InspectError::InvalidPath);
+        }
+    }
+    Ok(relative(path)?)
+}
+
+/// Split a glob filter into individual patterns. Commas and whitespace
+/// separate multiple patterns.
+fn glob_patterns(text: &str) -> Result<Vec<String>, InspectError> {
+    let patterns = text
+        .split([',', ' ', '\t'])
+        .map(|pattern| pattern.trim().to_owned())
+        .filter(|pattern| !pattern.is_empty())
+        .collect::<Vec<_>>();
+    if patterns.is_empty() {
+        return Err(InspectError::GlobPattern);
+    }
+    Ok(patterns)
+}
+
+/// Build a [`GlobSet`] from the given glob patterns.
+fn build_globset(patterns: &[String]) -> Result<GlobSet, InspectError> {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        let glob = Glob::new(pattern).map_err(|_| InspectError::GlobPattern)?;
+        builder.add(glob);
+    }
+    builder.build().map_err(|_| InspectError::GlobPattern)
+}
+
+/// Parse an optional glob filter (`include`/`exclude`) into a matcher.
+fn glob_set_option(text: &Option<String>) -> Result<Option<GlobSet>, InspectError> {
+    match text {
+        None => Ok(None),
+        Some(text) => {
+            let patterns = glob_patterns(text)?;
+            Ok(Some(build_globset(&patterns)?))
+        }
     }
 }
 
