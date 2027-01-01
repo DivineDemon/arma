@@ -26,6 +26,19 @@ jobs:
       - name: Install Linux sandbox prerequisites (bubblewrap)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
+      - name: Permit unprivileged user namespaces for the sandbox helper
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu 24.04+ AppArmor restricts unprivileged user namespaces by
+          # default, which denies the arma-sandbox helper's namespace setup
+          # (EPERM/EACCES). The product sandbox remains fail-closed; this only
+          # restores the standard Linux capability the sandbox requires on the
+          # hosted runner. Ignore keys absent on other kernels/images.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns_complain=0 || true
+          echo "userns clone: $(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo n/a)"
+          # Fast sanity check that bwrap can create a namespace.
+          bwrap --ro-bind / / --dev /dev --unshare-all echo "bwrap-ok" || true
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
