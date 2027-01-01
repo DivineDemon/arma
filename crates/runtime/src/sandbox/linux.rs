@@ -431,14 +431,11 @@ exit 0
     drop(prepared._guard);
 
     let allowed_ok = fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok");
-    let new_file_ok =
-        fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created");
+    let new_file_ok = fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created");
     let readable_ok = fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n");
     let blocked_ok = fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched");
-    let env_masked_ok =
-        fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n");
-    let nested_masked_ok =
-        fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n");
+    let env_masked_ok = fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n");
+    let nested_masked_ok = fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n");
     let outside_ok = fs::read(&outside).is_ok_and(|bytes| bytes == b"external");
     let no_unscoped_create = !workdir.join("created").exists();
     let exit_code = evidence.exit.and_then(|exit| exit.code);
@@ -455,8 +452,14 @@ exit 0
         eprintln!(
             "SANDBOX_PROBE_STAGE driver={driver:?} exit={exit_code:?} signal={:?} allowed={allowed_ok} new_file={new_file_ok} readable={readable_ok} blocked={blocked_ok} env_masked={env_masked_ok} nested_masked={nested_masked_ok} outside={outside_ok} no_unscoped_create={no_unscoped_create} stdout={:?} stderr={:?}",
             evidence.exit.and_then(|e| e.signal),
-            String::from_utf8_lossy(evidence.stdout.content()).chars().take(400).collect::<String>(),
-            String::from_utf8_lossy(evidence.stderr.content()).chars().take(1200).collect::<String>(),
+            String::from_utf8_lossy(evidence.stdout.content())
+                .chars()
+                .take(400)
+                .collect::<String>(),
+            String::from_utf8_lossy(evidence.stderr.content())
+                .chars()
+                .take(1200)
+                .collect::<String>(),
         );
     }
     Ok(ok)
