@@ -229,11 +229,15 @@ pub(crate) fn is_available() -> bool {
 }
 
 fn detect_driver() -> Option<LinuxDriver> {
-    if probe_driver(LinuxDriver::BuiltIn).unwrap_or(false) {
-        return Some(LinuxDriver::BuiltIn);
+    match probe_driver(LinuxDriver::BuiltIn) {
+        Ok(true) => return Some(LinuxDriver::BuiltIn),
+        Ok(false) => eprintln!("SANDBOX_DRIVER_PROBE builtin=false (probe returned false)"),
+        Err(error) => eprintln!("SANDBOX_DRIVER_PROBE builtin error={error:?}"),
     }
-    if probe_driver(LinuxDriver::Bubblewrap).unwrap_or(false) {
-        return Some(LinuxDriver::Bubblewrap);
+    match probe_driver(LinuxDriver::Bubblewrap) {
+        Ok(true) => return Some(LinuxDriver::Bubblewrap),
+        Ok(false) => eprintln!("SANDBOX_DRIVER_PROBE bubblewrap=false (probe returned false)"),
+        Err(error) => eprintln!("SANDBOX_DRIVER_PROBE bubblewrap error={error:?}"),
     }
     None
 }
