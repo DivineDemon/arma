@@ -956,6 +956,7 @@ fn open_and_validate_lock_directory(directory: &Path) -> Result<OwnedFd, EditErr
     Ok(dir_fd)
 }
 
+#[allow(clippy::useless_conversion)] // `Stat::st_mode` is u16 on macOS, u32 on Linux
 fn verify_lock_stat(stat: &Stat, label: &str, expected_mode: u32) -> Result<(), EditError> {
     if stat.st_uid != current_uid() {
         return Err(lock_path_invalid(&format!(
