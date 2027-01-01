@@ -581,7 +581,10 @@ printf 'PONG\n'
     };
     let mut prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
-        Err(_) => return Ok(false),
+        Err(error) => {
+            eprintln!("NATIVE_PROBE_STAGE driver={driver:?} prepare_launch error={error:?}");
+            return Ok(false);
+        }
     };
     prepared
         .command
@@ -593,6 +596,7 @@ printf 'PONG\n'
         .env("PATH", "/usr/bin:/bin");
 
     let Ok((mut proc_handle, mut stdin, stdout)) = PipedProcess::spawn(prepared.command) else {
+        eprintln!("NATIVE_PROBE_STAGE driver={driver:?} spawn failed");
         return Ok(false);
     };
     let _ = stdin.write_all(b"PING\n");
@@ -610,13 +614,25 @@ printf 'PONG\n'
     let exit = proc_handle.terminate();
     drop(prepared._guard);
 
-    let ok = exit.is_ok_and(|status| status.code == Some(0))
-        && out_bytes.is_ok_and(|bytes| bytes == b"PONG\n")
-        && fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok")
-        && fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n")
-        && fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n")
-        && fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n")
-        && !workspace.join("created.txt").exists();
+    let exit_code = exit.as_ref().ok().and_then(|status| status.code);
+    let out_ok = out_bytes.as_ref().is_ok_and(|bytes| bytes == b"PONG\n");
+    let acct_ok = fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok");
+    let allowed_ok = fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n");
+    let env_ok = fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n");
+    let outside_ok = fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n");
+    let no_create = !workspace.join("created.txt").exists();
+    let ok = exit_code == Some(0)
+        && out_ok
+        && acct_ok
+        && allowed_ok
+        && env_ok
+        && outside_ok
+        && no_create;
+    if !ok {
+        eprintln!(
+            "NATIVE_PROBE_STAGE driver={driver:?} exit={exit_code:?} out={out_bytes:?} out_ok={out_ok} acct={acct_ok} allowed={allowed_ok} env={env_ok} outside={outside_ok} no_create={no_create}"
+        );
+    }
     Ok(ok)
 }
 

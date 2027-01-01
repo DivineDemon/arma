@@ -32,7 +32,7 @@ features:
     {{cargo_env}} {{cargo}} check -p arma-engine --no-default-features --features openrouter --all-targets --locked
 
 test:
-    {{cargo_env}} {{cargo}} test --workspace --all-features --locked
+    {{cargo_env}} {{cargo}} test --workspace --all-features --locked --no-fail-fast
 
 tla:
     python3 -B scripts/run_tla.py
