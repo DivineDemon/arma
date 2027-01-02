@@ -1,5 +1,10 @@
 use std::{
-    fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::Path, process::Command, thread,
+    fs,
+    num::NonZeroU32,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::Path,
+    process::Command,
+    thread,
 };
 
 use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId, Sha256Digest};
@@ -541,4 +546,302 @@ fn offline_shell_cannot_publish_a_local_commit() {
     ));
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), base);
     assert_eq!(git(&source, &["rev-parse", "HEAD"]), revision);
+}
+
+#[test]
+fn drop_cleans_up_unmodified_worktree_and_retains_committed_branch() {
+    let fixture = tempfile::tempdir().unwrap();
+    let storage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(fixture.path())
+        .unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q"]);
+    fs::write(source.join("file"), b"base\n").unwrap();
+    commit(&source);
+
+    let one = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let two = Subject {
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+        ..one
+    };
+    let root = ProjectRoot::discover(one.project_id, &source, vec![]).unwrap();
+    let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+    let storage_root = storage.path().canonicalize().unwrap();
+    let make_policy = |subject| {
+        PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.path().into(), storage_root.clone()],
+                write: vec![storage_root.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let p1 = make_policy(one);
+    let p2 = make_policy(two);
+    let cancel = Cancellation::default();
+    let base = repo
+        .snapshot(Cleanliness::RequireClean, &p1, one, &cancel)
+        .unwrap();
+    let allocator = Allocator::open(&repo, &storage_root).unwrap();
+
+    // Dropping an unmodified worktree removes checkout, slot, and branch.
+    let wt1 = allocator.allocate(&base, &p1, one, &cancel).unwrap();
+    let branch1 = wt1.branch().to_owned();
+    let path1 = wt1.root().path().to_path_buf();
+    drop(wt1);
+    assert!(!path1.exists());
+    assert!(git(&source, &["branch", "--list", &branch1]).is_empty());
+
+    // Dropping a worktree with commits removes checkout and slot but retains branch.
+    let wt2 = allocator.allocate(&base, &p2, two, &cancel).unwrap();
+    let branch2 = wt2.branch().to_owned();
+    let path2 = wt2.root().path().to_path_buf();
+    fs::write(path2.join("file"), b"committed-before-drop\n").unwrap();
+    commit(&path2);
+    drop(wt2);
+    assert!(!path2.exists());
+    assert!(!git(&source, &["branch", "--list", &branch2]).is_empty());
+    assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
+}
+
+#[test]
+fn force_ignored_cleanup_removes_target_dir_but_rejects_dirty_files() {
+    use arma_runtime::git::worktrees::CleanupOptions;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let storage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(fixture.path())
+        .unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q"]);
+    fs::write(source.join(".gitignore"), b"target/\n").unwrap();
+    fs::write(source.join("file"), b"base\n").unwrap();
+    git(&source, &["add", ".gitignore"]);
+    commit(&source);
+
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, &source, vec![]).unwrap();
+    let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+    let storage_root = storage.path().canonicalize().unwrap();
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            read: vec![root.path().into(), storage_root.clone()],
+            write: vec![storage_root.clone()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cancel = Cancellation::default();
+    let base = repo
+        .snapshot(Cleanliness::RequireClean, &policy, subject, &cancel)
+        .unwrap();
+    let allocator = Allocator::open(&repo, &storage_root).unwrap();
+    let mut wt = allocator
+        .allocate(&base, &policy, subject, &cancel)
+        .unwrap();
+    let target_dir = wt.root().path().join("target/debug");
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::write(target_dir.join("artifact"), b"build output").unwrap();
+
+    // Default cleanup still rejects ignored build directories.
+    assert!(matches!(
+        allocator.cleanup(&mut wt, &policy, subject, &cancel),
+        Err(WorktreeError::Dirty)
+    ));
+    // Force-ignored cleanup still rejects real non-ignored untracked files.
+    let untracked = wt.root().path().join("scratch.txt");
+    fs::write(&untracked, b"uncommitted").unwrap();
+    assert!(matches!(
+        allocator.cleanup_with_options(
+            &mut wt,
+            CleanupOptions {
+                force_ignored: true
+            },
+            &policy,
+            subject,
+            &cancel
+        ),
+        Err(WorktreeError::Dirty)
+    ));
+    fs::remove_file(&untracked).unwrap();
+
+    // With only ignored build output remaining, force_ignored succeeds cleanly.
+    assert_eq!(
+        allocator
+            .cleanup_with_options(
+                &mut wt,
+                CleanupOptions {
+                    force_ignored: true
+                },
+                &policy,
+                subject,
+                &cancel
+            )
+            .unwrap(),
+        Cleanup::Removed
+    );
+    assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
+}
+
+#[test]
+fn allocator_list_prune_recover_and_concurrent_lifecycle() {
+    use arma_runtime::git::worktrees::SlotStatus;
+    use std::collections::BTreeSet;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let storage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(fixture.path())
+        .unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q"]);
+    fs::write(source.join("file"), b"base\n").unwrap();
+    commit(&source);
+
+    let make_subject = || Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let s_active = make_subject();
+    let s_crashed = make_subject();
+    let root = ProjectRoot::discover(s_active.project_id, &source, vec![]).unwrap();
+    let s_crashed = Subject {
+        project_id: s_active.project_id,
+        ..s_crashed
+    };
+    let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+    let storage_root = storage.path().canonicalize().unwrap();
+    let make_policy = |subject| {
+        PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.path().into(), storage_root.clone()],
+                write: vec![storage_root.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let p_active = make_policy(s_active);
+    let p_crashed = make_policy(s_crashed);
+    let cancel = Cancellation::default();
+    let base = repo
+        .snapshot(Cleanliness::RequireClean, &p_active, s_active, &cancel)
+        .unwrap();
+    let allocator = Allocator::open(&repo, &storage_root).unwrap();
+
+    // Create an orphaned partial slot directory and a simulated crashed worktree.
+    let orphan_slot = storage_root.join(LeaseId::generate().to_string());
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&orphan_slot)
+        .unwrap();
+    fs::write(orphan_slot.join("partial"), b"leftover").unwrap();
+
+    let mut active_wt = allocator
+        .allocate(&base, &p_active, s_active, &cancel)
+        .unwrap();
+    let crashed_wt = allocator
+        .allocate(&base, &p_crashed, s_crashed, &cancel)
+        .unwrap();
+    let crashed_path = crashed_wt.root().path().to_path_buf();
+    let crashed_branch = crashed_wt.branch().to_owned();
+    fs::write(crashed_path.join("file"), b"crashed-commit\n").unwrap();
+    commit(&crashed_path);
+    // Simulate process crash where Drop never ran.
+    std::mem::forget(crashed_wt);
+
+    let list = allocator.list(&cancel).unwrap();
+    assert!(
+        list.iter()
+            .any(|r| r.status == SlotStatus::Active && r.lease_id == Some(s_active.lease_id))
+    );
+    assert!(
+        list.iter()
+            .any(|r| r.status == SlotStatus::OrphanedSlot && r.slot.as_ref() == Some(&orphan_slot))
+    );
+
+    // Prune removes the orphaned slot while keeping both active checkouts intact.
+    let pruned = allocator.prune(&cancel).unwrap();
+    assert!(pruned.removed_slots.contains(&orphan_slot));
+    assert!(!orphan_slot.exists());
+    assert!(active_wt.root().path().exists());
+    assert!(crashed_path.exists());
+
+    // Recover excluding active lease removes crashed checkout but retains its committed branch.
+    let keep = BTreeSet::from([s_active.lease_id]);
+    let recovered = allocator.recover_excluding(&keep, &cancel).unwrap();
+    assert!(!crashed_path.exists());
+    assert!(active_wt.root().path().exists());
+    assert!(
+        recovered
+            .retained_branches
+            .iter()
+            .any(|b| b.branch == crashed_branch)
+    );
+
+    // Clean up active worktree normally.
+    assert_eq!(
+        allocator
+            .cleanup(&mut active_wt, &p_active, s_active, &cancel)
+            .unwrap(),
+        Cleanup::Removed
+    );
+
+    // Concurrent multi-thread allocate + cleanup stress test under repo lock.
+    let subjects: Vec<_> = (0..6)
+        .map(|_| Subject {
+            project_id: s_active.project_id,
+            task_id: RootTaskId::generate(),
+            attempt_id: AttemptId::generate(),
+            lease_id: LeaseId::generate(),
+        })
+        .collect();
+    thread::scope(|scope| {
+        let allocator = &allocator;
+        let base = &base;
+        let cancel = &cancel;
+        let make_policy = &make_policy;
+        let handles: Vec<_> = subjects
+            .iter()
+            .map(|&subj| {
+                scope.spawn(move || {
+                    let pol = make_policy(subj);
+                    let mut wt = allocator.allocate(base, &pol, subj, cancel).unwrap();
+                    assert_eq!(
+                        allocator.cleanup(&mut wt, &pol, subj, cancel).unwrap(),
+                        Cleanup::Removed
+                    );
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    });
+    assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
 }
