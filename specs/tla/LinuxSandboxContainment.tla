@@ -6,8 +6,10 @@ EXTENDS Naturals, FiniteSets
  *
  * All 7 kernel/environment flags are Init variables (covering all 128 combos),
  * NOT degenerate TRUE constants in `.cfg`.
- * Both `BuiltIn` and `Bubblewrap` enforce Landlock (when ABI >= 1), seccomp,
- * `PR_SET_DUMPABLE = 0`, `MS_NOEXEC` remounts, and capability drop.
+ * `BuiltIn` enforces `MS_NOEXEC` remounts, Landlock (when ABI >= 1), seccomp,
+ * `PR_SET_DUMPABLE = 0`, and capability drop.
+ * `Bubblewrap` enforces `--cap-drop ALL` (verified zero caps across all 5 sets),
+ * `PR_SET_DUMPABLE = 0`, required kernel Landlock `noexec`, and direct seccomp-BPF.
  *)
 
 VARIABLES

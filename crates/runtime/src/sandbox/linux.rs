@@ -1171,12 +1171,12 @@ fn prepare_bwrap_launch(
     let effective_nofile = effective_rlimit(Resource::Nofile, ctx.resources.max_open_files);
     let effective_fsize = effective_rlimit(Resource::Fsize, ctx.resources.max_file_size_bytes);
 
-    // Prepare bwrap WITHOUT premature `--cap-drop ALL` or `--seccomp`:
-    // `run_bwrap_sandbox` (our trusted RO helper inside the user/mount ns)
-    // first remounts writable scopes / `account_home` / `$HOME` / `$TMPDIR`
-    // with genuine kernel `MS_NOEXEC` (closing the `ld-linux` noexec bypass),
-    // then drops ALL capabilities + sets `PR_SET_DUMPABLE=0` + `PR_SET_NO_NEW_PRIVS`,
-    // applies strict Landlock, and installs the seccomp-BPF filter directly
+    // Prepare bwrap with `--cap-drop ALL` (no UID 0 / CAP_SYS_ADMIN in child):
+    // Ubuntu 25.04+/26.04 AppArmor `bwrap-userns-restrict` forbids `mount()` in
+    // bwrap children. `run_bwrap_sandbox` (our trusted RO helper) verifies zero
+    // capabilities across all 5 sets, sets `PR_SET_DUMPABLE=0`, locks
+    // `PR_SET_NO_NEW_PRIVS`, requires kernel Landlock for `noexec` write
+    // scopes/`account_home`/`/usr/lib`, and installs seccomp-BPF directly
     // (no inheritable `seccomp_memfd` at all).
     let mut launch = Command::new(prlimit);
     launch
@@ -1193,21 +1193,13 @@ fn prepare_bwrap_launch(
         .arg("--")
         .arg(bwrap)
         .arg("--unshare-user")
-        .arg("--uid")
-        .arg("0")
-        .arg("--gid")
-        .arg("0")
-        .arg("--cap-drop")
-        .arg("ALL")
-        .arg("--cap-add")
-        .arg("CAP_SYS_ADMIN")
-        .arg("--cap-add")
-        .arg("CAP_SETPCAP")
         .arg("--unshare-pid")
         .arg("--unshare-net")
         .arg("--unshare-ipc")
         .arg("--unshare-uts")
         .arg("--die-with-parent")
+        .arg("--cap-drop")
+        .arg("ALL")
         .arg("--tmpfs")
         .arg("/");
 
@@ -1793,48 +1785,6 @@ fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     validate_spec(&spec)?;
 
-    // Step 1: Enforce real kernel `MS_NOEXEC | MS_NOSUID | MS_NODEV` on all
-    // writable bind mounts, worker slot dirs, and `account_home` BEFORE
-    // dropping capabilities — closing the `ld-linux` `noexec` bypass on bwrap.
-    let allow_exec = allow_exec_in_write_dirs(&spec);
-    for scoped in &spec.scopes {
-        let (writable, noexec) = if scoped.kind == ScopeKind::Directory && scoped.writable {
-            (true, !allow_exec)
-        } else if scoped.kind == ScopeKind::File {
-            (scoped.writable, true)
-        } else {
-            (false, true)
-        };
-        remount_bind_with_flags(&scoped.path, writable, noexec).map_err(|error| {
-            wrap_io_step(
-                &format!("bwrap remount scope {}", scoped.path.display()),
-                error,
-            )
-        })?;
-    }
-    if let Some(slot) = &spec.worker_slot {
-        remount_bind_with_flags(&slot.home, true, true).map_err(|error| {
-            wrap_io_step(
-                &format!("bwrap remount worker_slot {}", slot.home.display()),
-                error,
-            )
-        })?;
-        remount_bind_with_flags(&slot.tmp, true, !allow_exec).map_err(|error| {
-            wrap_io_step(
-                &format!("bwrap remount worker_slot {}", slot.tmp.display()),
-                error,
-            )
-        })?;
-    }
-    if let Some(account_home) = &spec.account_home {
-        remount_bind_with_flags(account_home, true, true).map_err(|error| {
-            wrap_io_step(
-                &format!("bwrap remount account_home {}", account_home.display()),
-                error,
-            )
-        })?;
-    }
-
     // Bind the loopback relay listener before Landlock/seccomp so the target
     // needs only `AccessNet::ConnectTcp` on the proxy port.
     let inner_listener = if let Some(ref proxy) = spec.net_proxy {
@@ -1846,13 +1796,15 @@ fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
         None
     };
 
-    // Step 2: Drop ALL capabilities, lock `PR_SET_NO_NEW_PRIVS`, and set `PR_SET_DUMPABLE=0`.
-    drop_all_capabilities_and_lock_nnp().map_err(|error| wrap_io_step("bwrap drop_caps", error))?;
+    // Step 1: Verify `bwrap --cap-drop ALL` left zero capabilities across all 5
+    // sets, lock `PR_SET_NO_NEW_PRIVS`, and set `PR_SET_DUMPABLE=0`.
+    verify_zero_capabilities_and_lock_nnp()
+        .map_err(|error| wrap_io_step("bwrap verify_caps", error))?;
 
-    // Step 3: Apply strict Landlock rules (requiring kernel Landlock support).
+    // Step 2: Apply strict Landlock rules (requiring kernel Landlock support).
     apply_landlock(&spec, true).map_err(|error| wrap_io_step("bwrap landlock", error))?;
 
-    // Step 4: Install seccomp-BPF filter directly before spawning target.
+    // Step 3: Install seccomp-BPF filter directly before spawning target.
     let bpf = build_seccomp_bpf(spec.requires_network)?;
     seccompiler::apply_filter(&bpf).map_err(|error| {
         io::Error::new(
@@ -2639,6 +2591,47 @@ fn drop_all_capabilities_and_lock_nnp() -> io::Result<()> {
             "failed to clear Linux capabilities or lock PR_SET_NO_NEW_PRIVS",
         ));
     }
+    Ok(())
+}
+
+fn proc_status_cap_hex_is_zero(status: &str, key: &str) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(key))
+        .map(str::trim)
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b == b'0'))
+}
+
+fn verify_zero_capabilities_and_lock_nnp() -> io::Result<()> {
+    clear_ambient_capability_set().map_err(io::Error::from)?;
+    set_no_new_privs(true).map_err(io::Error::from)?;
+    set_capabilities(
+        None,
+        CapabilitySets {
+            effective: CapabilitySet::empty(),
+            permitted: CapabilitySet::empty(),
+            inheritable: CapabilitySet::empty(),
+        },
+    )
+    .map_err(io::Error::from)?;
+
+    let active = capabilities(None).map_err(io::Error::from)?;
+    let status = fs::read_to_string("/proc/self/status")?;
+    let cap_bnd_zero = proc_status_cap_hex_is_zero(&status, "CapBnd:");
+    let cap_amb_zero = proc_status_cap_hex_is_zero(&status, "CapAmb:");
+    if !active.effective.is_empty()
+        || !active.permitted.is_empty()
+        || !active.inheritable.is_empty()
+        || !no_new_privs().map_err(io::Error::from)?
+        || !cap_bnd_zero
+        || !cap_amb_zero
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "bubblewrap child retained Linux capabilities or failed to lock PR_SET_NO_NEW_PRIVS",
+        ));
+    }
+    let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
     Ok(())
 }
 
