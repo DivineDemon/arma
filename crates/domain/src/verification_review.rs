@@ -519,6 +519,8 @@ pub enum ReviewError {
     BlankCommand,
     #[error("review evidence command has a blank argument")]
     BlankArgument,
+    #[error("failed to serialize canonical review evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of the normalized brief at this revision.
@@ -528,7 +530,7 @@ pub enum ReviewError {
 pub fn bind_review_brief(revision: &str, brief: &ReviewBrief) -> Result<Sha256Digest, ReviewError> {
     let revision = required_text(revision).ok_or(ReviewError::BlankRevision)?;
     let brief = normalize_brief(brief)?;
-    Ok(brief_digest(&revision, &brief))
+    brief_digest(&revision, &brief)
 }
 
 /// SHA-256 of the diff and evidence at this revision.
@@ -539,7 +541,7 @@ pub fn bind_review_brief(revision: &str, brief: &ReviewBrief) -> Result<Sha256Di
 pub fn bind_review_diff(input: &ReviewDiffBind) -> Result<Sha256Digest, ReviewError> {
     let revision = required_text(&input.revision).ok_or(ReviewError::BlankRevision)?;
     let diff = normalize_diff(&input.hunks, &input.evidence)?;
-    Ok(diff_digest(&revision, &diff))
+    diff_digest(&revision, &diff)
 }
 
 /// Judge the brief, the scoped sources, and the final review from the request.
@@ -711,7 +713,7 @@ fn normalize_request(
         author_id: request.author_id,
         review_required: policy.reviewer.required,
         review_reason: policy.reviewer.reason,
-        brief_sha256: brief_digest(&revision, &brief),
+        brief_sha256: brief_digest(&revision, &brief)?,
         brief,
         sources,
         requirements,
@@ -1016,7 +1018,7 @@ fn normalize_submission(
         brief_sha256: submission.brief_sha256,
         diff_sha256: submission.diff_sha256,
         author_claims_pass: submission.author_claims_pass,
-        diff_digest: diff_digest(&request.revision, &diff),
+        diff_digest: diff_digest(&request.revision, &diff)?,
         diff,
         stages,
     })
@@ -1575,7 +1577,7 @@ fn cost_met(request: &NormalizedRequest, stages: &[StageFacts]) -> bool {
     tokens <= request.budget.max_tokens && cost <= request.budget.max_cost
 }
 
-fn brief_digest(revision: &str, brief: &NormalizedBrief) -> Sha256Digest {
+fn brief_digest(revision: &str, brief: &NormalizedBrief) -> Result<Sha256Digest, ReviewError> {
     let interfaces = brief
         .interfaces
         .iter()
@@ -1617,7 +1619,7 @@ fn brief_digest(revision: &str, brief: &NormalizedBrief) -> Sha256Digest {
     })
 }
 
-fn diff_digest(revision: &str, diff: &NormalizedDiff) -> Sha256Digest {
+fn diff_digest(revision: &str, diff: &NormalizedDiff) -> Result<Sha256Digest, ReviewError> {
     let hunks = diff
         .hunks
         .iter()
@@ -1646,9 +1648,9 @@ fn diff_digest(revision: &str, diff: &NormalizedDiff) -> Sha256Digest {
     })
 }
 
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("review canon serializes");
-    content_sha256(&bytes)
+fn digest_canon(canon: &impl Serialize) -> Result<Sha256Digest, ReviewError> {
+    crate::canon::canonical_sha256(canon)
+        .map_err(|error| ReviewError::CanonicalSerialization(error.to_string()))
 }
 
 fn unique_ids(ids: &[AcceptanceCriterionId]) -> Result<Vec<AcceptanceCriterionId>, ReviewError> {

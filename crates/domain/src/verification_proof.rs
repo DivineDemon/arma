@@ -70,7 +70,7 @@ use thiserror::Error;
 use crate::{
     Attempt, AttemptAction, AttemptId, AttemptLifecycle, AttemptOutcome, AttemptState,
     CompletionStatus, RootTaskId, SchemaVersion, Sha256Digest, TaskAction, TaskBlockReason,
-    TaskLifecycleError, TaskPhase, TaskState, UtcTimestamp, WorkUnitId, content_sha256,
+    TaskLifecycleError, TaskPhase, TaskState, UtcTimestamp, WorkUnitId,
 };
 
 /// Minimum seeded property cases. A smaller request is rejected.
@@ -587,6 +587,8 @@ pub enum ProofError {
     BlankWorker,
     #[error("duplicate claim {0:?}")]
     DuplicateClaim(InvariantId),
+    #[error("failed to serialize canonical proof evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of the normalized proof request.
@@ -756,7 +758,7 @@ fn normalize_request(request: &InvariantProofRequest) -> Result<NormalizedReques
             claimed: step.claimed,
         });
     }
-    let digest = evidence_digest(&revision, request, &quota_steps, &lease_steps);
+    let digest = evidence_digest(&revision, request, &quota_steps, &lease_steps)?;
     Ok(NormalizedRequest {
         root_task_id: request.root_task_id,
         revision,
@@ -2837,7 +2839,7 @@ fn evidence_digest(
     request: &InvariantProofRequest,
     quota_steps: &[QuotaStep],
     lease_steps: &[LeaseStep],
-) -> Sha256Digest {
+) -> Result<Sha256Digest, ProofError> {
     let canon = EvidenceCanon {
         schema: request.schema_version.get(),
         root_task_id: request.root_task_id,
@@ -2855,8 +2857,9 @@ fn evidence_digest(
         quota_steps,
         lease_steps,
     };
-    let bytes = serde_json::to_vec(&canon).expect("proof canon serializes");
-    content_sha256(&bytes)
+    let bytes_digest = crate::canon::canonical_sha256(&canon)
+        .map_err(|error| ProofError::CanonicalSerialization(error.to_string()))?;
+    Ok(bytes_digest)
 }
 
 #[derive(Serialize)]

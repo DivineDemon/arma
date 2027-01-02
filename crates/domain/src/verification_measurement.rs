@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{RootTaskId, SchemaVersion, Sha256Digest, content_sha256};
+use crate::{RootTaskId, SchemaVersion, Sha256Digest};
 
 /// Default and maximum detection margin: 2 percentage points, in millionths.
 pub const DEFAULT_DETECTION_MARGIN_MILLIONTHS: u32 = 20_000;
@@ -719,6 +719,8 @@ pub enum MeasurementError {
     HiddenOnCanonical,
     #[error("measurement total overflowed")]
     Overflow,
+    #[error("failed to serialize canonical measurement evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of the normalized measurement record.
@@ -829,7 +831,7 @@ fn prepare(request: &MeasurementRequest) -> Result<Prepared, MeasurementError> {
         .as_ref()
         .map(|arm| facts(arm, &request.preregistration))
         .transpose()?;
-    let digest = digest_of(&request);
+    let digest = digest_of(&request)?;
     Ok(Prepared {
         request,
         digest,
@@ -2862,9 +2864,9 @@ fn output_same(left: &OutputUsage, right: &OutputUsage) -> bool {
     )
 }
 
-fn digest_of(request: &MeasurementRequest) -> Sha256Digest {
-    let bytes = serde_json::to_vec(request).expect("measurement canon serializes");
-    content_sha256(&bytes)
+fn digest_of(request: &MeasurementRequest) -> Result<Sha256Digest, MeasurementError> {
+    crate::canon::canonical_sha256(request)
+        .map_err(|error| MeasurementError::CanonicalSerialization(error.to_string()))
 }
 
 fn slug(value: &str, kind: MeasurementIdKind) -> Result<String, MeasurementError> {

@@ -454,6 +454,8 @@ pub enum AcceptanceError {
     BlankEvidencePath(String),
     #[error("drive repeats the {0:?} phase")]
     DuplicatePhase(VerifyPhase),
+    #[error("failed to serialize canonical acceptance evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of one assertion observation at this revision.
@@ -479,7 +481,7 @@ pub fn bind_assertion_evidence(input: &AssertionBind) -> Result<Sha256Digest, Ac
         observed_sha256: content_sha256(input.observed.as_bytes()),
         exit_code: input.exit_code,
     };
-    Ok(digest_canon(&canon))
+    digest_canon(&canon)
 }
 
 /// SHA-256 of one verify-skill drive at this revision.
@@ -504,7 +506,7 @@ pub fn bind_skill_drive(input: &DriveBind) -> Result<Sha256Digest, AcceptanceErr
         evidence_sha256: content_sha256(input.evidence_bytes.as_bytes()),
         evidence_survived_cleanup: input.evidence_survived_cleanup,
     };
-    Ok(digest_canon(&canon))
+    digest_canon(&canon)
 }
 
 /// Judge each criterion from `request` again.
@@ -1270,9 +1272,9 @@ fn required_text(value: &str) -> Option<String> {
     }
 }
 
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("acceptance canon serializes");
-    content_sha256(&bytes)
+fn digest_canon(canon: &impl Serialize) -> Result<Sha256Digest, AcceptanceError> {
+    crate::canon::canonical_sha256(canon)
+        .map_err(|error| AcceptanceError::CanonicalSerialization(error.to_string()))
 }
 
 /// Field order is part of the evidence digest.

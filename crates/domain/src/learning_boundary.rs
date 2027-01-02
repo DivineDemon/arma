@@ -63,7 +63,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{ProjectId, RootTaskId, SchemaVersion, Sha256Digest, UtcTimestamp};
@@ -649,7 +648,7 @@ pub enum LearningBoundaryError {
 
 /// SHA-256 of the exact bytes.
 pub fn learning_body_digest(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(Sha256::digest(bytes).into())
+    crate::canon::sha256_bytes(bytes)
 }
 
 /// Canonical retained body for `scope`.

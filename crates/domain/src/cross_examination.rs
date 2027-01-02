@@ -19,55 +19,15 @@
 //! recorded citation by [`CounterevidenceId`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
-    AgentId, DecisionEvidence, DecisionEvidenceId, DecisionId, Dissent, DissentId,
-    EvaluationCriterionId, SchemaVersion, Sha256Digest, UtcTimestamp,
+    AgentId, ChallengeId, CounterevidenceId, DecisionEvidence, DecisionEvidenceId, DecisionId,
+    Dissent, DissentId, EvaluationCriterionId, ExaminedClaimId, RouteId, SchemaVersion,
+    Sha256Digest, UnresolvedRiskId, UtcTimestamp, canon::normalize_statement_ascii,
 };
-
-macro_rules! exam_id {
-    ($($name:ident),+ $(,)?) => {
-        $(
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-            #[serde(transparent)]
-            pub struct $name(Uuid);
-
-            impl $name {
-                pub fn generate() -> Self {
-                    Self(Uuid::new_v4())
-                }
-            }
-
-            impl fmt::Display for $name {
-                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    self.0.fmt(formatter)
-                }
-            }
-
-            impl FromStr for $name {
-                type Err = uuid::Error;
-
-                fn from_str(value: &str) -> Result<Self, Self::Err> {
-                    value.parse().map(Self)
-                }
-            }
-        )+
-    };
-}
-
-exam_id!(
-    ExaminedClaimId,
-    ChallengeId,
-    CounterevidenceId,
-    UnresolvedRiskId,
-    RouteId,
-);
 
 /// Inclusive quote bounds in a counterevidence locator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1061,11 +1021,7 @@ fn unique_authors(cluster: &[&Dissent]) -> Vec<AgentId> {
 }
 
 fn normalize_statement(statement: &str) -> String {
-    statement
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+    normalize_statement_ascii(statement)
 }
 
 fn blank(value: &str) -> bool {

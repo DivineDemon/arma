@@ -27,43 +27,15 @@
 //! different trimmed `observed` string. It is not an inferred entailment.
 
 use std::collections::HashMap;
-use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
-    ArtifactRef, DecisionEvidence, DecisionEvidenceId, EvidenceKind, SchemaVersion, Sha256Digest,
-    UtcTimestamp,
+    ArtifactRef, DecisionEvidence, DecisionEvidenceId, EvidenceKind, ResearchCitationId,
+    SchemaVersion, Sha256Digest, UtcTimestamp,
+    canon::{CanonJsonHasher, hex_encode, sha256_bytes, write_object_opt},
 };
-
-/// One research citation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ResearchCitationId(Uuid);
-
-impl ResearchCitationId {
-    pub fn generate() -> Self {
-        Self(Uuid::new_v4())
-    }
-}
-
-impl fmt::Display for ResearchCitationId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for ResearchCitationId {
-    type Err = uuid::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse().map(Self)
-    }
-}
 
 /// Whether the tool read the source.
 ///
@@ -314,8 +286,45 @@ pub fn hash_claim(claim: &str) -> Sha256Digest {
 
 /// SHA-256 of the compact canonical JSON for `canon`.
 pub fn hash_evidence(canon: &ResearchEvidenceCanon) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("research evidence canon serializes");
-    sha256(&bytes)
+    let mut h = CanonJsonHasher::new();
+    h.write_object(|h, first| {
+        h.write_key(first, "access");
+        h.write_object(|h, first| {
+            h.write_key(first, "reason");
+            h.write_str(&canon.access.reason);
+            h.write_key(first, "status");
+            h.write_str(&canon.access.status);
+        });
+        h.write_key(first, "artifact");
+        write_object_opt(h, canon.artifact.as_ref(), |h, art| {
+            h.write_object(|h, first| {
+                h.write_key(first, "byte_length");
+                h.write_u64(art.byte_length);
+                h.write_key(first, "digest_hex");
+                h.write_str(&art.digest_hex);
+            });
+        });
+        h.write_key(first, "excerpt");
+        write_object_opt(h, canon.excerpt.as_ref(), |h, ex| {
+            h.write_object(|h, first| {
+                h.write_key(first, "end");
+                h.write_u64(ex.end);
+                h.write_key(first, "quote");
+                h.write_str(&ex.quote);
+                h.write_key(first, "start");
+                h.write_u64(ex.start);
+            });
+        });
+        h.write_key(first, "locator");
+        h.write_str(&canon.locator);
+        h.write_key(first, "observed");
+        h.write_str(&canon.observed);
+        h.write_key(first, "observed_at_unix_ms");
+        h.write_i64(canon.observed_at_unix_ms);
+        h.write_key(first, "revision");
+        h.write_opt_str(canon.revision.as_deref());
+    });
+    h.finish()
 }
 
 /// Validate observations and mark inaccessible or contradictory claims uncertain.
@@ -566,15 +575,5 @@ fn evidence_canon(
 }
 
 fn sha256(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(Sha256::digest(bytes).into())
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    sha256_bytes(bytes)
 }

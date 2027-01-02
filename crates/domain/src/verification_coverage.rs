@@ -352,6 +352,8 @@ pub enum CoverageError {
     },
     #[error("artifact path is blank")]
     BlankArtifactPath,
+    #[error("failed to serialize canonical verification coverage evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of a verifier command.
@@ -360,10 +362,10 @@ pub enum CoverageError {
 /// Field order of the canonical command is part of the digest.
 pub fn command_sha256(program: &str, args: &[String]) -> Result<Sha256Digest, CoverageError> {
     let (program, args) = normalize_command(program, args)?;
-    Ok(digest_canon(&CommandCanon {
+    digest_canon(&CommandCanon {
         program: &program,
         args: &args,
-    }))
+    })
 }
 
 /// SHA-256 of one coverage link at this revision.
@@ -374,7 +376,7 @@ pub fn command_sha256(program: &str, args: &[String]) -> Result<Sha256Digest, Co
 /// digest.
 pub fn bind_coverage_evidence(input: &CoverageBind) -> Result<Sha256Digest, CoverageError> {
     let linked = linked_parts(input)?;
-    Ok(digest_canon(&CoverageCanon {
+    digest_canon(&CoverageCanon {
         revision: &linked.revision,
         requirement_id: &linked.requirement_id,
         criterion_id: input.criterion_id,
@@ -389,7 +391,7 @@ pub fn bind_coverage_evidence(input: &CoverageBind) -> Result<Sha256Digest, Cove
         artifact_path: &linked.artifact_path,
         artifact_sha256: linked.artifact_sha256,
         exit_code: input.exit_code,
-    }))
+    })
 }
 
 /// Judge the coverage chain from `request` again.
@@ -645,7 +647,7 @@ fn attach_verifiers(
             id,
             program,
             args,
-            command_sha256,
+            command_sha256: command_sha256?,
         });
     }
     Ok(ids)
@@ -895,7 +897,7 @@ fn normalize_exact(capture: &ExactEvidence) -> Result<NormalizedExact, CoverageE
         source_bytes: capture.source_bytes.clone(),
         program,
         args,
-        command_sha256,
+        command_sha256: command_sha256?,
         artifact_path,
         artifact_sha256: content_sha256(capture.artifact_bytes.as_bytes()),
         artifact_bytes: capture.artifact_bytes.clone(),
@@ -985,7 +987,7 @@ fn linked_parts(input: &CoverageBind) -> Result<LinkedParts, CoverageError> {
         source_path,
         source_sha256: content_sha256(input.source_bytes.as_bytes()),
         program,
-        command_sha256,
+        command_sha256: command_sha256?,
         args,
         artifact_path,
         artifact_sha256: content_sha256(input.artifact_bytes.as_bytes()),
@@ -1041,9 +1043,9 @@ fn required_text(value: &str) -> Option<String> {
     }
 }
 
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("coverage canon serializes");
-    content_sha256(&bytes)
+fn digest_canon(canon: &impl Serialize) -> Result<Sha256Digest, CoverageError> {
+    crate::canon::canonical_sha256(canon)
+        .map_err(|error| CoverageError::CanonicalSerialization(error.to_string()))
 }
 
 /// Field order is part of the command digest.

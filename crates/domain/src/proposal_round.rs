@@ -29,11 +29,11 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
     AgentId, DecisionId, EvaluationCriterion, EvaluationCriterionId, SchemaVersion, Sha256Digest,
+    canon::{CanonJsonHasher, hex_encode},
 };
 
 /// Criterion copied from a [`crate::DecisionRequest`]. The brief stores the id
@@ -418,14 +418,42 @@ pub enum ProposalRoundError {
 
 /// SHA-256 of the compact canonical JSON for `canon`.
 pub fn hash_brief(canon: &BriefCanon) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("brief canon serializes");
-    sha256(&bytes)
+    let mut h = CanonJsonHasher::new();
+    h.write_object(|h, first| {
+        h.write_key(first, "criteria");
+        h.write_array(&canon.criteria, |h, c| {
+            h.write_object(|h, first| {
+                h.write_key(first, "id");
+                h.write_str(&c.id);
+                h.write_key(first, "statement");
+                h.write_str(&c.statement);
+            });
+        });
+        h.write_key(first, "decision_id");
+        h.write_str(&canon.decision_id);
+        h.write_key(first, "question");
+        h.write_str(&canon.question);
+    });
+    h.finish()
 }
 
 /// SHA-256 of the compact canonical JSON for `canon`.
 pub fn hash_allowlist(canon: &AllowlistCanon) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("allowlist canon serializes");
-    sha256(&bytes)
+    let mut h = CanonJsonHasher::new();
+    h.write_object(|h, first| {
+        h.write_key(first, "sources");
+        h.write_array(&canon.sources, |h, s| {
+            h.write_object(|h, first| {
+                h.write_key(first, "digest_hex");
+                h.write_opt_str(s.digest_hex.as_deref());
+                h.write_key(first, "locator");
+                h.write_str(&s.locator);
+                h.write_key(first, "revision");
+                h.write_opt_str(s.revision.as_deref());
+            });
+        });
+    });
+    h.finish()
 }
 
 /// Copy criterion ids and trimmed statements from a decision request.
@@ -974,18 +1002,4 @@ fn bounded_total(total: u64, add: u64, max: u64) -> Result<u64, ()> {
 
 fn saturating_report(total: u64, add: u64) -> u64 {
     total.saturating_add(add)
-}
-
-fn sha256(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(Sha256::digest(bytes).into())
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
 }

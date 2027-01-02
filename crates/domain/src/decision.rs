@@ -21,58 +21,15 @@
 //! claims, and evidence references are the only justification it can carry.
 
 use std::collections::BTreeSet;
-use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
-    AgentId, ArtifactRef, Confidence, DecisionId, Role, RootTaskId, SchemaVersion, StrategyNodeId,
-    UtcTimestamp,
+    AgentId, AlternativeId, ArtifactRef, Confidence, ConflictOfInterestId, DecisionEvidenceId,
+    DecisionId, DissentId, EvaluationCriterionId, FalsifierId, Role, RootTaskId, SchemaVersion,
+    StakeId, StrategyNodeId, UncertaintyId, UtcTimestamp,
 };
-
-macro_rules! decision_id {
-    ($($name:ident),+ $(,)?) => {
-        $(
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-            #[serde(transparent)]
-            pub struct $name(Uuid);
-
-            impl $name {
-                pub fn generate() -> Self {
-                    Self(Uuid::new_v4())
-                }
-            }
-
-            impl fmt::Display for $name {
-                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    self.0.fmt(formatter)
-                }
-            }
-
-            impl FromStr for $name {
-                type Err = uuid::Error;
-
-                fn from_str(value: &str) -> Result<Self, Self::Err> {
-                    value.parse().map(Self)
-                }
-            }
-        )+
-    };
-}
-
-decision_id!(
-    StakeId,
-    AlternativeId,
-    EvaluationCriterionId,
-    DecisionEvidenceId,
-    DissentId,
-    ConflictOfInterestId,
-    UncertaintyId,
-    FalsifierId,
-);
 
 /// What this decision settles and what it leaves untouched.
 /// Both lists are required and must be disjoint.

@@ -46,7 +46,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{SchemaVersion, Sha256Digest};
@@ -567,7 +566,7 @@ pub enum TokenPolicySelectorError {
 
 /// SHA-256 digest of exact bytes.
 pub fn digest_bytes(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(Sha256::digest(bytes).into())
+    crate::canon::sha256_bytes(bytes)
 }
 
 /// Deterministic canonical serialization of a payload manifest.

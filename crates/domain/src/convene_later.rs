@@ -25,45 +25,17 @@
 //! The record has no field for private reasoning.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
     AgentId, Alternative, AlternativeId, AmbientInjection, AmbientInjectionKind,
-    ArchitectureDecision, ArchitectureDecisionError, AuthorContextPolicy, DecisionEvidence,
-    DecisionEvidenceId, DecisionId, IsolationAttestation, RejectedOption, RootTaskId,
-    SchemaVersion, Sha256Digest, WorkUnitId,
+    ArchitectureDecision, ArchitectureDecisionError, AuthorContextPolicy, ConveneLaterId,
+    DecisionEvidence, DecisionEvidenceId, DecisionId, EvidenceKind, EvidenceSource,
+    IsolationAttestation, RejectedOption, RootTaskId, SchemaVersion, Sha256Digest, WorkUnitId,
+    canon::CanonJsonHasher,
 };
-
-/// One convene-later audit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ConveneLaterId(Uuid);
-
-impl ConveneLaterId {
-    pub fn generate() -> Self {
-        Self(Uuid::new_v4())
-    }
-}
-
-impl fmt::Display for ConveneLaterId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for ConveneLaterId {
-    type Err = uuid::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse().map(Self)
-    }
-}
 
 /// Public record a fresh reviewer is allowed to see.
 ///
@@ -95,8 +67,124 @@ pub fn retrieved_evidence(decision: &ArchitectureDecision) -> RetrievedEvidenceC
 
 /// SHA-256 of the compact canonical JSON for `canon`.
 pub fn hash_retrieved_evidence(canon: &RetrievedEvidenceCanon) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("retrieved evidence canon serializes");
-    Sha256Digest(Sha256::digest(bytes).into())
+    let mut h = CanonJsonHasher::new();
+    h.write_object(|h, first| {
+        h.write_key(first, "alternatives");
+        h.write_array(&canon.alternatives, |h, alt| {
+            h.write_object(|h, first| {
+                h.write_key(first, "id");
+                h.write_str(&alt.id.to_string());
+                h.write_key(first, "name");
+                h.write_str(&alt.name);
+                h.write_key(first, "summary");
+                h.write_str(&alt.summary);
+            });
+        });
+        h.write_key(first, "chosen");
+        h.write_str(&canon.chosen);
+        h.write_key(first, "decision_id");
+        h.write_str(&canon.decision_id);
+        h.write_key(first, "reason");
+        h.write_str(&canon.reason);
+        h.write_key(first, "rejected");
+        h.write_array(&canon.rejected, |h, rej| {
+            h.write_object(|h, first| {
+                h.write_key(first, "alternative");
+                h.write_str(&rej.alternative.to_string());
+                h.write_key(first, "reason");
+                h.write_str(&rej.reason);
+            });
+        });
+        h.write_key(first, "residual_risk");
+        h.write_str(&canon.residual_risk);
+        h.write_key(first, "sources");
+        h.write_array(&canon.sources, write_decision_evidence);
+    });
+    h.finish()
+}
+
+fn write_artifact_ref(h: &mut CanonJsonHasher, art: &crate::ArtifactRef) {
+    h.write_object(|h, first| {
+        h.write_key(first, "digest");
+        h.write_digest_bytes(&art.digest);
+        h.write_key(first, "byte_length");
+        h.write_u64(art.byte_length);
+        h.write_key(first, "media_type");
+        h.write_str(&art.media_type);
+        h.write_key(first, "provenance");
+        h.write_object(|h, first| {
+            h.write_key(first, "source");
+            h.write_str(match art.provenance.source {
+                EvidenceSource::ProviderReported => "provider_reported",
+                EvidenceSource::LocallyMeasured => "locally_measured",
+                EvidenceSource::LocallyDerived => "locally_derived",
+            });
+            h.write_key(first, "method");
+            h.write_str(&art.provenance.method);
+            h.write_key(first, "observed_at");
+            h.write_i64(art.provenance.observed_at.unix_millis());
+        });
+    });
+}
+
+fn write_decision_evidence(h: &mut CanonJsonHasher, ev: &DecisionEvidence) {
+    h.write_object(|h, first| {
+        h.write_key(first, "id");
+        h.write_str(&ev.id.to_string());
+        h.write_key(first, "source");
+        h.write_object(|h, first| match &ev.source {
+            EvidenceKind::PrimarySource {
+                locator,
+                observed_at,
+            } => {
+                h.write_key(first, "kind");
+                h.write_str("primary_source");
+                h.write_key(first, "locator");
+                h.write_str(locator);
+                h.write_key(first, "observed_at");
+                h.write_i64(observed_at.unix_millis());
+            }
+            EvidenceKind::CommitOrVersion { revision } => {
+                h.write_key(first, "kind");
+                h.write_str("commit_or_version");
+                h.write_key(first, "revision");
+                h.write_str(revision);
+            }
+            EvidenceKind::QuotedExcerpt {
+                locator,
+                start,
+                end,
+                quote,
+            } => {
+                h.write_key(first, "kind");
+                h.write_str("quoted_excerpt");
+                h.write_key(first, "locator");
+                h.write_str(locator);
+                h.write_key(first, "start");
+                h.write_u64(*start);
+                h.write_key(first, "end");
+                h.write_u64(*end);
+                h.write_key(first, "quote");
+                h.write_str(quote);
+            }
+            EvidenceKind::ArtifactDigest { artifact } => {
+                h.write_key(first, "kind");
+                h.write_str("artifact_digest");
+                h.write_key(first, "artifact");
+                write_artifact_ref(h, artifact);
+            }
+            EvidenceKind::Benchmark { name, artifact } => {
+                h.write_key(first, "kind");
+                h.write_str("benchmark");
+                h.write_key(first, "name");
+                h.write_str(name);
+                h.write_key(first, "artifact");
+                crate::canon::write_object_opt(h, artifact.as_ref(), write_artifact_ref);
+            }
+        });
+        h.write_key(first, "claim");
+        h.write_str(&ev.claim);
+    });
 }
 
 /// Independent review bound to one retrieved evidence version.

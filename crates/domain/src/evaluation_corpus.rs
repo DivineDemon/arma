@@ -36,7 +36,7 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{SchemaVersion, Sha256Digest, content_sha256};
+use crate::{SchemaVersion, Sha256Digest};
 
 /// Long histories carry at least this many entries in the warm arm.
 const LONG_HISTORY_MIN_ENTRIES: usize = 8;
@@ -492,7 +492,137 @@ pub enum EvaluationCorpusError {
 pub fn evaluation_corpus_digest(tasks: &[EvaluationTask]) -> Sha256Digest {
     let mut ordered: Vec<&EvaluationTask> = tasks.iter().collect();
     ordered.sort_by(|left, right| left.id.cmp(&right.id));
-    digest_canon(&ordered)
+    let mut h = crate::canon::CanonJsonHasher::new();
+    h.write_array(&ordered, |h, task| write_evaluation_task(h, task));
+    h.finish()
+}
+
+fn write_evaluation_task(h: &mut crate::canon::CanonJsonHasher, task: &EvaluationTask) {
+    h.write_object(|h, first| {
+        h.write_key(first, "id");
+        h.write_str(&task.id);
+        h.write_key(first, "cohort");
+        h.write_str(task.cohort.as_str());
+        h.write_key(first, "labels");
+        h.write_object(|h, first| {
+            h.write_key(first, "repository");
+            h.write_str(&task.labels.repository);
+            h.write_key(first, "task_family");
+            h.write_str(&task.labels.task_family);
+            h.write_key(first, "variant_group");
+            h.write_str(&task.labels.variant_group);
+            h.write_key(first, "language");
+            h.write_str(&task.labels.language);
+            h.write_key(first, "origin");
+            h.write_object(|h, first| match &task.labels.origin {
+                CorpusOrigin::DeterministicFixture { fixture_id } => {
+                    h.write_key(first, "kind");
+                    h.write_str("deterministic_fixture");
+                    h.write_key(first, "fixture_id");
+                    h.write_str(fixture_id);
+                }
+                CorpusOrigin::AnonymizedCoding { source_alias } => {
+                    h.write_key(first, "kind");
+                    h.write_str("anonymized_coding");
+                    h.write_key(first, "source_alias");
+                    h.write_str(source_alias);
+                }
+                CorpusOrigin::AnonymizedResearch { source_alias } => {
+                    h.write_key(first, "kind");
+                    h.write_str("anonymized_research");
+                    h.write_key(first, "source_alias");
+                    h.write_str(source_alias);
+                }
+            });
+            h.write_key(first, "features");
+            h.write_array(&task.labels.features, |h, feat| h.write_str(feat.as_str()));
+        });
+        h.write_key(first, "objective");
+        h.write_str(&task.objective);
+        h.write_key(first, "success_criteria");
+        h.write_array(&task.success_criteria, |h, c| {
+            h.write_object(|h, first| {
+                h.write_key(first, "id");
+                h.write_str(&c.id);
+                h.write_key(first, "statement");
+                h.write_str(&c.statement);
+                h.write_key(first, "check");
+                h.write_object(|h, first| match &c.check {
+                    CorpusCriterionCheck::TestPass { test } => {
+                        h.write_key(first, "kind");
+                        h.write_str("test_pass");
+                        h.write_key(first, "test");
+                        h.write_str(test);
+                    }
+                    CorpusCriterionCheck::CommandExit { command, exit_code } => {
+                        h.write_key(first, "kind");
+                        h.write_str("command_exit");
+                        h.write_key(first, "command");
+                        h.write_str(command);
+                        h.write_key(first, "exit_code");
+                        h.write_i32(*exit_code);
+                    }
+                    CorpusCriterionCheck::FileDigest { path, digest } => {
+                        h.write_key(first, "kind");
+                        h.write_str("file_digest");
+                        h.write_key(first, "path");
+                        h.write_str(path);
+                        h.write_key(first, "digest");
+                        h.write_digest_bytes(digest);
+                    }
+                    CorpusCriterionCheck::OutputEquals { expected } => {
+                        h.write_key(first, "kind");
+                        h.write_str("output_equals");
+                        h.write_key(first, "expected");
+                        h.write_str(expected);
+                    }
+                    CorpusCriterionCheck::StateEquals { key, expected } => {
+                        h.write_key(first, "kind");
+                        h.write_str("state_equals");
+                        h.write_key(first, "key");
+                        h.write_str(key);
+                        h.write_key(first, "expected");
+                        h.write_str(expected);
+                    }
+                });
+            });
+        });
+        h.write_key(first, "histories");
+        h.write_object(|h, first| {
+            h.write_key(first, "cold");
+            h.write_array(&task.histories.cold, write_history_entry);
+            h.write_key(first, "warm");
+            h.write_array(&task.histories.warm, write_history_entry);
+        });
+        h.write_key(first, "secrets");
+        h.write_array(&task.secrets, |h, s| h.write_str(s));
+        h.write_key(first, "hidden_tests");
+        h.write_array(&task.hidden_tests, |h, s| h.write_str(s));
+    });
+}
+
+fn write_history_entry(h: &mut crate::canon::CanonJsonHasher, entry: &HistoryEntry) {
+    h.write_object(|h, first| {
+        h.write_key(first, "id");
+        h.write_str(&entry.id);
+        h.write_key(first, "kind");
+        h.write_str(match entry.kind {
+            HistoryEntryKind::UserRequest => "user_request",
+            HistoryEntryKind::AssistantResponse => "assistant_response",
+            HistoryEntryKind::ToolOutput => "tool_output",
+            HistoryEntryKind::Evidence => "evidence",
+            HistoryEntryKind::ConflictingEvidence => "conflicting_evidence",
+        });
+        h.write_key(first, "content");
+        h.write_str(&entry.content);
+        h.write_key(first, "language");
+        h.write_str(&entry.language);
+        h.write_key(first, "visibility");
+        h.write_str(match entry.visibility {
+            HistoryVisibility::Prompt => "prompt",
+            HistoryVisibility::HarnessOnly => "harness_only",
+        });
+    });
 }
 
 /// Validate a corpus and derive its report, contexts, splits, and coverage.
@@ -1126,12 +1256,6 @@ fn cohort_tasks(cohorts: &[CohortSummary], cohort: CorpusCohort) -> u32 {
         .map_or(0, |summary| summary.tasks)
 }
 
-#[derive(Serialize)]
-struct ContextCanon<'a> {
-    objective: &'a str,
-    messages: &'a [ContextMessage],
-}
-
 fn generate_context(task: &EvaluationTask, entries: &[HistoryEntry]) -> GeneratedContext {
     let messages: Vec<ContextMessage> = entries
         .iter()
@@ -1159,16 +1283,26 @@ fn context_role(kind: HistoryEntryKind) -> ContextRole {
 }
 
 fn context_digest(objective: &str, messages: &[ContextMessage]) -> Sha256Digest {
-    let canon = ContextCanon {
-        objective,
-        messages,
-    };
-    digest_canon(&canon)
-}
-
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("evaluation corpus canon serializes");
-    content_sha256(&bytes)
+    let mut h = crate::canon::CanonJsonHasher::new();
+    h.write_object(|h, first| {
+        h.write_key(first, "objective");
+        h.write_str(objective);
+        h.write_key(first, "messages");
+        h.write_array(messages, |h, m| {
+            h.write_object(|h, first| {
+                h.write_key(first, "role");
+                h.write_str(match m.role {
+                    ContextRole::User => "user",
+                    ContextRole::Assistant => "assistant",
+                    ContextRole::Tool => "tool",
+                    ContextRole::Evidence => "evidence",
+                });
+                h.write_key(first, "content");
+                h.write_str(&m.content);
+            });
+        });
+    });
+    h.finish()
 }
 
 fn context_contains(context: &GeneratedContext, needle: &str) -> bool {

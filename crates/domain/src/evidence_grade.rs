@@ -20,15 +20,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
-    AdmissibleEvidenceClass, Alternative, AlternativeId, Confidence, DecisionEvidence,
-    DecisionEvidenceId, DecisionId, EvidenceKind, SchemaVersion,
+    AdmissibleEvidenceClass, Alternative, AlternativeId, Confidence, ConfidenceClaimId,
+    DecisionEvidence, DecisionEvidenceId, DecisionId, EvidenceKind, SchemaVersion,
 };
 
 /// Millionths scale for evidence quality and matrix cells.
@@ -43,38 +41,6 @@ pub const MATRIX_AXES: [MatrixAxis; 6] = [
     MatrixAxis::Complexity,
     MatrixAxis::Cost,
 ];
-
-macro_rules! grade_id {
-    ($($name:ident),+ $(,)?) => {
-        $(
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-            #[serde(transparent)]
-            pub struct $name(Uuid);
-
-            impl $name {
-                pub fn generate() -> Self {
-                    Self(Uuid::new_v4())
-                }
-            }
-
-            impl fmt::Display for $name {
-                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    self.0.fmt(formatter)
-                }
-            }
-
-            impl FromStr for $name {
-                type Err = uuid::Error;
-
-                fn from_str(value: &str) -> Result<Self, Self::Err> {
-                    value.parse().map(Self)
-                }
-            }
-        )+
-    };
-}
-
-grade_id!(ConfidenceClaimId);
 
 /// Fixed axes for the council comparison matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

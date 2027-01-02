@@ -46,7 +46,7 @@ use std::num::NonZeroU32;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{PerformanceComplexity, SchemaVersion, Sha256Digest, content_sha256};
+use crate::{PerformanceComplexity, SchemaVersion, Sha256Digest};
 
 /// Scale that leaves the raw estimate unchanged.
 pub const IDENTITY_SCALE_MILLIONTHS: u32 = 1_000_000;
@@ -396,19 +396,13 @@ pub enum EstimateCalibrationError {
 
 /// Canonical SHA-256 of coefficient content, independent of stratum order.
 pub fn calibration_digest(coefficients: &CalibrationCoefficients) -> Sha256Digest {
-    #[derive(Serialize)]
-    struct CanonStratum<'a> {
-        category: &'a str,
-        complexity: PerformanceComplexity,
-        eta: &'a AffineCalibration,
-        tokens: &'a AffineCalibration,
-    }
-
-    #[derive(Serialize)]
-    struct CanonCoefficients<'a> {
-        eta: &'a AffineCalibration,
-        tokens: &'a AffineCalibration,
-        strata: Vec<CanonStratum<'a>>,
+    fn write_affine(h: &mut crate::canon::CanonJsonHasher, a: &AffineCalibration) {
+        h.write_object(|h, first| {
+            h.write_key(first, "scale_millionths");
+            h.write_u32(a.scale_millionths);
+            h.write_key(first, "bias_units");
+            h.write_i64(a.bias_units);
+        });
     }
 
     let mut strata: Vec<&StratumCalibration> = coefficients.strata.iter().collect();
@@ -417,21 +411,27 @@ pub fn calibration_digest(coefficients: &CalibrationCoefficients) -> Sha256Diges
             .cmp(&right.category)
             .then(left.complexity.cmp(&right.complexity))
     });
-    let canon = CanonCoefficients {
-        eta: &coefficients.eta,
-        tokens: &coefficients.tokens,
-        strata: strata
-            .into_iter()
-            .map(|stratum| CanonStratum {
-                category: &stratum.category,
-                complexity: stratum.complexity,
-                eta: &stratum.eta,
-                tokens: &stratum.tokens,
-            })
-            .collect(),
-    };
-    let bytes = serde_json::to_vec(&canon).expect("calibration coefficients serialize");
-    content_sha256(&bytes)
+    let mut h = crate::canon::CanonJsonHasher::new();
+    h.write_object(|h, first| {
+        h.write_key(first, "eta");
+        write_affine(h, &coefficients.eta);
+        h.write_key(first, "tokens");
+        write_affine(h, &coefficients.tokens);
+        h.write_key(first, "strata");
+        h.write_array(&strata, |h, stratum| {
+            h.write_object(|h, first| {
+                h.write_key(first, "category");
+                h.write_str(&stratum.category);
+                h.write_key(first, "complexity");
+                h.write_str(stratum.complexity.as_str());
+                h.write_key(first, "eta");
+                write_affine(h, &stratum.eta);
+                h.write_key(first, "tokens");
+                write_affine(h, &stratum.tokens);
+            });
+        });
+    });
+    h.finish()
 }
 
 /// Apply coefficients to one raw estimate with category/complexity backoff.

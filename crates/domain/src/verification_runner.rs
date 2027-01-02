@@ -27,7 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
@@ -542,11 +541,13 @@ pub enum RunnerError {
     InconsistentDiagnostic { command: String },
     #[error("command {0} failed without a diagnostic signature")]
     BlankDiagnostic(String),
+    #[error("failed to serialize canonical verification run evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of the exact bytes.
 pub fn content_sha256(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(Sha256::digest(bytes).into())
+    crate::canon::sha256_bytes(bytes)
 }
 
 /// SHA-256 of the captured run at this revision.
@@ -593,8 +594,8 @@ pub fn bind_run_evidence(input: &EvidenceInput) -> Result<Sha256Digest, RunnerEr
         artifacts: &artifacts,
         files_rewritten: &files_rewritten,
     };
-    let bytes = serde_json::to_vec(&canon).expect("evidence canon serializes");
-    Ok(content_sha256(&bytes))
+    crate::canon::canonical_sha256(&canon)
+        .map_err(|error| RunnerError::CanonicalSerialization(error.to_string()))
 }
 
 /// Order affected tests first and keep the required suite.

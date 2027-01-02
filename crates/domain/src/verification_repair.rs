@@ -450,6 +450,8 @@ pub enum RepairError {
     ZeroModelTurns { failure: String },
     #[error("reduction work overflowed")]
     WorkOverflow,
+    #[error("failed to serialize canonical failure repair evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of the normalized failure evidence at this revision.
@@ -480,12 +482,7 @@ pub fn bind_reproducer(
         failure: failure_id.clone(),
     })?;
     let tokens = normalize_tokens(&failure_id, tokens)?;
-    Ok(reproducer_digest(
-        &revision,
-        &failure_id,
-        &tokens,
-        &signature,
-    ))
+    reproducer_digest(&revision, &failure_id, &tokens, &signature)
 }
 
 /// Classify failures, route repairs, and judge local reduction.
@@ -619,7 +616,7 @@ fn normalize_request(request: &FailureRepairRequest) -> Result<NormalizedRequest
         &baseline_rows,
         &failures,
         &request_input_order(&failures, &inputs),
-    );
+    )?;
     Ok(NormalizedRequest {
         root_task_id: request.root_task_id,
         revision,
@@ -1744,7 +1741,7 @@ fn evidence_digest(
     baseline: &[BaselineCheck],
     failures: &[NormFailure],
     inputs: &[(String, Vec<String>)],
-) -> Sha256Digest {
+) -> Result<Sha256Digest, RepairError> {
     let canon = EvidenceCanon {
         revision,
         max_trials: budget.max_trials,
@@ -1785,8 +1782,8 @@ fn evidence_digest(
             .map(|(failure_id, tokens)| InputCanon { failure_id, tokens })
             .collect(),
     };
-    let bytes = serde_json::to_vec(&canon).expect("failure evidence canon serializes");
-    content_sha256(&bytes)
+    crate::canon::canonical_sha256(&canon)
+        .map_err(|error| RepairError::CanonicalSerialization(error.to_string()))
 }
 
 fn reproducer_digest(
@@ -1794,15 +1791,15 @@ fn reproducer_digest(
     failure_id: &str,
     tokens: &[String],
     signature: &str,
-) -> Sha256Digest {
+) -> Result<Sha256Digest, RepairError> {
     let canon = ReproducerCanon {
         revision,
         failure_id,
         signature,
         tokens,
     };
-    let bytes = serde_json::to_vec(&canon).expect("reproducer canon serializes");
-    content_sha256(&bytes)
+    crate::canon::canonical_sha256(&canon)
+        .map_err(|error| RepairError::CanonicalSerialization(error.to_string()))
 }
 
 /// Field order is part of the evidence digest.

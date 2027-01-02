@@ -341,6 +341,8 @@ pub enum InvalidationError {
     NotUnrelated { check: String },
     #[error("check {check} {kind:?} records executed")]
     InconsistentExecution { check: String, kind: RecordKind },
+    #[error("failed to serialize canonical invalidation evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of one proof at this revision.
@@ -352,7 +354,7 @@ pub fn bind_invalidation_evidence(
     input: &InvalidationBind,
 ) -> Result<Sha256Digest, InvalidationError> {
     let canon = evidence_canon(input)?;
-    Ok(digest_canon(&canon))
+    digest_canon(&canon)
 }
 
 /// Judge invalidation from `request` again.
@@ -1166,7 +1168,7 @@ fn required_text(value: &str) -> Option<String> {
     }
 }
 
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("invalidation canon serializes");
-    content_sha256(&bytes)
+fn digest_canon(canon: &impl Serialize) -> Result<Sha256Digest, InvalidationError> {
+    crate::canon::canonical_sha256(canon)
+        .map_err(|error| InvalidationError::CanonicalSerialization(error.to_string()))
 }

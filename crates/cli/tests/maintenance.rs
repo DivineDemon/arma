@@ -6,6 +6,142 @@ use arma_domain::{
 };
 use arma_store::StateDirs;
 
+/// Exact schema objects created by immutable migrations `0001.sql`..`0007.sql`.
+const SCHEMA_V7_OBJECTS: &[(&str, &str)] = &[
+    // 0001
+    ("table", "schema_migrations"),
+    // 0002
+    ("table", "journal_events"),
+    ("index", "journal_events_correlation"),
+    ("trigger", "journal_events_append_only"),
+    ("trigger", "journal_events_no_update"),
+    ("trigger", "journal_events_no_delete"),
+    // 0003
+    ("table", "projects"),
+    ("table", "root_tasks"),
+    ("table", "work_units"),
+    ("table", "sessions"),
+    ("table", "attempts"),
+    // 0004
+    ("table", "provider_accounts"),
+    ("table", "models"),
+    ("table", "usage_observations"),
+    ("index", "usage_by_account"),
+    ("table", "quota_observations"),
+    ("index", "quota_by_account"),
+    ("table", "reservations"),
+    ("index", "reservations_by_account"),
+    ("table", "catalog_snapshots"),
+    ("index", "catalogs_by_account"),
+    // 0005
+    ("table", "decisions"),
+    ("index", "decisions_by_task"),
+    ("table", "acceptance_criteria"),
+    ("table", "verification_results"),
+    ("index", "verifications_by_criterion"),
+    ("view", "criterion_verification_artifacts"),
+    ("table", "task_outcomes"),
+    ("index", "outcomes_by_task"),
+    ("table", "skills"),
+    ("table", "project_memory"),
+    ("table", "policy_versions"),
+    ("table", "active_policies"),
+    // 0006
+    ("table", "artifact_metadata"),
+    // 0007
+    ("table", "event_outbox"),
+    ("trigger", "enqueue_journal_event"),
+    ("table", "outbox_consumers"),
+    ("table", "attempt_leases"),
+];
+
+/// Additional schema objects created by immutable migrations `0008.sql`..`0010.sql`.
+const SCHEMA_V8_TO_V10_OBJECTS: &[(&str, &str)] = &[
+    // 0008
+    ("table", "task_checkpoints"),
+    // 0009
+    ("table", "artifact_retention"),
+    ("table", "artifact_tombstones"),
+    ("trigger", "artifact_tombstones_no_update"),
+    ("trigger", "artifact_tombstones_no_delete"),
+    ("trigger", "artifact_tombstones_no_replace"),
+    // 0010
+    ("table", "provider_turns"),
+    ("index", "one_unsettled_turn_per_work_unit"),
+];
+
+fn latest_schema_version(store: &arma_store::Store) -> i64 {
+    let version: i64 = store
+        .connection()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert!(
+        version >= 31,
+        "expected schema version >= 31, got {version}"
+    );
+    version
+}
+
+/// Dynamically drop every SQLite schema object not present in `keep_objects`,
+/// rewind `schema_migrations`, and set `PRAGMA user_version = target_version`.
+/// Future migrations (e.g., `0032.sql`+) are dropped automatically without
+/// updating hardcoded table lists.
+fn rewind_schema_to(store: &arma_store::Store, target_version: i64, keep_objects: &[(&str, &str)]) {
+    let conn = store.connection();
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    let objects: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+
+    let mut to_drop: Vec<(u8, String, String)> = objects
+        .into_iter()
+        .filter(|(kind, name)| {
+            !keep_objects
+                .iter()
+                .any(|(keep_kind, keep_name)| *keep_kind == kind && *keep_name == name)
+        })
+        .map(|(kind, name)| {
+            let order = match kind.as_str() {
+                "trigger" => 0,
+                "view" => 1,
+                "index" => 2,
+                "table" => 3,
+                _ => 4,
+            };
+            (order, kind, name)
+        })
+        .collect();
+    to_drop.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+
+    let mut sql = String::new();
+    for (_, kind, name) in to_drop {
+        let keyword = match kind.as_str() {
+            "trigger" => "TRIGGER",
+            "view" => "VIEW",
+            "index" => "INDEX",
+            "table" => "TABLE",
+            other => panic!("unexpected sqlite_schema type: {other}"),
+        };
+        let escaped = name.replace('"', "\"\"");
+        sql.push_str(&format!("DROP {keyword} IF EXISTS \"{escaped}\";\n"));
+    }
+    conn.execute_batch(&sql).unwrap();
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE version > ?1",
+        [target_version],
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", target_version)
+        .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+}
+
 #[test]
 fn backs_up_live_wal_state_and_restores_verified_artifacts() {
     let temp = tempfile::tempdir().unwrap();
@@ -95,39 +231,75 @@ fn migration_dry_run_leaves_supported_and_incompatible_sources_unchanged() {
     let root = temp.path().join("source");
     let dirs = StateDirs::with_root(&root).unwrap();
     let store = dirs.open_user().unwrap();
+    let latest = latest_schema_version(&store);
     let source = root.join("user");
     let db = source.join("state.sqlite3");
-    store
-        .connection()
-        .execute_batch(
-            "DROP TABLE convene_later_audits; DROP TABLE architecture_decisions; DROP TABLE team_runs; DROP TABLE orchestration_envelopes; DROP TABLE team_attempts; DROP TABLE IF EXISTS acceptance_invalidations; DROP TABLE IF EXISTS acceptance_revisions; DROP TABLE IF EXISTS schedule_flights; DROP TABLE IF EXISTS dispatch_reservations; DROP TABLE IF EXISTS schedule_nodes; DROP TABLE IF EXISTS schedule_pools; DROP TABLE IF EXISTS task_plans; DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies; DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions; DROP TABLE quota_settlements; DROP TABLE quota_holds; DROP TABLE quota_budget_limits; DROP TABLE quota_budgets; DROP TABLE quota_capacity; DROP TABLE quota_buckets; DROP INDEX reservation_journal_by_id; DROP TABLE provider_smoke_claims; DROP TABLE provider_turns; DROP TABLE artifact_retention; DROP TABLE artifact_tombstones; DROP TABLE task_checkpoints;
-         DELETE FROM schema_migrations WHERE version >= 8;
-         PRAGMA user_version = 7;",
-        )
-        .unwrap();
+    rewind_schema_to(&store, 7, SCHEMA_V7_OBJECTS);
     drop(store);
     let before = fs::read(&db).unwrap();
     let dry_run = succeed("migrate", &[Path::new("--dry-run"), &source]);
-    assert!(dry_run.contains("schema 7 to 31"));
+    assert!(
+        dry_run.contains(&format!("schema 7 to {latest}")),
+        "unexpected dry-run output: {dry_run}"
+    );
     assert_eq!(fs::read(&db).unwrap(), before);
 
+    let future_version = latest + 68;
     let store = dirs.open_user().unwrap();
     store
         .connection()
-        .execute_batch("PRAGMA user_version = 99")
+        .execute_batch(&format!("PRAGMA user_version = {future_version}"))
         .unwrap();
     drop(store);
     let before = fs::read(&db).unwrap();
     let result = run("migrate", &[Path::new("--dry-run"), &source]);
     assert!(!result.status.success());
-    assert!(
-        String::from_utf8_lossy(&result.stderr).contains("unsupported state schema version 99")
-    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains(&format!(
+        "unsupported state schema version {future_version}"
+    )));
     assert_eq!(fs::read(&db).unwrap(), before);
     assert!(
         !run("backup", &[&source, &temp.path().join("rejected")])
             .status
             .success()
+    );
+}
+
+#[test]
+fn rewind_schema_drops_unknown_future_migration_objects() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("source");
+    let dirs = StateDirs::with_root(&root).unwrap();
+    let store = dirs.open_user().unwrap();
+    let latest = latest_schema_version(&store);
+    // Simulate future Migration 0032+ table, index, view, and trigger.
+    store
+        .connection()
+        .execute_batch(
+            "CREATE TABLE simulated_future_0032 (id INTEGER PRIMARY KEY, payload TEXT);
+             CREATE INDEX simulated_future_0032_idx ON simulated_future_0032 (payload);
+             CREATE VIEW simulated_future_0032_view AS SELECT id FROM simulated_future_0032;
+             CREATE TRIGGER simulated_future_0032_trg
+               AFTER INSERT ON simulated_future_0032
+               BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    rewind_schema_to(&store, 7, SCHEMA_V7_OBJECTS);
+    let remaining_future: i64 = store
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'simulated_future_0032%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining_future, 0);
+    drop(store);
+
+    let dry_run = succeed("migrate", &[Path::new("--dry-run"), &root.join("user")]);
+    assert!(
+        dry_run.contains(&format!("schema 7 to {latest}")),
+        "unexpected dry-run output: {dry_run}"
     );
 }
 
@@ -157,14 +329,11 @@ fn verifies_and_restores_backups_from_before_smoke_claims() {
     let backup = temp.path().join("backup");
     let dirs = StateDirs::with_root(&root).unwrap();
     let store = dirs.open_user().unwrap();
-    store
-        .connection()
-        .execute_batch(
-            "DROP TABLE convene_later_audits; DROP TABLE architecture_decisions; DROP TABLE team_runs; DROP TABLE orchestration_envelopes; DROP TABLE team_attempts; DROP TABLE IF EXISTS acceptance_invalidations; DROP TABLE IF EXISTS acceptance_revisions; DROP TABLE IF EXISTS schedule_flights; DROP TABLE IF EXISTS dispatch_reservations; DROP TABLE IF EXISTS schedule_nodes; DROP TABLE IF EXISTS schedule_pools; DROP TABLE IF EXISTS task_plans; DROP TABLE search_retrieval_metadata; DROP TABLE memory_revisions; DROP TABLE search_documents; DROP TABLE search_collections; DROP TABLE quota_premium_reserves; DROP TABLE quota_rate_schedules; DROP TABLE quota_rate_policies; DROP TABLE quota_throttles; DROP TABLE quota_provider_revisions; DROP TABLE quota_settlements; DROP TABLE quota_holds; DROP TABLE quota_budget_limits; DROP TABLE quota_budgets; DROP TABLE quota_capacity; DROP TABLE quota_buckets; DROP INDEX reservation_journal_by_id; DROP TABLE provider_smoke_claims;
-         DELETE FROM schema_migrations WHERE version >= 11;
-         PRAGMA user_version = 10;",
-        )
-        .unwrap();
+    let latest = latest_schema_version(&store);
+    let mut keep_v10 = Vec::with_capacity(SCHEMA_V7_OBJECTS.len() + SCHEMA_V8_TO_V10_OBJECTS.len());
+    keep_v10.extend_from_slice(SCHEMA_V7_OBJECTS);
+    keep_v10.extend_from_slice(SCHEMA_V8_TO_V10_OBJECTS);
+    rewind_schema_to(&store, 10, &keep_v10);
     drop(store);
 
     succeed("backup", &[&root.join("user"), &backup]);
@@ -178,9 +347,6 @@ fn verifies_and_restores_backups_from_before_smoke_claims() {
         .unwrap()
         .open_user()
         .unwrap();
-    let version: i64 = restored
-        .connection()
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 31);
+    let version = latest_schema_version(&restored);
+    assert_eq!(version, latest);
 }

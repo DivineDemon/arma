@@ -389,6 +389,8 @@ pub enum TaskReportError {
     EmptyEvidence(String),
     #[error("proof {0} has a blank observed revision")]
     BlankObservedRevision(String),
+    #[error("failed to serialize canonical task report evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 /// SHA-256 of one executed proof.
@@ -397,7 +399,7 @@ pub enum TaskReportError {
 /// exit does not verify against the previous digest.
 pub fn bind_report_proof(input: &ReportProofBind) -> Result<Sha256Digest, TaskReportError> {
     let canon = proof_canon(input)?;
-    Ok(digest_canon(&canon))
+    digest_canon(&canon)
 }
 
 /// Judge the final report from `request` again.
@@ -1204,7 +1206,7 @@ fn required_text(value: &str) -> Option<String> {
     }
 }
 
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("report canon serializes");
-    content_sha256(&bytes)
+fn digest_canon(canon: &impl Serialize) -> Result<Sha256Digest, TaskReportError> {
+    crate::canon::canonical_sha256(canon)
+        .map_err(|error| TaskReportError::CanonicalSerialization(error.to_string()))
 }

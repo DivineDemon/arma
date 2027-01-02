@@ -28,49 +28,14 @@
 //! [`crate::DecisionRecord`]. The record has no field for private reasoning.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
 use crate::{
-    AgentId, Alternative, AlternativeId, CounterevidenceId, DecisionEvidenceId, DecisionId,
-    Dissent, DissentId, SchemaVersion, Stake, StakeId, StakeReversibility,
+    AgentId, Alternative, AlternativeId, CounterevidenceId, DebateClaimId, DecisionEvidenceId,
+    DecisionId, Dissent, DissentId, SchemaVersion, Stake, StakeId, StakeReversibility,
 };
-
-macro_rules! debate_id {
-    ($($name:ident),+ $(,)?) => {
-        $(
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-            #[serde(transparent)]
-            pub struct $name(Uuid);
-
-            impl $name {
-                pub fn generate() -> Self {
-                    Self(Uuid::new_v4())
-                }
-            }
-
-            impl fmt::Display for $name {
-                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    self.0.fmt(formatter)
-                }
-            }
-
-            impl FromStr for $name {
-                type Err = uuid::Error;
-
-                fn from_str(value: &str) -> Result<Self, Self::Err> {
-                    value.parse().map(Self)
-                }
-            }
-        )+
-    };
-}
-
-debate_id!(DebateClaimId);
 
 /// Inclusive caps for the whole debate, including earlier rounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -965,11 +930,7 @@ fn material_changes(round: &DebateRound, corpus: &BTreeSet<String>) -> Vec<Mater
 }
 
 fn normalize_statement(statement: &str) -> String {
-    statement
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+    crate::canon::normalize_statement_ascii(statement)
 }
 
 fn blank(value: &str) -> bool {

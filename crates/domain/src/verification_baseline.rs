@@ -23,39 +23,11 @@
 //! drives are [`crate::judge_acceptance`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use uuid::Uuid;
 
-use crate::{AcceptanceCriterionId, RootTaskId, SchemaVersion};
-
-/// One known issue named in a baseline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct KnownIssueId(Uuid);
-
-impl KnownIssueId {
-    pub fn generate() -> Self {
-        Self(Uuid::new_v4())
-    }
-}
-
-impl fmt::Display for KnownIssueId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for KnownIssueId {
-    type Err = uuid::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        value.parse().map(Self)
-    }
-}
+use crate::{AcceptanceCriterionId, KnownIssueId, RootTaskId, SchemaVersion};
 
 /// An environment fact observed before edits. Name and value are trimmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

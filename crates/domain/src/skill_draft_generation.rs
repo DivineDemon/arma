@@ -71,7 +71,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{MemoryScope, SchemaVersion, Sha256Digest, UtcTimestamp, content_sha256};
+use crate::{MemoryScope, SchemaVersion, Sha256Digest, UtcTimestamp};
 
 /// Maximum number of sections in a validated skill version or draft.
 /// Generated candidates include the current sections plus one section per
@@ -454,6 +454,8 @@ pub enum SkillDraftGenerationError {
     CandidateContentMismatch { field: String },
     #[error("count overflows u32")]
     CountOverflow,
+    #[error("failed to serialize canonical skill draft evidence: {0}")]
+    CanonicalSerialization(String),
 }
 
 fn blank(value: &str) -> bool {
@@ -885,10 +887,7 @@ fn build_draft(
 }
 
 fn normalize_text(text: &str) -> String {
-    text.split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::canon::normalize_text(text)
 }
 
 fn normalize_parts(parts: &[&str]) -> String {
@@ -980,9 +979,9 @@ struct AcceptanceCanon<'a> {
     golden_behavior_digest: Sha256Digest,
 }
 
-fn digest_canon(canon: &impl Serialize) -> Sha256Digest {
-    let bytes = serde_json::to_vec(canon).expect("skill draft evidence canon serializes");
-    content_sha256(&bytes)
+fn digest_canon(canon: &impl Serialize) -> Result<Sha256Digest, SkillDraftGenerationError> {
+    crate::canon::canonical_sha256(canon)
+        .map_err(|error| SkillDraftGenerationError::CanonicalSerialization(error.to_string()))
 }
 
 /// Statically analyze a candidate draft.
@@ -1061,7 +1060,7 @@ pub fn analyze_skill_draft(
         instructions: &draft.instructions,
         sections: &draft.sections,
     };
-    let digest = digest_canon(&canon);
+    let digest = digest_canon(&canon)?;
     Ok(SkillStaticAnalysisReport {
         candidate_version_id: draft.candidate_version_id.clone(),
         skill_id: draft.skill_id.clone(),
@@ -1140,7 +1139,7 @@ pub fn check_skill_draft_isolation(
         granted_capabilities: &granted_capabilities,
         required_capabilities: &required_capabilities,
     };
-    let digest = digest_canon(&canon);
+    let digest = digest_canon(&canon)?;
     Ok(SkillIsolationReport {
         sandbox_id: sandbox.sandbox_id.clone(),
         execution_target: draft.execution_target,
@@ -1195,7 +1194,7 @@ pub fn compare_skill_golden_behavior(
         candidate_version_id: &candidate.candidate_version_id,
         results: &results,
     };
-    let digest = digest_canon(&canon);
+    let digest = digest_canon(&canon)?;
     Ok(SkillGoldenBehaviorReport { results, digest })
 }
 
@@ -1205,7 +1204,7 @@ fn build_evidence(
     static_analysis: &SkillStaticAnalysisReport,
     isolation: &SkillIsolationReport,
     golden_behavior: &SkillGoldenBehaviorReport,
-) -> SkillDraftAcceptanceEvidence {
+) -> Result<SkillDraftAcceptanceEvidence, SkillDraftGenerationError> {
     let canon = AcceptanceCanon {
         current_version_id: &current.version_id,
         accepted_version_id: &draft.candidate_version_id,
@@ -1213,14 +1212,14 @@ fn build_evidence(
         isolation_digest: isolation.digest,
         golden_behavior_digest: golden_behavior.digest,
     };
-    SkillDraftAcceptanceEvidence {
+    Ok(SkillDraftAcceptanceEvidence {
         current_version_id: current.version_id.clone(),
         accepted_version_id: draft.candidate_version_id.clone(),
         static_analysis_digest: static_analysis.digest,
         isolation_digest: isolation.digest,
         golden_behavior_digest: golden_behavior.digest,
-        acceptance_digest: digest_canon(&canon),
-    }
+        acceptance_digest: digest_canon(&canon)?,
+    })
 }
 
 fn evaluate_stages(
@@ -1240,7 +1239,7 @@ fn evaluate_stages(
         &static_analysis,
         &isolation,
         &golden_behavior,
-    );
+    )?;
     let accepted = AcceptedSkillVersion {
         current_version_id: current.version_id.clone(),
         accepted_version_id: draft.candidate_version_id.clone(),

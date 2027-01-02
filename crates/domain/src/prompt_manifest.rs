@@ -6,10 +6,8 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-
 use crate::{ArtifactRef, InstructionLayer, ModelRoute, Provenance, SchemaVersion, Sha256Digest};
+use serde::{Deserialize, Serialize};
 
 /// Tokenizer identity for a sealed prompt. Prefer a registry [`crate::TokenizerKey`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,7 +134,7 @@ impl PromptManifest {
 
 /// SHA-256 of the known serialized payload used for counting and dispatch.
 pub fn digest_payload(payload: &[u8]) -> Sha256Digest {
-    Sha256Digest(Sha256::digest(payload).into())
+    crate::canon::sha256_bytes(payload)
 }
 
 /// Content-addressed artifact reference for a known component slice.

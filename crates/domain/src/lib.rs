@@ -1,13 +1,18 @@
 //! Canonical identifiers, state machines, and event and command contracts.
 
+mod canon;
 mod identity;
 
 pub use identity::{
-    AcceptanceCriterionId, AdjudicationId, AgentId, AgentMessageId, AttemptId, BillingAccountId,
-    ClaimId, ClaimVersionId, CommandId, ConflictId, CorrelationId, CredentialRefId, DecisionId,
-    EvaluationCaseId, EventId, IdempotencyKey, LeaseId, MemoryId, ProjectId, ProviderAccountId,
-    QuotaBudgetId, ReservationId, RootTaskId, SchemaVersion, SessionId, StrategyNodeId, ToolCallId,
-    TranscriptEntryId, UtcTimestamp, VerificationId, WorkUnitId,
+    AcceptanceCriterionId, AdjudicationId, AgentId, AgentMessageId, AlternativeId, AttemptId,
+    BillingAccountId, ChallengeId, ClaimId, ClaimVersionId, CommandId, ConfidenceClaimId,
+    ConflictId, ConflictOfInterestId, ConveneLaterId, CorrelationId, CounterevidenceId,
+    CredentialRefId, DebateClaimId, DecisionEvidenceId, DecisionId, DissentId, EvaluationCaseId,
+    EvaluationCriterionId, EventId, ExaminedClaimId, FalsifierId, IdempotencyKey, KnownIssueId,
+    LeaseId, MemoryId, ProjectId, ProviderAccountId, QuotaBudgetId, ResearchCitationId,
+    ReservationId, RootTaskId, RouteId, SchemaVersion, SessionId, StakeId, StrategyNodeId,
+    ToolCallId, TranscriptEntryId, UncertaintyId, UnresolvedRiskId, UtcTimestamp, VerificationId,
+    WorkUnitId,
 };
 
 mod task;
@@ -170,9 +175,9 @@ pub use chair_synthesis::{
 };
 pub use convene_later::{
     AffectedReason, AffectedTask, CheckOutcome, ConveneLaterDisposition, ConveneLaterError,
-    ConveneLaterId, ConveneLaterReport, ConveneLaterRound, DecisionChallenge, FreshReview,
-    ReproducedCheck, RetrievedEvidenceCanon, TaskCandidate, assess_convene_later,
-    hash_retrieved_evidence, retrieved_evidence,
+    ConveneLaterReport, ConveneLaterRound, DecisionChallenge, FreshReview, ReproducedCheck,
+    RetrievedEvidenceCanon, TaskCandidate, assess_convene_later, hash_retrieved_evidence,
+    retrieved_evidence,
 };
 pub use council::{
     CouncilConfig, CouncilDisposition, CouncilGrounds, CouncilMandate, CouncilMember, CouncilPlan,
@@ -184,30 +189,28 @@ pub use council_output::{
     CouncilOutputReport, ProposedWrite, WriteKind, assess_council_output,
 };
 pub use cross_examination::{
-    Challenge, ChallengeId, ChallengeKind, Contradiction, Counterevidence, CounterevidenceId,
-    CrossExamExcerpt, CrossExamSource, CrossExaminationBudget, CrossExaminationError,
-    CrossExaminationReport, CrossExaminationRound, ExaminedClaim, ExaminedClaimId,
-    RetainedObjection, RetrievedSource, RouteId, RouteSubject, RoutedPacket, SupportDisposition,
-    SupportRejection, SupportSubject, UnresolvedRisk, UnresolvedRiskId, assess_cross_examination,
+    Challenge, ChallengeKind, Contradiction, Counterevidence, CrossExamExcerpt, CrossExamSource,
+    CrossExaminationBudget, CrossExaminationError, CrossExaminationReport, CrossExaminationRound,
+    ExaminedClaim, RetainedObjection, RetrievedSource, RouteSubject, RoutedPacket,
+    SupportDisposition, SupportRejection, SupportSubject, UnresolvedRisk, assess_cross_examination,
 };
 pub use debate_stop::{
-    CapStatus, DebateBudget, DebateClaim, DebateClaimId, DebateDisposition, DebateEvidence,
-    DebateRound, DebateSpend, DebateStop, DebateStopError, DebateStopReport, DebateVote,
-    DisagreementReport, DisconfirmingEvidence, MaterialChange, PriorStop, RecordedVote,
-    SettlementClaim, StopReason, assess_debate_stop,
+    CapStatus, DebateBudget, DebateClaim, DebateDisposition, DebateEvidence, DebateRound,
+    DebateSpend, DebateStop, DebateStopError, DebateStopReport, DebateVote, DisagreementReport,
+    DisconfirmingEvidence, MaterialChange, PriorStop, RecordedVote, SettlementClaim, StopReason,
+    assess_debate_stop,
 };
 pub use decision::{
-    AdmissibleEvidenceClass, Alternative, AlternativeId, ConflictOfInterest, ConflictOfInterestId,
-    CriterionDimension, DecisionEvidence, DecisionEvidenceId, DecisionIntake, DecisionIntakeError,
-    DecisionRequest, DecisionScope, Dissent, DissentId, EvaluationCriterion, EvaluationCriterionId,
-    EvidenceKind, Falsifier, FalsifierId, FalsifierTarget, Materiality, Stake, StakeId, StakeKind,
-    StakeReversibility, Uncertainty, UncertaintyId, ValidatedDecision,
+    AdmissibleEvidenceClass, Alternative, ConflictOfInterest, CriterionDimension, DecisionEvidence,
+    DecisionIntake, DecisionIntakeError, DecisionRequest, DecisionScope, Dissent,
+    EvaluationCriterion, EvidenceKind, Falsifier, FalsifierTarget, Materiality, Stake, StakeKind,
+    StakeReversibility, Uncertainty, ValidatedDecision,
 };
 pub use evidence_grade::{
-    AlternativeRanking, ConfidenceClaim, ConfidenceClaimId, EVIDENCE_SCORE_SCALE,
-    EvidenceGradeError, EvidenceGradeReport, EvidenceGradeRound, EvidenceQualityTier,
-    GradedConfidence, GradedEvidence, MATRIX_AXES, MatrixAxis, MatrixCell, MatrixCellInput,
-    assess_comparison_matrix, assess_evidence_grades,
+    AlternativeRanking, ConfidenceClaim, EVIDENCE_SCORE_SCALE, EvidenceGradeError,
+    EvidenceGradeReport, EvidenceGradeRound, EvidenceQualityTier, GradedConfidence, GradedEvidence,
+    MATRIX_AXES, MatrixAxis, MatrixCell, MatrixCellInput, assess_comparison_matrix,
+    assess_evidence_grades,
 };
 pub use proposal_round::{
     AllowlistCanon, AllowlistSourceCanon, AllowlistedSource, AmbientInjection,
@@ -219,8 +222,8 @@ pub use proposal_round::{
     assess_proposal_round, hash_allowlist, hash_brief, shared_criteria,
 };
 pub use research::{
-    ResearchAccessCanon, ResearchArtifactCanon, ResearchCitation, ResearchCitationId,
-    ResearchConflict, ResearchDisposition, ResearchError, ResearchEvidenceCanon, ResearchExcerpt,
+    ResearchAccessCanon, ResearchArtifactCanon, ResearchCitation, ResearchConflict,
+    ResearchDisposition, ResearchError, ResearchEvidenceCanon, ResearchExcerpt,
     ResearchExcerptCanon, ResearchObservation, ResearchReport, SourceAccess, UncertaintyCause,
     assess_research, hash_claim, hash_evidence,
 };
@@ -235,8 +238,8 @@ pub use verification_acceptance::{
 pub use verification_baseline::{
     AcceptanceCheck, AcceptanceJudgment, AcceptanceStatus, BaselineCapture, BaselineCompletion,
     BaselineConstraint, BaselineError, BaselineRepairReport, CheckClassification, CheckComparison,
-    KnownIssue, KnownIssueId, ObservedCheck, ObservedOutcome, RecheckStatus, RegressionBind,
-    RegressionBinding, RegressionKind, RegressionRecheck, RepairObservation, VerificationBaseline,
+    KnownIssue, ObservedCheck, ObservedOutcome, RecheckStatus, RegressionBind, RegressionBinding,
+    RegressionKind, RegressionRecheck, RepairObservation, VerificationBaseline,
     capture_verification_baseline, judge_baseline_repair,
 };
 pub use verification_coverage::{

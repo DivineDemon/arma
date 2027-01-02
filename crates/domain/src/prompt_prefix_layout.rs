@@ -285,11 +285,7 @@ struct RenderedLayout {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = content_sha256(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest.0 {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
+    crate::canon::hex_encode(&digest.0)
 }
 
 fn precedence_rank(precedence: InstructionPrecedence) -> u8 {
