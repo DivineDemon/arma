@@ -29,6 +29,10 @@ pub struct RepositoryManifest {
     pub symlinks: BTreeSet<PathBuf>,
     /// Submodule gitlinks, keyed by path and valued by the pinned commit.
     pub submodules: BTreeMap<PathBuf, String>,
+    /// Protected or excluded files (e.g. `.env`, `.pem`, `.db`). Recorded as
+    /// paths only; their contents are never opened or hashed.
+    #[serde(default)]
+    pub excluded_files: BTreeSet<PathBuf>,
 }
 
 impl Repository<'_> {
@@ -89,6 +93,7 @@ impl Repository<'_> {
             commands: BTreeSet::new(),
             symlinks: BTreeSet::new(),
             submodules: BTreeMap::new(),
+            excluded_files: BTreeSet::new(),
         };
         let mut remaining = 128 * 1024 * 1024;
         let paths: BTreeSet<_> = paths
@@ -120,6 +125,10 @@ impl Repository<'_> {
             }
             let file = match self.root.open_read(path, policy, subject) {
                 Ok(file) => file,
+                Err(PathError::Excluded) => {
+                    manifest.excluded_files.insert(path.to_path_buf());
+                    continue;
+                }
                 Err(PathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };

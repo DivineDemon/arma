@@ -181,17 +181,22 @@ fn snapshot_fingerprints_dirty_content_and_preserves_the_index_and_worktree() {
     fs::remove_file(path.join("tracked")).unwrap();
     snapshot(Cleanliness::PreserveDirty).unwrap();
 
-    // Staged and unstaged changes to protected files must stay out of evidence.
-    fs::write(path.join(".env"), b"synthetic staged credential").unwrap();
+    // Staged and unstaged changes to protected files must succeed without crashing
+    // and must keep every secret byte out of evidence diffs.
+    fs::write(path.join(".env"), b"SECRET=synthetic_staged_credential").unwrap();
     git(path, &["add", ".env"]);
-    fs::write(path.join(".env"), b"synthetic unstaged credential").unwrap();
-    assert!(matches!(
-        snapshot(Cleanliness::PreserveDirty),
-        Err(GitError::Path(arma_runtime::paths::PathError::Excluded))
-    ));
+    fs::write(path.join(".env"), b"SECRET=synthetic_unstaged_credential").unwrap();
+    let with_secret = snapshot(Cleanliness::PreserveDirty).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&with_secret.staged_diff).contains("synthetic_staged_credential")
+    );
+    assert!(
+        !String::from_utf8_lossy(&with_secret.unstaged_diff)
+            .contains("synthetic_unstaged_credential")
+    );
     assert_eq!(
         fs::read(path.join(".env")).unwrap(),
-        b"synthetic unstaged credential"
+        b"SECRET=synthetic_unstaged_credential"
     );
 
     git(path, &["update-index", "--assume-unchanged", "tracked"]);
@@ -510,25 +515,112 @@ fn lfs_pointer_files_are_hashed_as_ordinary_tracked_files() {
 }
 
 #[test]
-fn secret_like_files_are_denied_without_reading_their_contents() {
+fn secret_like_files_are_excluded_without_crashing_or_leaking_contents() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     git_init(path);
-    fs::write(path.join(".env"), b"SECRET=synthetic\n").unwrap();
-    fs::write(path.join("data.db"), b"\0\0\0binary\0").unwrap();
-    fs::write(path.join("server.pem"), b"-----BEGIN-----\n").unwrap();
-    git(path, &["add", ".env", "data.db", "server.pem"]);
+    fs::write(path.join(".env"), b"SECRET=synthetic_env_token\n").unwrap();
+    fs::write(path.join("data.db"), b"\0\0\0synthetic_db_secret\0").unwrap();
+    fs::write(
+        path.join("server.pem"),
+        b"-----BEGIN synthetic_pem_secret-----\n",
+    )
+    .unwrap();
+    fs::write(path.join("public.txt"), b"hello world\n").unwrap();
+    git(
+        path,
+        &["add", ".env", "data.db", "server.pem", "public.txt"],
+    );
     git_commit(path);
+    // Also add an untracked secret file and a dirty unstaged edit to `.env`.
+    fs::write(path.join(".env.local"), b"SECRET=untracked_secret\n").unwrap();
+    fs::write(path.join(".env"), b"SECRET=dirty_env_secret\n").unwrap();
 
     let (root, policy, subject, project, cancel) = git_root_setup(path);
     let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
-    let error = repo
-        .onboard(&project, &policy, subject, &cancel)
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        GitError::Path(arma_runtime::paths::PathError::Excluded)
-    ));
+    let snap = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .unwrap();
+    let combined_diffs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&snap.staged_diff),
+        String::from_utf8_lossy(&snap.unstaged_diff)
+    );
+    for secret in [
+        "synthetic_env_token",
+        "synthetic_db_secret",
+        "synthetic_pem_secret",
+        "untracked_secret",
+        "dirty_env_secret",
+    ] {
+        assert!(
+            !combined_diffs.contains(secret),
+            "secret leaked into git diff: {secret}"
+        );
+    }
+
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    assert!(manifest.files.contains_key(Path::new("public.txt")));
+    for excluded in [".env", "data.db", "server.pem", ".env.local"] {
+        assert!(
+            !manifest.files.contains_key(Path::new(excluded)),
+            "secret file {excluded} must not be hashed into manifest.files"
+        );
+        assert!(
+            manifest.excluded_files.contains(Path::new(excluded)),
+            "secret file {excluded} must be recorded in manifest.excluded_files"
+        );
+    }
+}
+
+#[test]
+fn standard_git_lfs_filter_config_succeeds_without_running_lfs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    fs::write(
+        path.join(".gitattributes"),
+        "*.png filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nsize 12\n";
+    fs::write(path.join("asset.png"), pointer).unwrap();
+    git(path, &["add", ".gitattributes", "asset.png"]);
+    git_commit(path);
+    // Configure standard Git LFS filter entries after committing the pointer
+    // fixture (the test host may not have `git-lfs` installed).
+    git(path, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+    git(
+        path,
+        &["config", "filter.lfs.smudge", "git-lfs smudge -- %f"],
+    );
+    git(
+        path,
+        &["config", "filter.lfs.process", "git-lfs filter-process"],
+    );
+    git(path, &["config", "filter.lfs.required", "true"]);
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let snap = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::RequireClean,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .unwrap();
+    assert!(snap.is_clean());
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    assert_eq!(
+        manifest.files[Path::new("asset.png")],
+        arma_domain::digest_payload(pointer)
+    );
 }
 
 #[test]
@@ -690,25 +782,62 @@ fn oversized_stdout_is_truncated_and_rejected() {
 }
 
 #[test]
-fn unsafe_git_config_keys_are_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path();
-    git_init(path);
-    git(path, &["config", "merge.evil.driver", "/bin/sh"]);
-    git(path, &["config", "core.sshCommand", "echo pwned"]);
-    git(path, &["config", "credential.helper", "echo pwned"]);
-    let (root, policy, subject, _project, cancel) = git_root_setup(path);
-    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
-    let error = repo
-        .snapshot(
-            arma_runtime::git::Cleanliness::PreserveDirty,
-            &policy,
-            subject,
-            &cancel,
-        )
-        .err()
-        .expect("expected an error");
-    assert!(matches!(error, GitError::Unsupported));
+fn unsafe_git_config_keys_are_each_rejected_and_merge_driver_never_executes() {
+    let cases = [
+        ("merge.evil.driver", "/bin/sh -c 'touch SENTINEL'"),
+        ("merge.MixedCase.driver", "/bin/sh -c 'touch SENTINEL'"),
+        ("core.sshCommand", "/bin/sh -c 'touch SENTINEL'"),
+        ("core.askPass", "/bin/sh -c 'touch SENTINEL'"),
+        ("credential.helper", "/bin/sh -c 'touch SENTINEL'"),
+        (
+            "credential.https://example.com.helper",
+            "/bin/sh -c 'touch SENTINEL'",
+        ),
+        ("core.alternateRefsCommand", "/bin/sh -c 'touch SENTINEL'"),
+        ("core.gitProxy", "/bin/sh -c 'touch SENTINEL'"),
+        ("uploadpack.packObjectsHook", "/bin/sh -c 'touch SENTINEL'"),
+        ("core.symlinks", "true"),
+        ("core.fsmonitor", "/bin/sh -c 'touch SENTINEL'"),
+        ("core.hooksPath", "/tmp/evil-hooks"),
+        ("diff.external", "/bin/sh -c 'touch SENTINEL'"),
+        ("diff.evil.textconv", "/bin/sh -c 'touch SENTINEL'"),
+        ("filter.lfs.clean", "/bin/sh -c 'touch SENTINEL'"),
+        ("filter.lfs.clean", "git-lfs clean -- %f; touch SENTINEL"),
+        ("filter.evil.clean", "cat"),
+    ];
+
+    for (key, raw_value) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let sentinel = path.join("pwned-sentinel");
+        let value = raw_value.replace("SENTINEL", &sentinel.to_string_lossy());
+        git_init(path);
+        fs::write(path.join(".gitattributes"), "*.txt merge=evil\n").unwrap();
+        fs::write(path.join("notes.txt"), b"hello\n").unwrap();
+        git(path, &["add", ".gitattributes", "notes.txt"]);
+        git_commit(path);
+        git(path, &["config", key, &value]);
+
+        let (root, policy, subject, _project, cancel) = git_root_setup(path);
+        let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+        let error = repo
+            .snapshot(
+                arma_runtime::git::Cleanliness::PreserveDirty,
+                &policy,
+                subject,
+                &cancel,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("expected key `{key}` = `{value}` to be rejected"));
+        assert!(
+            matches!(error, GitError::Unsupported),
+            "expected GitError::Unsupported for `{key}` = `{value}`, got {error:?}"
+        );
+        assert!(
+            !sentinel.exists(),
+            "malicious config `{key}` executed sentinel!"
+        );
+    }
 }
 
 #[test]

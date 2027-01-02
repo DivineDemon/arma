@@ -124,17 +124,18 @@ impl Allocator<'_, '_> {
             )
         };
         let base = worktree.base.as_str();
-        let code = repo
-            .command(
-                ["merge-base", "--is-ancestor", base, &head],
-                cancel,
-                &repo.limits,
-            )?
-            .1;
+        let (_, stderr, code) = repo.command_raw(
+            ["merge-base", "--is-ancestor", base, &head],
+            cancel,
+            &repo.limits,
+        )?;
         match code {
             0 => {}
             1 => return Err(ResultError::Diverged),
-            code => return Err(GitError::command_failure(&repo.git, code, "").into()),
+            code => {
+                let stderr = String::from_utf8_lossy(&stderr);
+                return Err(GitError::command_failure(&repo.git, code, &stderr).into());
+            }
         }
         let range = format!("{base}..{head}");
         let (commits, _) = repo.command(

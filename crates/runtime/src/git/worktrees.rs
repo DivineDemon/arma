@@ -394,7 +394,7 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
     }
 
     fn ref_tip(&self, reference: &str, cancel: &Cancellation) -> Result<Option<Vec<u8>>, GitError> {
-        let (tip, code) = self.repository.command(
+        let (tip, stderr, code) = self.repository.command_raw(
             ["rev-parse", "--verify", "--quiet", reference],
             cancel,
             &self.repository.limits,
@@ -404,7 +404,14 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
                 tip.strip_suffix(b"\n").ok_or(GitError::Output)?.into(),
             )),
             (tip, 1) if tip.is_empty() => Ok(None),
-            (_, code) => Err(GitError::command_failure(&self.repository.git, code, "")),
+            (_, code) => {
+                let stderr = String::from_utf8_lossy(&stderr);
+                Err(GitError::command_failure(
+                    &self.repository.git,
+                    code,
+                    &stderr,
+                ))
+            }
         }
     }
 }

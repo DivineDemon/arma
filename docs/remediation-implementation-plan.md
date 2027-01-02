@@ -103,7 +103,7 @@ flowchart TD
 ## Progress Tracker
 
 > [!NOTE]
-> **Progress:** **45 / 165** atomic todos completed on `main` (**Sprint S0 `10/10` Done**).
+> **Progress:** **47 / 165** atomic todos completed on `main` (**Sprint S0 `10/10` Done**).
 > - **Phase 0 (`0.1–0.15`)**: **Done (15/15)** — `6fb2218`..`7a740ea`.
 > - **Phase 1 (`1.1–1.15`)**: **Done (15/15)** — `962d562`..`b6b6866` *(audit regressions tracked in Sprint S0)*.
 > - **Phase 2A (`2.1–2.4`)**: **Done (4/4)** — `e2c11d2`..`bf019d6` *(audit regressions tracked in Sprint S0)*.

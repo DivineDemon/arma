@@ -4,7 +4,8 @@
 //! during observation.
 
 use std::{
-    ffi::OsStr,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
@@ -234,7 +235,7 @@ impl<'a> Repository<'a> {
         // Symlink and submodule gitlink entries are recorded from the index
         // without opening or following them.
         let index_entries = parse_index(&index)?;
-        let (head, code) = self.command(
+        let (head, head_err, code) = self.command_raw(
             ["rev-parse", "--verify", "--quiet", "HEAD"],
             cancellation,
             &limits,
@@ -252,7 +253,10 @@ impl<'a> Repository<'a> {
                 Some(id.to_owned())
             }
             1 if head.is_empty() => None,
-            _ => return Err(GitError::command_failure(&self.git, code, "")),
+            _ => {
+                let stderr = String::from_utf8_lossy(&head_err);
+                return Err(GitError::command_failure(&self.git, code, &stderr));
+            }
         };
         let (status, _) = self.command(
             [
@@ -271,7 +275,10 @@ impl<'a> Repository<'a> {
         }
 
         // Git reads tracked content directly. Apply exclusions before asking
-        // it for either staged or unstaged patch bytes.
+        // it for either staged or unstaged patch bytes. Protected/excluded
+        // paths (`.env`, `.pem`, `.db`, custom exclusions) are skipped from
+        // diffs and untracked hashing without crashing or leaking secret bytes.
+        let mut excluded_dirty = BTreeSet::new();
         for record in status
             .split(|byte| *byte == 0)
             .filter(|row| !row.is_empty())
@@ -296,13 +303,27 @@ impl<'a> Repository<'a> {
             // contract. A deleted path can still contribute an index diff.
             match self.root.open_read(path, policy, subject) {
                 Ok(_) => {}
+                Err(PathError::Excluded) => {
+                    excluded_dirty.insert(path.to_path_buf());
+                }
                 Err(PathError::Io(error))
                     if record[..2].contains(&b'D') && error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         }
 
-        let mut diff = vec![
+        let mut exclude_args: Vec<OsString> = Vec::new();
+        if !excluded_dirty.is_empty() {
+            exclude_args.push(OsString::from("--"));
+            exclude_args.push(OsString::from("."));
+            for path in &excluded_dirty {
+                let mut spec = OsString::from(":(exclude,literal)");
+                spec.push(path.as_os_str());
+                exclude_args.push(spec);
+            }
+        }
+
+        let mut unstaged_args: Vec<OsString> = [
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -313,10 +334,31 @@ impl<'a> Repository<'a> {
             "--ignore-submodules=dirty",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-        ];
-        let (unstaged_diff, _) = self.command(&diff, cancellation, &limits)?;
-        diff.push("--cached");
-        let (staged_diff, _) = self.command(&diff, cancellation, &limits)?;
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        unstaged_args.extend(exclude_args.iter().cloned());
+        let (unstaged_diff, _) = self.command(&unstaged_args, cancellation, &limits)?;
+
+        let mut staged_args: Vec<OsString> = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--binary",
+            "--full-index",
+            "--no-color",
+            "--ignore-submodules=dirty",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--cached",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        staged_args.extend(exclude_args);
+        let (staged_diff, _) = self.command(&staged_args, cancellation, &limits)?;
 
         let mut sha = Sha256::new();
         for bytes in [
@@ -334,6 +376,13 @@ impl<'a> Repository<'a> {
             if let Some(path) = record.strip_prefix(b"?? ") {
                 let path = Path::new(OsStr::from_bytes(path));
                 ensure_repo_relative(path)?;
+                if excluded_dirty.contains(path) {
+                    // Record the excluded untracked path marker without opening
+                    // or reading its bytes.
+                    field(&mut sha, path.as_os_str().as_encoded_bytes());
+                    field(&mut sha, b"arma-git-excluded".as_slice());
+                    continue;
+                }
                 if index_entries
                     .get(path)
                     .is_some_and(|entry| !matches!(entry, IndexEntry::File))
@@ -393,124 +442,238 @@ impl<'a> Repository<'a> {
             return Err(GitError::WrongRoot);
         }
 
-        let (keys, _) = self.command(
-            ["config", "--null", "--name-only", "--list", "--includes"],
+        let (entries, _) = self.command(
+            ["config", "--show-scope", "--null", "--list", "--includes"],
             cancellation,
             limits,
         )?;
         // Even read-only Git commands can invoke a clean filter while
         // comparing the worktree and index. Reject configured drivers and
-        // dangerous repository-local execution keys.
-        if keys.split(|byte| *byte == 0).any(|key| {
-            key.starts_with(b"filter.") || key == b"core.worktree" || is_unsafe_config_key(key)
-        }) {
-            return Err(GitError::Unsupported);
+        // dangerous repository-local execution keys (case-insensitively on
+        // section/variable names because `git config --list` lowercases them).
+        // Skip only `command` scope, which holds our own defense-in-depth `-c`
+        // overrides passed by `run_git_raw`.
+        let mut fields = entries.split(|byte| *byte == 0);
+        while let Some(scope) = fields.next() {
+            if scope.is_empty() {
+                continue;
+            }
+            let Some(entry) = fields.next() else {
+                return Err(GitError::Output);
+            };
+            if scope == b"command" {
+                continue;
+            }
+            let (key, value) = match entry.iter().position(|byte| *byte == b'\n') {
+                Some(idx) => (&entry[..idx], &entry[idx + 1..]),
+                None => (entry, b"".as_slice()),
+            };
+            if is_unsafe_config_entry(key, value) {
+                return Err(GitError::Unsupported);
+            }
         }
         Ok(())
     }
 
-    fn command(
+    pub(crate) fn command(
         &self,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         cancellation: &Cancellation,
         limits: &GitLimits,
     ) -> Result<(Vec<u8>, i32), GitError> {
-        // Materialize arguments once so the unborn-HEAD probe can be
-        // identified precisely before the vector is moved into the Command.
-        let args: Vec<std::ffi::OsString> = args
-            .into_iter()
-            .map(|arg| arg.as_ref().to_os_string())
-            .collect();
-        // Only `rev-parse --verify --quiet HEAD` against an unborn branch is
-        // allowed to surface exit 1 with empty stdout (an existing,
-        // commit-less repository). Any other command exiting 1 is a failure.
-        let unborn_head_probe = args.first().and_then(|arg| arg.to_str()) == Some("rev-parse")
-            && args.last().and_then(|arg| arg.to_str()) == Some("HEAD");
-        let mut command = Command::new(&self.git);
-        command
-            .args([
-                "--no-optional-locks",
-                "--no-pager",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "status.relativePaths=false",
-                "-c",
-                "diff.algorithm=myers",
-                "-c",
-                "diff.mnemonicPrefix=false",
-                "-c",
-                "submodule.recurse=false",
-                "-c",
-                "core.sparseCheckout=false",
-            ])
-            .args(args);
-        let evidence = subprocess::supervise_with_env(
-            command,
-            self.root.path(),
-            Limits {
-                timeout: limits.timeout,
-                stdout_bytes: limits.stdout_bytes,
-                stderr_bytes: limits.stderr_bytes,
-            },
-            cancellation,
-            &[
-                ("GIT_CONFIG_NOSYSTEM", "1"),
-                ("GIT_CONFIG_GLOBAL", "/dev/null"),
-                ("GIT_ALLOW_PROTOCOL", ""),
-                ("GIT_NO_LAZY_FETCH", "1"),
-                ("GIT_NO_REPLACE_OBJECTS", "1"),
-                ("GIT_TERMINAL_PROMPT", "0"),
-                ("GIT_LFS_SKIP_SMUDGE", "1"),
-                ("LC_ALL", "C"),
-            ]
-            .map(|(key, value)| (key, OsStr::new(value))),
-        )?;
-        match evidence.outcome {
-            Outcome::Exited => {}
-            Outcome::TimedOut => return Err(GitError::Timeout),
-            Outcome::Cancelled => {
-                return Err(GitError::command_failure(&self.git, -1, ""));
-            }
-        }
-        if evidence.stdout.truncated() {
-            return Err(GitError::TooLarge);
-        }
-        let code = evidence
-            .exit
-            .and_then(|exit| exit.code)
-            .ok_or_else(|| GitError::command_failure(&self.git, -1, ""))?;
-        // The unborn-HEAD rev-parse reports "not found" as exit 1 with empty
-        // stdout; that single observation is tolerated (the caller maps the
-        // empty head to `None`). Every other non-zero exit is a failure.
-        let unborn_head = unborn_head_probe && code == 1 && evidence.stdout.content().is_empty();
-        if code != 0 && !unborn_head {
-            let stderr = String::from_utf8_lossy(evidence.stderr.content()).into_owned();
+        let (stdout, stderr, code) = self.command_raw(args, cancellation, limits)?;
+        if code != 0 {
+            let stderr = String::from_utf8_lossy(&stderr);
             return Err(GitError::command_failure(&self.git, code, &stderr));
         }
-        Ok((evidence.stdout.content().to_vec(), code))
+        Ok((stdout, code))
+    }
+
+    pub(crate) fn command_raw(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        cancellation: &Cancellation,
+        limits: &GitLimits,
+    ) -> Result<(Vec<u8>, Vec<u8>, i32), GitError> {
+        run_git_raw(&self.git, self.root.path(), args, cancellation, limits)
     }
 }
 
-fn is_unsafe_config_key(key: &[u8]) -> bool {
+pub(crate) fn run_git_raw(
+    git: &Path,
+    working_dir: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    cancellation: &Cancellation,
+    limits: &GitLimits,
+) -> Result<(Vec<u8>, Vec<u8>, i32), GitError> {
+    let mut command = Command::new(git);
+    command
+        .args([
+            "--no-optional-locks",
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.symlinks=false",
+            "-c",
+            "core.sshCommand=false",
+            "-c",
+            "core.askPass=",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "core.alternateRefsCommand=",
+            "-c",
+            "core.gitProxy=",
+            "-c",
+            "uploadpack.packObjectsHook=",
+            "-c",
+            "filter.lfs.clean=",
+            "-c",
+            "filter.lfs.smudge=",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.required=false",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "status.relativePaths=false",
+            "-c",
+            "diff.algorithm=myers",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "core.sparseCheckout=false",
+        ])
+        .args(args);
+    let evidence = subprocess::supervise_with_env(
+        command,
+        working_dir,
+        Limits {
+            timeout: limits.timeout,
+            stdout_bytes: limits.stdout_bytes,
+            stderr_bytes: limits.stderr_bytes,
+        },
+        cancellation,
+        &[
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_ALLOW_PROTOCOL", ""),
+            ("GIT_ASKPASS", ""),
+            ("GIT_SSH_COMMAND", "false"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_LFS_SKIP_SMUDGE", "1"),
+            ("LC_ALL", "C"),
+        ]
+        .map(|(key, value)| (key, OsStr::new(value))),
+    )?;
+    match evidence.outcome {
+        Outcome::Exited => {}
+        Outcome::TimedOut => return Err(GitError::Timeout),
+        Outcome::Cancelled => {
+            return Err(GitError::command_failure(git, -1, "cancelled"));
+        }
+    }
+    if evidence.stdout.truncated() {
+        return Err(GitError::TooLarge);
+    }
+    let code = evidence.exit.and_then(|exit| exit.code).ok_or_else(|| {
+        let stderr = String::from_utf8_lossy(evidence.stderr.content());
+        GitError::command_failure(git, -1, &stderr)
+    })?;
+    Ok((
+        evidence.stdout.content().to_vec(),
+        evidence.stderr.content().to_vec(),
+        code,
+    ))
+}
+
+fn has_shell_meta(value: &str) -> bool {
+    value.contains(';')
+        || value.contains('|')
+        || value.contains('&')
+        || value.contains('`')
+        || value.contains("$(")
+        || value.contains('\n')
+        || value.contains('\r')
+        || value.contains('>')
+        || value.contains('<')
+}
+
+fn is_safe_lfs_filter_entry(variable: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    match variable {
+        "clean" => {
+            trimmed.is_empty() || (trimmed.starts_with("git-lfs clean") && !has_shell_meta(trimmed))
+        }
+        "smudge" => {
+            trimmed.is_empty()
+                || (trimmed.starts_with("git-lfs smudge") && !has_shell_meta(trimmed))
+        }
+        "process" => {
+            trimmed.is_empty()
+                || (trimmed.starts_with("git-lfs filter-process") && !has_shell_meta(trimmed))
+        }
+        "required" => {
+            trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("true")
+                || trimmed.eq_ignore_ascii_case("false")
+        }
+        _ => false,
+    }
+}
+
+fn is_unsafe_config_entry(key: &[u8], value: &[u8]) -> bool {
     let Ok(key) = std::str::from_utf8(key) else {
         return true;
     };
-    if matches!(
-        key,
-        "core.sshCommand"
-            | "core.askPass"
-            | "credential.helper"
-            | "core.alternateRefsCommand"
-            | "core.gitProxy"
-            | "uploadpack.packObjectsHook"
-            | "core.symlinks"
-    ) {
+    let Ok(value) = std::str::from_utf8(value) else {
+        return true;
+    };
+    let Some(first_dot) = key.find('.') else {
+        return false;
+    };
+    let Some(last_dot) = key.rfind('.') else {
+        return false;
+    };
+    if first_dot == 0 || last_dot + 1 >= key.len() {
         return true;
     }
-    key.starts_with("merge.") && key.contains("driver")
+    let section = key[..first_dot].to_ascii_lowercase();
+    let variable = key[last_dot + 1..].to_ascii_lowercase();
+    let subsection = if first_dot < last_dot {
+        Some(&key[first_dot + 1..last_dot])
+    } else {
+        None
+    };
+
+    match (section.as_str(), subsection, variable.as_str()) {
+        ("filter", Some("lfs"), var) => !is_safe_lfs_filter_entry(var, value),
+        ("filter", _, _) => true,
+        ("core", None, "worktree") => true,
+        ("merge", _, "driver") => true,
+        ("core", None, "sshcommand")
+        | ("core", None, "askpass")
+        | ("core", None, "alternaterefscommand")
+        | ("core", None, "gitproxy")
+        | ("uploadpack", None, "packobjectshook") => true,
+        ("credential", _, "helper") => true,
+        ("core", None, "symlinks") => !value.trim().eq_ignore_ascii_case("false"),
+        ("core", None, "fsmonitor") => !value.trim().eq_ignore_ascii_case("false"),
+        ("core", None, "hookspath") => value.trim() != "/dev/null",
+        ("diff", None, "external") => true,
+        ("diff", Some(_), "command") | ("diff", Some(_), "textconv") => true,
+        _ => false,
+    }
 }
 
 fn read_untracked(
@@ -568,21 +731,29 @@ fn path_is_symlink(root: &ProjectRoot, path: &Path) -> bool {
 
 /// Bound and redact a stderr snippet for error reporting.
 fn redact_stderr(stderr: &str) -> String {
-    let bounded: Vec<u8> = stderr
-        .as_bytes()
-        .iter()
-        .copied()
-        .take(STDERR_SNIPPET_BYTES)
-        .filter(|byte| *byte != 0)
-        .collect();
-    String::from_utf8_lossy(&bounded).into_owned()
+    let mut end = stderr.len().min(STDERR_SNIPPET_BYTES);
+    while end > 0 && !stderr.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end);
+    for ch in stderr[..end].chars() {
+        if ch == '\0' {
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Parse `git ls-files --stage -z` records into path-keyed entry
 /// classifications. Submodule gitlinks are recorded with their commit
 /// pointer; they are never descended into.
-fn parse_index(bytes: &[u8]) -> Result<std::collections::BTreeMap<PathBuf, IndexEntry>, GitError> {
-    let mut entries = std::collections::BTreeMap::new();
+fn parse_index(bytes: &[u8]) -> Result<BTreeMap<PathBuf, IndexEntry>, GitError> {
+    let mut entries = BTreeMap::new();
     for record in bytes.split(|byte| *byte == 0) {
         if record.is_empty() {
             continue;
