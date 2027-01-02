@@ -269,7 +269,10 @@ fn index_updates_edits_deletions_and_renames_with_snapshot_anchors() {
         SymbolStatus::LimitExceeded
     );
     let citation = first.anchor(Path::new("edit.rs"), 0).unwrap();
-    assert_eq!(&original[citation.byte_start..citation.byte_end], "before");
+    assert_eq!(
+        &original[citation.byte_start..citation.byte_end],
+        "fn before() {}"
+    );
     assert_eq!(citation.digest, first_manifest.files[Path::new("edit.rs")]);
 
     fs::write(path.join("edit.rs"), "fn after() {}").unwrap();
@@ -303,6 +306,250 @@ fn index_updates_edits_deletions_and_renames_with_snapshot_anchors() {
     assert!(matches!(
         FileIndex::refresh(&root, context, &first_manifest, Some(&first), &cancel),
         Err(IndexError::Interrupted)
+    ));
+}
+
+#[test]
+fn index_handles_large_arma_rs_files_impl_methods_cache_tampering_and_ts_py_go() {
+    use arma_runtime::{
+        git::{FileIndex, IndexConfig, IndexError, SymbolStatus},
+        tools::ToolContext,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let linux_rs = fs::read_to_string(manifest_dir.join("src/sandbox/linux.rs")).unwrap();
+    let edits_rs = fs::read_to_string(manifest_dir.join("src/paths/edits.rs")).unwrap();
+    fs::write(path.join("linux.rs"), &linux_rs).unwrap();
+    fs::write(path.join("edits.rs"), &edits_rs).unwrap();
+
+    let ts_src = r#"
+// function fakeComment() {}
+const s = "function fakeString() {}";
+const tpl = `template ${1 + 2} function fakeTemplate() {}`;
+export async function fetchUser(id: string): Promise<string> {
+    return `${id}`;
+}
+export interface Config {
+    host: string;
+}
+export type Id = string | number;
+export enum Mode {
+    Fast,
+    Safe,
+}
+export const helperArrow = (x: number): number => {
+    return x + 1;
+};
+export class Service {
+    public async run(arg: string): Promise<void> {
+        console.log(arg);
+    }
+}
+"#;
+    fs::write(path.join("app.ts"), ts_src).unwrap();
+
+    let py_src = r#"
+# def fake_comment(): pass
+"""
+def fake_docstring():
+    class FakeClass:
+        pass
+"""
+async def top_fn(x: int) -> int:
+    return x + 1
+
+class Worker:
+    def run(self, item):
+        return item
+
+    async def stop(self):
+        return None
+"#;
+    fs::write(path.join("worker.py"), py_src).unwrap();
+
+    let go_src = r#"package demo
+// func FakeComment() {}
+var raw = `func FakeRaw() {}`
+
+type Service struct {
+    name string
+}
+
+type Runner interface {
+    Run() error
+}
+
+type (
+    Alias = string
+    Box[T any] struct {
+        val T
+    }
+)
+
+const (
+    MaxRetries = 3
+    _ = 0
+)
+
+func TopFunc(a int) int {
+    return a
+}
+
+func (s *Service) Start(ctx int) error {
+    return nil
+}
+
+func (b Box[T]) Get() T {
+    return b.val
+}
+"#;
+    fs::write(path.join("service.go"), go_src).unwrap();
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let context = ToolContext {
+        policy: &policy,
+        subject,
+    };
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    let index = FileIndex::refresh(&root, context, &manifest, None, &cancel).unwrap();
+
+    // Large real Rust files in arma parse cleanly with impl methods & full spans.
+    for (file, src) in [("linux.rs", &linux_rs), ("edits.rs", &edits_rs)] {
+        let indexed = &index.files()[Path::new(file)];
+        assert_eq!(
+            indexed.status,
+            SymbolStatus::Parsed,
+            "{file} failed to parse: {:?}",
+            indexed.status
+        );
+        assert!(!indexed.symbols.is_empty(), "{file} produced 0 symbols");
+        for sym in &indexed.symbols {
+            assert!(
+                sym.byte_start < sym.byte_end
+                    && sym.byte_end <= src.len()
+                    && src.is_char_boundary(sym.byte_start)
+                    && src.is_char_boundary(sym.byte_end),
+                "invalid span for {file}::{} ({}..{})",
+                sym.name,
+                sym.byte_start,
+                sym.byte_end
+            );
+        }
+    }
+    let edits_entry = &index.files()[Path::new("edits.rs")];
+    let write_file_sym = edits_entry
+        .symbols
+        .iter()
+        .find(|s| s.name == "ProjectRoot::write_file" && s.kind == "method")
+        .expect("expected impl method ProjectRoot::write_file");
+    let wf_slice = &edits_rs[write_file_sym.byte_start..write_file_sym.byte_end];
+    assert!(wf_slice.contains("pub fn write_file"));
+    assert!(wf_slice.ends_with('}'));
+
+    // TypeScript/JS symbols.
+    let ts_entry = &index.files()[Path::new("app.ts")];
+    assert_eq!(ts_entry.status, SymbolStatus::Parsed);
+    let ts_names: Vec<(&str, &str)> = ts_entry
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind.as_str()))
+        .collect();
+    for expected in [
+        ("fetchUser", "function"),
+        ("Config", "interface"),
+        ("Id", "type"),
+        ("Mode", "enum"),
+        ("helperArrow", "function"),
+        ("Service", "class"),
+        ("Service::run", "method"),
+    ] {
+        assert!(
+            ts_names.contains(&expected),
+            "missing TS symbol {expected:?} in {ts_names:?}"
+        );
+    }
+    for fake in ["fakeComment", "fakeString", "fakeTemplate"] {
+        assert!(!ts_names.iter().any(|(n, _)| *n == fake));
+    }
+
+    // Python symbols.
+    let py_entry = &index.files()[Path::new("worker.py")];
+    assert_eq!(py_entry.status, SymbolStatus::Parsed);
+    let py_names: Vec<(&str, &str)> = py_entry
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind.as_str()))
+        .collect();
+    for expected in [
+        ("top_fn", "function"),
+        ("Worker", "class"),
+        ("Worker::run", "method"),
+        ("Worker::stop", "method"),
+    ] {
+        assert!(
+            py_names.contains(&expected),
+            "missing Py symbol {expected:?} in {py_names:?}"
+        );
+    }
+    for fake in ["fake_comment", "fake_docstring", "FakeClass"] {
+        assert!(!py_names.iter().any(|(n, _)| *n == fake));
+    }
+    let worker_sym = py_entry
+        .symbols
+        .iter()
+        .find(|s| s.name == "Worker")
+        .unwrap();
+    assert!(py_src[worker_sym.byte_start..worker_sym.byte_end].contains("async def stop"));
+
+    // Go symbols.
+    let go_entry = &index.files()[Path::new("service.go")];
+    assert_eq!(go_entry.status, SymbolStatus::Parsed);
+    let go_names: Vec<(&str, &str)> = go_entry
+        .symbols
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind.as_str()))
+        .collect();
+    for expected in [
+        ("Service", "struct"),
+        ("Runner", "interface"),
+        ("Alias", "type"),
+        ("Box", "struct"),
+        ("MaxRetries", "const"),
+        ("TopFunc", "function"),
+        ("Service::Start", "method"),
+        ("Box::Get", "method"),
+    ] {
+        assert!(
+            go_names.contains(&expected),
+            "missing Go symbol {expected:?} in {go_names:?}"
+        );
+    }
+    for fake in ["FakeComment", "FakeRaw", "_"] {
+        assert!(!go_names.iter().any(|(n, _)| *n == fake));
+    }
+
+    // Zero refresh timeout fails immediately with Interrupted.
+    let zero_cfg = IndexConfig::new(std::time::Duration::ZERO);
+    assert!(matches!(
+        FileIndex::refresh_with_config(&root, context, &manifest, Some(&index), zero_cfg, &cancel),
+        Err(IndexError::Interrupted)
+    ));
+
+    // Cache-hit tampering: mutate a file on disk after manifest capture and
+    // verify `refresh` rejects the stale cache hit with `IndexError::Changed`.
+    fs::write(
+        path.join("service.go"),
+        "package demo\nfunc Tampered() {}\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        FileIndex::refresh(&root, context, &manifest, Some(&index), &cancel),
+        Err(IndexError::Changed(p)) if p == Path::new("service.go")
     ));
 }
 

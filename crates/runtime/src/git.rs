@@ -26,7 +26,10 @@ use crate::{
 
 mod index;
 mod onboarding;
-pub use index::{FileIndex, IndexError, IndexedFile, SourceAnchor, Symbol, SymbolStatus};
+pub use index::{
+    DEFAULT_MAX_FILE_BYTES, DEFAULT_REFRESH_TIME, FileIndex, IndexConfig, IndexError, IndexedFile,
+    SourceAnchor, Symbol, SymbolStatus,
+};
 pub mod worktrees;
 pub use onboarding::RepositoryManifest;
 
