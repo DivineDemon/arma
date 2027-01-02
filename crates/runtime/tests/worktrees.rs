@@ -2,7 +2,7 @@ use std::{
     fs,
     num::NonZeroU32,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread,
 };
@@ -844,4 +844,293 @@ fn allocator_list_prune_recover_and_concurrent_lifecycle() {
         }
     });
     assert_eq!(fs::read_dir(&storage_root).unwrap().count(), 0);
+}
+
+#[test]
+fn three_way_merge_conflicts_malicious_merge_driver_and_dirty_review() {
+    use arma_runtime::git::{
+        GitError,
+        worktrees::results::{MergeOutcome, ResultError, Review},
+    };
+
+    let make_repo = || {
+        let fixture = tempfile::tempdir().unwrap();
+        let storage = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(fixture.path())
+            .unwrap();
+        let source = fixture.path().join("source");
+        fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q"]);
+        let content = (1..=12)
+            .map(|n| format!("line-{n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(source.join("shared.txt"), content.as_bytes()).unwrap();
+        git(&source, &["add", "shared.txt"]);
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "base",
+            ],
+        );
+        (fixture, storage, source)
+    };
+    let make_subject = |project_id: ProjectId| Subject {
+        project_id,
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let make_policy = |root: &Path, storage: &Path, subject: Subject| {
+        PermissionPolicy::new(
+            NonZeroU32::MIN,
+            subject,
+            Grants {
+                read: vec![root.into(), storage.into()],
+                write: vec![root.into(), storage.into()],
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let commit_all = |path: &Path, msg: &str| {
+        git(path, &["add", "-A"]);
+        git(
+            path,
+            &[
+                "-c",
+                "user.name=Worker",
+                "-c",
+                "user.email=worker@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                msg,
+            ],
+        );
+    };
+
+    // 1. Clean 3-way merge of two disjoint edits to the same file.
+    {
+        let (_fixture, storage, source) = make_repo();
+        let project_id = ProjectId::generate();
+        let s1 = make_subject(project_id);
+        let s2 = make_subject(project_id);
+        let root = ProjectRoot::discover(project_id, &source, vec![]).unwrap();
+        let storage_root = storage.path().canonicalize().unwrap();
+        let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+        let p1 = make_policy(root.path(), &storage_root, s1);
+        let p2 = make_policy(root.path(), &storage_root, s2);
+        let cancel = Cancellation::default();
+        let base = repo
+            .snapshot(Cleanliness::RequireClean, &p1, s1, &cancel)
+            .unwrap();
+        let allocator = Allocator::open(&repo, &storage_root).unwrap();
+        let wt1 = allocator.allocate(&base, &p1, s1, &cancel).unwrap();
+        let wt2 = allocator.allocate(&base, &p2, s2, &cancel).unwrap();
+
+        let original = fs::read_to_string(source.join("shared.txt")).unwrap();
+        fs::write(
+            wt1.root().path().join("shared.txt"),
+            original.replace("line-1\n", "line-1-from-w1\n"),
+        )
+        .unwrap();
+        commit_all(wt1.root().path(), "w1");
+        fs::write(
+            wt2.root().path().join("shared.txt"),
+            original.replace("line-12\n", "line-12-from-w2\n"),
+        )
+        .unwrap();
+        commit_all(wt2.root().path(), "w2");
+
+        let r1 = allocator.collect(&wt1, &p1, s1, &cancel).unwrap();
+        let r2 = allocator.collect(&wt2, &p2, s2, &cancel).unwrap();
+        let outcome = repo
+            .merge_results(base.fingerprint, &[r1, r2], &p1, s1, &cancel)
+            .unwrap();
+        match outcome {
+            MergeOutcome::Merged(summary) => {
+                assert_eq!(summary.merged_leases.len(), 2);
+                assert!(summary.merged_paths.contains(Path::new("shared.txt")));
+                assert_ne!(summary.new_head, summary.base_head);
+            }
+            other => panic!("expected MergeOutcome::Merged, got {other:?}"),
+        }
+        let merged = fs::read_to_string(source.join("shared.txt")).unwrap();
+        assert!(merged.contains("line-1-from-w1"));
+        assert!(merged.contains("line-12-from-w2"));
+    }
+
+    // 2. Conflicting 3-way merge leaves destination completely untouched.
+    {
+        let (_fixture, storage, source) = make_repo();
+        let project_id = ProjectId::generate();
+        let s1 = make_subject(project_id);
+        let s2 = make_subject(project_id);
+        let root = ProjectRoot::discover(project_id, &source, vec![]).unwrap();
+        let storage_root = storage.path().canonicalize().unwrap();
+        let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+        let p1 = make_policy(root.path(), &storage_root, s1);
+        let p2 = make_policy(root.path(), &storage_root, s2);
+        let cancel = Cancellation::default();
+        let base = repo
+            .snapshot(Cleanliness::RequireClean, &p1, s1, &cancel)
+            .unwrap();
+        let allocator = Allocator::open(&repo, &storage_root).unwrap();
+        let wt1 = allocator.allocate(&base, &p1, s1, &cancel).unwrap();
+        let wt2 = allocator.allocate(&base, &p2, s2, &cancel).unwrap();
+
+        let original = fs::read_to_string(source.join("shared.txt")).unwrap();
+        fs::write(
+            wt1.root().path().join("shared.txt"),
+            original.replace("line-1\n", "conflict-w1\n"),
+        )
+        .unwrap();
+        commit_all(wt1.root().path(), "w1");
+        fs::write(
+            wt2.root().path().join("shared.txt"),
+            original.replace("line-1\n", "conflict-w2\n"),
+        )
+        .unwrap();
+        commit_all(wt2.root().path(), "w2");
+
+        let r1 = allocator.collect(&wt1, &p1, s1, &cancel).unwrap();
+        let r2 = allocator.collect(&wt2, &p2, s2, &cancel).unwrap();
+        match repo
+            .merge_results(base.fingerprint, &[r1, r2], &p1, s1, &cancel)
+            .unwrap()
+        {
+            MergeOutcome::Conflict(report) => {
+                assert_eq!(report.conflicting_paths, vec![PathBuf::from("shared.txt")]);
+                assert!(!report.messages.is_empty());
+            }
+            other => panic!("expected MergeOutcome::Conflict, got {other:?}"),
+        }
+        let after = repo
+            .snapshot(Cleanliness::RequireClean, &p1, s1, &cancel)
+            .unwrap();
+        assert_eq!(after.fingerprint, base.fingerprint);
+        assert_eq!(after.head, base.head);
+    }
+
+    // 3. Malicious `.git/config` `merge.*.driver` is rejected before merge runs.
+    {
+        let (fixture, storage, source) = make_repo();
+        let sentinel = fixture.path().join("rce-sentinel");
+        fs::write(source.join(".gitattributes"), "*.txt merge=evil\n").unwrap();
+        commit_all(&source, "attrs");
+        let project_id = ProjectId::generate();
+        let s1 = make_subject(project_id);
+        let root = ProjectRoot::discover(project_id, &source, vec![]).unwrap();
+        let storage_root = storage.path().canonicalize().unwrap();
+        let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+        let p1 = make_policy(root.path(), &storage_root, s1);
+        let cancel = Cancellation::default();
+        let base = repo
+            .snapshot(Cleanliness::RequireClean, &p1, s1, &cancel)
+            .unwrap();
+        git(
+            &source,
+            &[
+                "config",
+                "merge.evil.driver",
+                &format!("/bin/sh -c 'touch {}'", sentinel.display()),
+            ],
+        );
+        let err = repo
+            .merge_results(base.fingerprint, &[], &p1, s1, &cancel)
+            .unwrap_err();
+        assert!(matches!(err, ResultError::Git(GitError::Unsupported)));
+        assert!(!sentinel.exists(), "merge.*.driver executed!");
+    }
+
+    // 4. `review_results` checks `current.status` (not stale `baseline.status`).
+    {
+        let (_fixture, storage, source) = make_repo();
+        let project_id = ProjectId::generate();
+        let s1 = make_subject(project_id);
+        let root = ProjectRoot::discover(project_id, &source, vec![]).unwrap();
+        let storage_root = storage.path().canonicalize().unwrap();
+        let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+        let p1 = make_policy(root.path(), &storage_root, s1);
+        let cancel = Cancellation::default();
+        // Baseline is completely clean.
+        let baseline = repo
+            .snapshot(Cleanliness::RequireClean, &p1, s1, &cancel)
+            .unwrap();
+        let allocator = Allocator::open(&repo, &storage_root).unwrap();
+        let wt1 = allocator.allocate(&baseline, &p1, s1, &cancel).unwrap();
+        fs::write(wt1.root().path().join("shared.txt"), b"worker edit\n").unwrap();
+        let r1 = allocator.collect(&wt1, &p1, s1, &cancel).unwrap();
+
+        // Owner dirties `shared.txt` AFTER baseline was captured.
+        fs::write(source.join("shared.txt"), b"owner edit after baseline\n").unwrap();
+        match repo
+            .review_results(&baseline, &[r1], &p1, s1, &cancel)
+            .unwrap()
+        {
+            Review::Blocked {
+                destination_changed: true,
+                conflicts,
+            } => {
+                assert!(
+                    conflicts
+                        .iter()
+                        .any(|c| c.destination_dirty && c.paths == [Path::new("shared.txt")]),
+                    "expected destination_dirty conflict on shared.txt, got {conflicts:?}"
+                );
+            }
+            _ => panic!("expected Review::Blocked with destination_dirty conflict"),
+        }
+    }
+
+    // 5. `apply_results` integrates commits + staged + unstaged + untracked cleanly.
+    {
+        let (_fixture, storage, source) = make_repo();
+        let project_id = ProjectId::generate();
+        let s1 = make_subject(project_id);
+        let root = ProjectRoot::discover(project_id, &source, vec![]).unwrap();
+        let storage_root = storage.path().canonicalize().unwrap();
+        let repo = Repository::open(&root, Path::new(GIT)).unwrap();
+        let p1 = make_policy(root.path(), &storage_root, s1);
+        let cancel = Cancellation::default();
+        let base = repo
+            .snapshot(Cleanliness::RequireClean, &p1, s1, &cancel)
+            .unwrap();
+        let allocator = Allocator::open(&repo, &storage_root).unwrap();
+        let wt1 = allocator.allocate(&base, &p1, s1, &cancel).unwrap();
+        let wp = wt1.root().path();
+        fs::write(wp.join("committed.txt"), b"committed\n").unwrap();
+        commit_all(wp, "committed");
+        fs::write(wp.join("staged.txt"), b"staged\n").unwrap();
+        git(wp, &["add", "staged.txt"]);
+        fs::write(wp.join("shared.txt"), b"unstaged\n").unwrap();
+        fs::create_dir_all(wp.join("nested")).unwrap();
+        fs::write(wp.join("nested/new.txt"), b"untracked\n").unwrap();
+
+        let r1 = allocator.collect(&wt1, &p1, s1, &cancel).unwrap();
+        let outcome = repo
+            .apply_results(base.fingerprint, &[r1], &p1, s1, &cancel)
+            .unwrap();
+        assert!(matches!(outcome, MergeOutcome::Merged(_)));
+        assert_eq!(
+            fs::read(source.join("committed.txt")).unwrap(),
+            b"committed\n"
+        );
+        assert_eq!(fs::read(source.join("staged.txt")).unwrap(), b"staged\n");
+        assert_eq!(fs::read(source.join("shared.txt")).unwrap(), b"unstaged\n");
+        assert_eq!(
+            fs::read(source.join("nested/new.txt")).unwrap(),
+            b"untracked\n"
+        );
+    }
 }

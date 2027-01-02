@@ -1244,15 +1244,15 @@ fn acquire_repo_flock(git_common_dir: &Path) -> Result<fs::File, WorktreeError> 
     Ok(file)
 }
 
-pub(crate) fn with_repo_lock<T>(
+pub(crate) fn with_repo_lock<T, E: From<WorktreeError>>(
     git_common_dir: &Path,
-    f: impl FnOnce() -> Result<T, WorktreeError>,
-) -> Result<T, WorktreeError> {
+    f: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let local = local_repo_mutex(git_common_dir);
     let _local_guard = local
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _flock = acquire_repo_flock(git_common_dir)?;
+    let _flock = acquire_repo_flock(git_common_dir).map_err(E::from)?;
     f()
 }
 
