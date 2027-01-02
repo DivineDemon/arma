@@ -581,40 +581,14 @@ fn run_checks(
                 )?);
             }
             Ok(evidence) => {
-                let passed = command_passed(&evidence, &check.stdout_contains);
-                if !passed {
-                    eprintln!(
-                        "EXEC_CHECK_FAILED key={} exe={:?} exit={:?} stdout={:?} stderr={:?}",
-                        check.evidence_key,
-                        check.command.executable,
-                        evidence.exit,
-                        String::from_utf8_lossy(evidence.stdout.content())
-                            .chars()
-                            .take(500)
-                            .collect::<String>(),
-                        String::from_utf8_lossy(evidence.stderr.content())
-                            .chars()
-                            .take(2000)
-                            .collect::<String>(),
-                    );
-                }
-                let verdict = if passed {
+                let verdict = if command_passed(&evidence, &check.stdout_contains) {
                     VerificationVerdict::Passed
                 } else {
                     VerificationVerdict::Failed
                 };
                 verifications.push(from_process(store, request, check, &evidence, verdict)?);
             }
-            Err(error) => {
-                eprintln!(
-                    "EXEC_CHECK_SANDBOX_ERROR key={} exe={:?} read={:?} write={:?} error={error:?}",
-                    check.evidence_key,
-                    check.command.executable,
-                    check.scope.read,
-                    check.scope.write,
-                );
-                verifications.push(unrun(check, VerificationVerdict::Failed))
-            }
+            Err(_) => verifications.push(unrun(check, VerificationVerdict::Failed)),
         }
     }
     Ok((verifications, cancelled))

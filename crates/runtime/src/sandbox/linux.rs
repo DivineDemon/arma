@@ -229,15 +229,11 @@ pub(crate) fn is_available() -> bool {
 }
 
 fn detect_driver() -> Option<LinuxDriver> {
-    match probe_driver(LinuxDriver::BuiltIn) {
-        Ok(true) => return Some(LinuxDriver::BuiltIn),
-        Ok(false) => eprintln!("SANDBOX_DRIVER_PROBE builtin=false (probe returned false)"),
-        Err(error) => eprintln!("SANDBOX_DRIVER_PROBE builtin error={error:?}"),
+    if probe_driver(LinuxDriver::BuiltIn).unwrap_or(false) {
+        return Some(LinuxDriver::BuiltIn);
     }
-    match probe_driver(LinuxDriver::Bubblewrap) {
-        Ok(true) => return Some(LinuxDriver::Bubblewrap),
-        Ok(false) => eprintln!("SANDBOX_DRIVER_PROBE bubblewrap=false (probe returned false)"),
-        Err(error) => eprintln!("SANDBOX_DRIVER_PROBE bubblewrap error={error:?}"),
+    if probe_driver(LinuxDriver::Bubblewrap).unwrap_or(false) {
+        return Some(LinuxDriver::Bubblewrap);
     }
     None
 }
@@ -409,59 +405,26 @@ exit 0
     };
     let prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
-        Err(error) => {
-            eprintln!("SANDBOX_PROBE_STAGE driver={driver:?} prepare_launch error={error:?}");
-            return Ok(false);
-        }
+        Err(_) => return Ok(false),
     };
-    let evidence = match crate::subprocess::supervise_with_env(
+    let evidence = crate::subprocess::supervise_with_env(
         prepared.command,
         &workdir,
         limits,
         &Cancellation::default(),
         &[],
-    ) {
-        Ok(evidence) => evidence,
-        Err(error) => {
-            eprintln!("SANDBOX_PROBE_STAGE driver={driver:?} supervise error={error:?}");
-            drop(prepared._guard);
-            return Ok(false);
-        }
-    };
+    )?;
     drop(prepared._guard);
 
-    let allowed_ok = fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok");
-    let new_file_ok = fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created");
-    let readable_ok = fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n");
-    let blocked_ok = fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched");
-    let env_masked_ok = fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n");
-    let nested_masked_ok = fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n");
-    let outside_ok = fs::read(&outside).is_ok_and(|bytes| bytes == b"external");
-    let no_unscoped_create = !workdir.join("created").exists();
-    let exit_code = evidence.exit.and_then(|exit| exit.code);
-    let ok = exit_code == Some(0)
-        && allowed_ok
-        && new_file_ok
-        && readable_ok
-        && blocked_ok
-        && env_masked_ok
-        && nested_masked_ok
-        && outside_ok
-        && no_unscoped_create;
-    if !ok {
-        eprintln!(
-            "SANDBOX_PROBE_STAGE driver={driver:?} exit={exit_code:?} signal={:?} allowed={allowed_ok} new_file={new_file_ok} readable={readable_ok} blocked={blocked_ok} env_masked={env_masked_ok} nested_masked={nested_masked_ok} outside={outside_ok} no_unscoped_create={no_unscoped_create} stdout={:?} stderr={:?}",
-            evidence.exit.and_then(|e| e.signal),
-            String::from_utf8_lossy(evidence.stdout.content())
-                .chars()
-                .take(400)
-                .collect::<String>(),
-            String::from_utf8_lossy(evidence.stderr.content())
-                .chars()
-                .take(1200)
-                .collect::<String>(),
-        );
-    }
+    let ok = evidence.exit.and_then(|exit| exit.code) == Some(0)
+        && fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok")
+        && fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created")
+        && fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n")
+        && fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched")
+        && fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n")
+        && fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n")
+        && fs::read(&outside).is_ok_and(|bytes| bytes == b"external")
+        && !workdir.join("created").exists();
     Ok(ok)
 }
 
@@ -581,10 +544,7 @@ printf 'PONG\n'
     };
     let mut prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
-        Err(error) => {
-            eprintln!("NATIVE_PROBE_STAGE driver={driver:?} prepare_launch error={error:?}");
-            return Ok(false);
-        }
+        Err(_) => return Ok(false),
     };
     prepared
         .command
@@ -596,7 +556,6 @@ printf 'PONG\n'
         .env("PATH", "/usr/bin:/bin");
 
     let Ok((mut proc_handle, mut stdin, stdout)) = PipedProcess::spawn(prepared.command) else {
-        eprintln!("NATIVE_PROBE_STAGE driver={driver:?} spawn failed");
         return Ok(false);
     };
     let _ = stdin.write_all(b"PING\n");
@@ -614,25 +573,13 @@ printf 'PONG\n'
     let exit = proc_handle.terminate();
     drop(prepared._guard);
 
-    let exit_code = exit.as_ref().ok().and_then(|status| status.code);
-    let out_ok = out_bytes.as_ref().is_ok_and(|bytes| bytes == b"PONG\n");
-    let acct_ok = fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok");
-    let allowed_ok = fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n");
-    let env_ok = fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n");
-    let outside_ok = fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n");
-    let no_create = !workspace.join("created.txt").exists();
-    let ok = exit_code == Some(0)
-        && out_ok
-        && acct_ok
-        && allowed_ok
-        && env_ok
-        && outside_ok
-        && no_create;
-    if !ok {
-        eprintln!(
-            "NATIVE_PROBE_STAGE driver={driver:?} exit={exit_code:?} out={out_bytes:?} out_ok={out_ok} acct={acct_ok} allowed={allowed_ok} env={env_ok} outside={outside_ok} no_create={no_create}"
-        );
-    }
+    let ok = exit.is_ok_and(|status| status.code == Some(0))
+        && out_bytes.is_ok_and(|bytes| bytes == b"PONG\n")
+        && fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok")
+        && fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n")
+        && fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n")
+        && fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n")
+        && !workspace.join("created.txt").exists();
     Ok(ok)
 }
 
@@ -1207,6 +1154,16 @@ fn prepare_bwrap_launch(
         .arg("--")
         .arg(bwrap)
         .arg("--unshare-user")
+        .arg("--uid")
+        .arg("0")
+        .arg("--gid")
+        .arg("0")
+        .arg("--cap-drop")
+        .arg("ALL")
+        .arg("--cap-add")
+        .arg("CAP_SYS_ADMIN")
+        .arg("--cap-add")
+        .arg("CAP_SETPCAP")
         .arg("--unshare-pid")
         .arg("--unshare-net")
         .arg("--unshare-ipc")
@@ -1536,6 +1493,41 @@ fn collect_native_agent_system_entries() -> Vec<SystemMount> {
             }
         } else if meta.is_dir() && added_dirs.insert(path.to_path_buf()) {
             entries.push(SystemMount::RoExecDir(path.to_path_buf()));
+        }
+    }
+    // Allow dedicated multi-call coreutils subdirectories under `/usr/lib/` or
+    // `/lib/` (e.g. Ubuntu 26.04 `rust-coreutils` at `/usr/lib/cargo/bin/coreutils`)
+    // without granting execute access to `/usr/lib` or broad multi-arch lib dirs.
+    const BROAD_LIB_DIRS: &[&str] = &[
+        "/usr/lib",
+        "/lib",
+        "/usr/lib64",
+        "/lib64",
+        "/usr/lib32",
+        "/lib32",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/lib/x86_64-linux-gnu",
+        "/lib/aarch64-linux-gnu",
+    ];
+    for tool in [
+        "/usr/bin/chmod",
+        "/usr/bin/cat",
+        "/usr/bin/env",
+        "/usr/bin/ls",
+        "/usr/bin/sh",
+        "/usr/bin/bash",
+    ] {
+        if let Ok(resolved) = fs::canonicalize(tool)
+            && resolved.is_file()
+            && let Some(parent) = resolved.parent()
+            && (parent.starts_with("/usr/lib") || parent.starts_with("/lib"))
+            && !BROAD_LIB_DIRS
+                .iter()
+                .any(|broad| parent == Path::new(broad))
+            && added_dirs.insert(parent.to_path_buf())
+        {
+            entries.push(SystemMount::RoExecDir(parent.to_path_buf()));
         }
     }
     for dir_candidate in ["/usr/share", "/usr/include"] {
@@ -2640,6 +2632,28 @@ fn apply_landlock(spec: &LinuxSandboxSpec, require_kernel_landlock: bool) -> io:
                     {
                         created = add_landlock_path(created, &entry.path(), exec_rights)?;
                     }
+                }
+            }
+        }
+    }
+    for arch_dir in [
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/lib/x86_64-linux-gnu",
+        "/lib/aarch64-linux-gnu",
+    ] {
+        let path = Path::new(arch_dir);
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+            && let Ok(entries) = fs::read_dir(path)
+        {
+            for entry in entries.flatten() {
+                let fname = entry.file_name();
+                let name = fname.to_string_lossy();
+                if (name.starts_with("ld-linux") || name.starts_with("ld-musl"))
+                    && name.contains(".so")
+                    && entry.path().is_file()
+                {
+                    created = add_landlock_path(created, &entry.path(), exec_rights)?;
                 }
             }
         }

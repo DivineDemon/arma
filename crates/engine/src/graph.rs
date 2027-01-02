@@ -982,22 +982,6 @@ fn reverify_edge(
         ) {
             Ok(evidence) => {
                 let passed = command_passed(&evidence, &check.stdout_contains);
-                if !passed {
-                    eprintln!(
-                        "EDGE_CHECK_FAILED key={} exe={:?} exit={:?} stdout={:?} stderr={:?}",
-                        check.evidence_key,
-                        check.command.executable,
-                        evidence.exit,
-                        String::from_utf8_lossy(evidence.stdout.content())
-                            .chars()
-                            .take(500)
-                            .collect::<String>(),
-                        String::from_utf8_lossy(evidence.stderr.content())
-                            .chars()
-                            .take(2000)
-                            .collect::<String>(),
-                    );
-                }
                 let stdout = store.put_artifact(
                     evidence.stdout.content(),
                     "text/plain",
@@ -1009,16 +993,7 @@ fn reverify_edge(
                 )?;
                 (passed, Some(stdout))
             }
-            Err(error) => {
-                eprintln!(
-                    "EDGE_CHECK_SANDBOX_ERROR key={} exe={:?} read={:?} write={:?} error={error:?}",
-                    check.evidence_key,
-                    check.command.executable,
-                    check.scope.read,
-                    check.scope.write,
-                );
-                (false, None)
-            }
+            Err(_) => (false, None),
         };
         measured.push(EdgeCheck {
             evidence_key: check.evidence_key.clone(),
