@@ -168,12 +168,24 @@ impl ProjectRoot {
 
     /// Resolve an authorized project-relative file or directory for sandbox
     /// confinement. Returns `(canonical_absolute_path, is_directory)`.
+    ///
+    /// The explicitly empty relative path is the sanctioned root marker: it
+    /// resolves to the project root directory itself and is authorized against
+    /// the absolute root path. (The bare [`relative`] helper intentionally
+    /// rejects empty/`.` paths, so callers must pass the empty marker only when
+    /// they explicitly request root scope; an empty scope *vector* still means
+    /// no project access.)
     pub(crate) fn resolve_sandbox_scope_entry(
         &self,
         path: &Path,
         policy: &PermissionPolicy,
         subject: Subject,
     ) -> Result<(PathBuf, bool), PathError> {
+        if path.as_os_str().is_empty() {
+            self.verify_root()?;
+            self.authorize(Path::new(""), policy, subject, |p| Effect::Read(p))?;
+            return Ok((self.path.clone(), true));
+        }
         let rel = relative(path)?;
         self.authorize(&rel, policy, subject, |p| Effect::Read(p))?;
         let parent = self.check_parents(&rel)?;

@@ -218,6 +218,104 @@ fn shell_cwd_relative_path_works() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn shell_default_cwd_reads_root_file_and_writes_new_root_and_sub_files() {
+    let fixture = Fixture::new();
+    // A pre-existing file at the project root must be readable when the
+    // shell runs with its default cwd (the project root).
+    fs::write(
+        fixture.root.path().join("input.txt"),
+        "root-alpha\nroot-beta\n",
+    )
+    .unwrap();
+    // One bash script: read a root file with a bash builtin (the locked Bash
+    // tool profile intentionally does not grant exec of host coreutils such
+    // as `cat`, so builtin `read` exercises the same sandbox file-read
+    // boundary), create a NEW root file via builtin redirection, and create
+    // a file inside an existing subdirectory. `set -eu` makes any sandbox
+    // denial abort the script and fail the exit-code assertion.
+    let script = "set -eu\n\
+         while IFS= read -r line; do printf '%s\\n' \"$line\"; done < input.txt\n\
+         printf 'root-created\\n' > root-out.txt\n\
+         printf 'nested-created\\n' > sub/nested-out.txt\n\
+         echo finished\n";
+    let result = fixture.invoke_ok(script, None, json!({})).unwrap();
+    assert_eq!(
+        result["exit_code"],
+        0,
+        "default root shell must read and write inside the project root; stderr={}",
+        result["stderr"].as_str().unwrap_or("")
+    );
+    assert_eq!(result["stdout"], "root-alpha\nroot-beta\nfinished\n");
+    assert_eq!(
+        fs::read_to_string(fixture.root.path().join("root-out.txt")).unwrap(),
+        "root-created\n"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.path().join("sub").join("nested-out.txt")).unwrap(),
+        "nested-created\n"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn shell_explicit_dot_cwd_matches_default_root_scope() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.path().join("dot-input.txt"), b"dot-line\n").unwrap();
+    let script = "read -r line < dot-input.txt && printf '%s\\n' \"$line\"";
+    let result = fixture.invoke_ok(script, Some("."), json!({})).unwrap();
+    assert_eq!(
+        result["exit_code"],
+        0,
+        "cwd \".\" must resolve to the project root; stderr={}",
+        result["stderr"].as_str().unwrap_or("")
+    );
+    assert_eq!(result["stdout"], "dot-line\n");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn shell_root_scope_keeps_protected_env_read_and_write_denied() {
+    let fixture = Fixture::new();
+    let env_path = fixture.root.path().join(".env");
+    fs::write(&env_path, "SUPER_SECRET_NEEDLE=do-not-leak\n").unwrap();
+    // The root scope widens access to the project subtree but must NOT
+    // override protected-name masking: `.env` stays unreadable and
+    // unwritable through the real sandbox backend. The `read`/redirection
+    // builtins are used so the check crosses the file-open boundary itself
+    // rather than depending on external coreutils being executable.
+    let script = "if read -r secret < .env 2>/dev/null; then echo READ_LEAK; else echo read-denied; fi\n\
+         if printf 'tampered\\n' > .env 2>/dev/null; then echo WRITE_ALLOWED; else echo write-denied; fi\n";
+    let result = fixture.invoke_ok(script, None, json!({})).unwrap();
+    assert_eq!(
+        result["exit_code"],
+        0,
+        "denied accesses are handled inside the script; stderr={}",
+        result["stderr"].as_str().unwrap_or("")
+    );
+    let stdout = result["stdout"].as_str().unwrap();
+    assert!(stdout.contains("read-denied"), "stdout was: {stdout}");
+    assert!(stdout.contains("write-denied"), "stdout was: {stdout}");
+    assert!(
+        !stdout.contains("READ_LEAK"),
+        "secret read leaked: {stdout}"
+    );
+    assert!(
+        !stdout.contains("WRITE_ALLOWED"),
+        "protected .env write was allowed: {stdout}"
+    );
+    assert!(
+        !stdout.contains("do-not-leak"),
+        "secret contents leaked into stdout: {stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "SUPER_SECRET_NEEDLE=do-not-leak\n",
+        "protected .env must remain unchanged"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn shell_write_outside_project_is_denied() {
     let fixture = Fixture::new();
     let outside = tempfile::tempdir().unwrap();

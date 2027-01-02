@@ -240,6 +240,12 @@ impl ResourceLimits {
 /// renaming, and removing files strictly within that subtree while protected
 /// and excluded paths remain denied). Writable paths must also be readable by
 /// the grant.
+///
+/// An explicitly empty path entry (`PathBuf::new()`) is the root marker and
+/// denotes the project root directory itself; it is resolved, authorized,
+/// masked, and pruned exactly like a root-subdirectory scope. Empty `read` or
+/// `write` *vectors* are different: they grant no project paths (callers such
+/// as the engine's fingerprint-only scopes rely on that meaning).
 #[derive(Debug, Clone)]
 pub struct Scope {
     pub route: Route,
@@ -644,6 +650,22 @@ pub(crate) fn prune_subsumed_scopes(sorted_scopes: Vec<ResolvedScope>) -> Vec<Re
     kept
 }
 
+/// Collect the protected/excluded entries to mask inside one resolved
+/// directory scope. The explicitly empty relative path is the project-root
+/// marker and must use the root-aware walk (which masks the expected
+/// top-level `.git`/`.arma` metadata instead of treating `.git` as a nested
+/// repository boundary); every other directory scope uses the subtree walk.
+fn collect_masked_for_scope_dir(
+    root: &ProjectRoot,
+    dir_rel: &Path,
+) -> Result<Vec<(PathBuf, bool)>, PathError> {
+    if dir_rel.as_os_str().is_empty() {
+        root.collect_masked_entries_in_root()
+    } else {
+        root.collect_masked_entries_in_dir(dir_rel)
+    }
+}
+
 /// The public launch boundary. An unsupported backend or scope fails before
 /// the requested command is dispatched.
 pub fn run(
@@ -724,7 +746,15 @@ fn run_internal(
     let mut scoped_dir_rels: Vec<PathBuf> = Vec::new();
     for (paths, writable) in [(&scope.read, false), (&scope.write, true)] {
         for path in paths {
-            let rel = crate::paths::relative(path)?;
+            // An explicit empty entry is the project-root directory marker
+            // (see [`Scope`]); every other entry is a non-empty,
+            // traversal-free project-relative path.
+            let is_root_entry = path.as_os_str().is_empty();
+            let rel = if is_root_entry {
+                PathBuf::new()
+            } else {
+                crate::paths::relative(path)?
+            };
             let (absolute, is_dir) = root.resolve_sandbox_scope_entry(&rel, policy, subject)?;
             if writable {
                 policy
@@ -756,7 +786,7 @@ fn run_internal(
     scoped_dir_rels.dedup();
     let mut masked_map: BTreeMap<PathBuf, bool> = BTreeMap::new();
     for dir_rel in &scoped_dir_rels {
-        for (path, is_dir) in root.collect_masked_entries_in_dir(dir_rel)? {
+        for (path, is_dir) in collect_masked_for_scope_dir(root, dir_rel)? {
             let entry = masked_map.entry(path).or_insert(false);
             *entry |= is_dir;
         }
@@ -869,7 +899,7 @@ fn run_internal(
     if has_writable_dir {
         let mut post_masked: BTreeMap<PathBuf, bool> = BTreeMap::new();
         for dir_rel in &scoped_dir_rels {
-            for (path, is_dir) in root.collect_masked_entries_in_dir(dir_rel)? {
+            for (path, is_dir) in collect_masked_for_scope_dir(root, dir_rel)? {
                 let entry = post_masked.entry(path).or_insert(false);
                 *entry |= is_dir;
             }
@@ -914,7 +944,15 @@ pub(crate) fn spawn_sandboxed_piped(
     let mut scoped_dir_rels: Vec<PathBuf> = Vec::new();
     for (paths, writable) in [(&scope.read, false), (&scope.write, true)] {
         for path in paths {
-            let rel = crate::paths::relative(path)?;
+            // An explicit empty entry is the project-root directory marker
+            // (see [`Scope`]); every other entry is a non-empty,
+            // traversal-free project-relative path.
+            let is_root_entry = path.as_os_str().is_empty();
+            let rel = if is_root_entry {
+                PathBuf::new()
+            } else {
+                crate::paths::relative(path)?
+            };
             let (absolute, is_dir) = root.resolve_sandbox_scope_entry(&rel, policy, subject)?;
             if writable {
                 policy
@@ -946,7 +984,7 @@ pub(crate) fn spawn_sandboxed_piped(
     scoped_dir_rels.dedup();
     let mut masked_map: BTreeMap<PathBuf, bool> = BTreeMap::new();
     for dir_rel in &scoped_dir_rels {
-        for (path, is_dir) in root.collect_masked_entries_in_dir(dir_rel)? {
+        for (path, is_dir) in collect_masked_for_scope_dir(root, dir_rel)? {
             let entry = masked_map.entry(path).or_insert(false);
             *entry |= is_dir;
         }
