@@ -248,6 +248,10 @@ pub(crate) fn prepare_launch(
 
 /// Probe a specific Linux driver explicitly using the live adversarial check.
 pub fn probe_driver(driver: LinuxDriver) -> Result<bool, SandboxError> {
+    Ok(probe_driver_detailed(driver)?.0)
+}
+
+fn probe_driver_detailed(driver: LinuxDriver) -> Result<(bool, String), SandboxError> {
     let temporary = tempfile::tempdir().map_err(|_| SandboxError::BackendUnavailable)?;
     let base = temporary
         .path()
@@ -405,7 +409,7 @@ exit 0
     };
     let prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
-        Err(_) => return Ok(false),
+        Err(err) => return Ok((false, format!("prepare_launch failed: {err:?}"))),
     };
     let evidence = crate::subprocess::supervise_with_env(
         prepared.command,
@@ -416,16 +420,32 @@ exit 0
     )?;
     drop(prepared._guard);
 
-    let ok = evidence.exit.and_then(|exit| exit.code) == Some(0)
-        && fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok")
-        && fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created")
-        && fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n")
-        && fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched")
-        && fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n")
-        && fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n")
-        && fs::read(&outside).is_ok_and(|bytes| bytes == b"external")
-        && !workdir.join("created").exists();
-    Ok(ok)
+    let exit_ok = evidence.exit.and_then(|exit| exit.code) == Some(0);
+    let allowed_ok = fs::read(&allowed).is_ok_and(|bytes| bytes == b"ok");
+    let new_file_ok = fs::read(out_dir.join("new_file")).is_ok_and(|bytes| bytes == b"created");
+    let readable_ok = fs::read(&readable).is_ok_and(|bytes| bytes == b"readonly\n");
+    let blocked_ok = fs::read(&blocked).is_ok_and(|bytes| bytes == b"untouched");
+    let masked_env_ok = fs::read(&masked_env).is_ok_and(|bytes| bytes == b"TOP_SECRET=1\n");
+    let masked_nested_ok = fs::read(&masked_nested).is_ok_and(|bytes| bytes == b"SUB_SECRET=1\n");
+    let outside_ok = fs::read(&outside).is_ok_and(|bytes| bytes == b"external");
+    let no_created_ok = !workdir.join("created").exists();
+    let ok = exit_ok
+        && allowed_ok
+        && new_file_ok
+        && readable_ok
+        && blocked_ok
+        && masked_env_ok
+        && masked_nested_ok
+        && outside_ok
+        && no_created_ok;
+    let detail = format!(
+        "outcome={:?} exit={:?} stdout={:?} stderr={:?} checks(allowed={allowed_ok} new_file={new_file_ok} readable={readable_ok} blocked={blocked_ok} masked_env={masked_env_ok} masked_nested={masked_nested_ok} outside={outside_ok} no_created={no_created_ok})",
+        evidence.outcome,
+        evidence.exit,
+        String::from_utf8_lossy(evidence.stdout.content()),
+        String::from_utf8_lossy(evidence.stderr.content()),
+    );
+    Ok((ok, detail))
 }
 
 /// Live behavioral probe verifying that `driver` enforces full native-agent
@@ -434,6 +454,10 @@ exit 0
 /// host files, zero capabilities, `NoNewPrivs=1`, `Seccomp=2`, PID ns, and
 /// isolated net ns across the agent and its spawned subcommands.
 pub fn probe_native_driver(driver: LinuxDriver) -> Result<bool, SandboxError> {
+    Ok(probe_native_driver_detailed(driver)?.0)
+}
+
+fn probe_native_driver_detailed(driver: LinuxDriver) -> Result<(bool, String), SandboxError> {
     let temporary = tempfile::tempdir().map_err(|_| SandboxError::NativeUnavailable)?;
     let base = temporary
         .path()
@@ -544,7 +568,7 @@ printf 'PONG\n'
     };
     let mut prepared = match prepare_launch_with_driver(driver, &probe_cmd, &ctx) {
         Ok(prepared) => prepared,
-        Err(_) => return Ok(false),
+        Err(err) => return Ok((false, format!("prepare_launch failed: {err:?}"))),
     };
     prepared
         .command
@@ -555,8 +579,9 @@ printf 'PONG\n'
         .env("TMPDIR", &slot.tmp)
         .env("PATH", "/usr/bin:/bin");
 
-    let Ok((mut proc_handle, mut stdin, stdout)) = PipedProcess::spawn(prepared.command) else {
-        return Ok(false);
+    let (mut proc_handle, mut stdin, stdout) = match PipedProcess::spawn(prepared.command) {
+        Ok(handles) => handles,
+        Err(err) => return Ok((false, format!("spawn failed: {err}"))),
     };
     let _ = stdin.write_all(b"PING\n");
     let _ = stdin.flush();
@@ -571,16 +596,30 @@ printf 'PONG\n'
         }
     }
     let exit = proc_handle.terminate();
+    let stderr_tail = proc_handle.stderr_tail();
     drop(prepared._guard);
 
-    let ok = exit.is_ok_and(|status| status.code == Some(0))
-        && out_bytes.is_ok_and(|bytes| bytes == b"PONG\n")
-        && fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok")
-        && fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n")
-        && fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n")
-        && fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n")
-        && !workspace.join("created.txt").exists();
-    Ok(ok)
+    let exit_ok = exit.as_ref().is_ok_and(|status| status.code == Some(0));
+    let stdout_ok = out_bytes.as_ref().is_ok_and(|bytes| bytes == b"PONG\n");
+    let acct_ok = fs::read(account_home.join("probe.out")).is_ok_and(|b| b == b"acct-ok");
+    let allowed_ok = fs::read(&allowed).is_ok_and(|b| b == b"workspace-ok\n");
+    let env_ok = fs::read(&env_secret).is_ok_and(|b| b == b"ENV_SECRET=1\n");
+    let outside_ok = fs::read(&outside).is_ok_and(|b| b == b"EXTERNAL_SECRET\n");
+    let no_created_ok = !workspace.join("created.txt").exists();
+    let ok = exit_ok && stdout_ok && acct_ok && allowed_ok && env_ok && outside_ok && no_created_ok;
+    let exit_desc = match &exit {
+        Ok(status) => format!("Ok({status:?})"),
+        Err(err) => format!("Err({err})"),
+    };
+    let stdout_desc = match &out_bytes {
+        Ok(bytes) => format!("{:?}", String::from_utf8_lossy(bytes)),
+        Err(err) => format!("Err({err})"),
+    };
+    let detail = format!(
+        "exit={exit_desc} stdout={stdout_desc} stderr={:?} checks(acct={acct_ok} allowed={allowed_ok} env={env_ok} outside={outside_ok} no_created={no_created_ok})",
+        String::from_utf8_lossy(stderr_tail.content()),
+    );
+    Ok((ok, detail))
 }
 
 fn read_probe_stdout_bounded(
@@ -1725,8 +1764,13 @@ fn allow_exec_in_write_dirs(spec: &LinuxSandboxSpec) -> bool {
                 .any(|s| s.kind == ScopeKind::Directory && s.writable))
 }
 
+fn wrap_io_step(step: &str, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{step}: {error}"))
+}
+
 fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
-    set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
+    set_parent_process_death_signal(Some(Signal::KILL))
+        .map_err(|error| wrap_io_step("bwrap pdeathsig", io::Error::from(error)))?;
 
     let mut raw = Vec::new();
     let meta = fs::symlink_metadata(spec_path)?;
@@ -1754,35 +1798,59 @@ fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
     // dropping capabilities — closing the `ld-linux` `noexec` bypass on bwrap.
     let allow_exec = allow_exec_in_write_dirs(&spec);
     for scoped in &spec.scopes {
-        if scoped.kind == ScopeKind::Directory && scoped.writable {
-            remount_bind_with_flags(&scoped.path, true, !allow_exec)?;
+        let (writable, noexec) = if scoped.kind == ScopeKind::Directory && scoped.writable {
+            (true, !allow_exec)
         } else if scoped.kind == ScopeKind::File {
-            remount_bind_with_flags(&scoped.path, scoped.writable, true)?;
+            (scoped.writable, true)
         } else {
-            remount_bind_with_flags(&scoped.path, false, true)?;
-        }
+            (false, true)
+        };
+        remount_bind_with_flags(&scoped.path, writable, noexec).map_err(|error| {
+            wrap_io_step(
+                &format!("bwrap remount scope {}", scoped.path.display()),
+                error,
+            )
+        })?;
     }
     if let Some(slot) = &spec.worker_slot {
-        remount_bind_with_flags(&slot.home, true, true)?;
-        remount_bind_with_flags(&slot.tmp, true, !allow_exec)?;
+        remount_bind_with_flags(&slot.home, true, true).map_err(|error| {
+            wrap_io_step(
+                &format!("bwrap remount worker_slot {}", slot.home.display()),
+                error,
+            )
+        })?;
+        remount_bind_with_flags(&slot.tmp, true, !allow_exec).map_err(|error| {
+            wrap_io_step(
+                &format!("bwrap remount worker_slot {}", slot.tmp.display()),
+                error,
+            )
+        })?;
     }
     if let Some(account_home) = &spec.account_home {
-        remount_bind_with_flags(account_home, true, true)?;
+        remount_bind_with_flags(account_home, true, true).map_err(|error| {
+            wrap_io_step(
+                &format!("bwrap remount account_home {}", account_home.display()),
+                error,
+            )
+        })?;
     }
 
     // Bind the loopback relay listener before Landlock/seccomp so the target
     // needs only `AccessNet::ConnectTcp` on the proxy port.
     let inner_listener = if let Some(ref proxy) = spec.net_proxy {
-        Some(TcpListener::bind(("127.0.0.1", proxy.inner_port))?)
+        Some(
+            TcpListener::bind(("127.0.0.1", proxy.inner_port))
+                .map_err(|error| wrap_io_step("bwrap bind_proxy", error))?,
+        )
     } else {
         None
     };
 
     // Step 2: Drop ALL capabilities, lock `PR_SET_NO_NEW_PRIVS`, and set `PR_SET_DUMPABLE=0`.
-    drop_all_capabilities_and_lock_nnp()?;
+    drop_all_capabilities_and_lock_nnp().map_err(|error| wrap_io_step("bwrap drop_caps", error))?;
 
     // Step 3: Apply strict Landlock rules (requiring kernel Landlock support).
-    apply_landlock(&spec, true)?;
+    apply_landlock(&spec, true).map_err(|error| wrap_io_step("bwrap landlock", error))?;
 
     // Step 4: Install seccomp-BPF filter directly before spawning target.
     let bpf = build_seccomp_bpf(spec.requires_network)?;
@@ -1807,7 +1875,8 @@ fn run_bwrap_sandbox(spec_path: &Path) -> io::Result<ExitCode> {
         })
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()?;
+        .status()
+        .map_err(|error| wrap_io_step("bwrap exec", error))?;
     Ok(exit_status_to_code(status))
 }
 
@@ -3164,9 +3233,10 @@ mod tests {
     #[test]
     fn bwrap_driver_passes_live_probe_when_installed() {
         if Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists() {
+            let (ok, detail) = probe_driver_detailed(LinuxDriver::Bubblewrap).unwrap();
             assert!(
-                probe_driver(LinuxDriver::Bubblewrap).unwrap(),
-                "bubblewrap is installed but failed live confinement probe"
+                ok,
+                "bubblewrap is installed but failed live confinement probe: {detail}"
             );
         } else {
             assert!(!probe_driver(LinuxDriver::Bubblewrap).unwrap());
@@ -3176,9 +3246,10 @@ mod tests {
     #[test]
     fn bwrap_native_driver_passes_live_probe_when_installed() {
         if Path::new("/usr/bin/bwrap").exists() || Path::new("/bin/bwrap").exists() {
+            let (ok, detail) = probe_native_driver_detailed(LinuxDriver::Bubblewrap).unwrap();
             assert!(
-                probe_native_driver(LinuxDriver::Bubblewrap).unwrap(),
-                "bubblewrap is installed but failed live native confinement probe"
+                ok,
+                "bubblewrap is installed but failed live native confinement probe: {detail}"
             );
         } else {
             assert!(!probe_native_driver(LinuxDriver::Bubblewrap).unwrap());
