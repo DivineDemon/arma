@@ -53,7 +53,7 @@ fn usage() -> ReportUsage {
     ReportUsage {
         input_tokens: ReportCount::Unavailable {},
         output_tokens: ReportCount::Estimated { value: 12 },
-        cost_micro_usd: ReportCount::Exact { value: 0 },
+        cost_pico_usd: ReportCount::Exact { value: 0 },
         cache_read_tokens: ReportCount::Unavailable {},
         retry_tokens: ReportCount::Exact { value: 7 },
     }
@@ -783,7 +783,7 @@ fn usage_keeps_unavailable_and_estimated_distinct_from_zero() {
         report.usage.output_tokens,
         ReportCount::Estimated { value: 12 }
     );
-    assert_eq!(report.usage.cost_micro_usd, ReportCount::Exact { value: 0 });
+    assert_eq!(report.usage.cost_pico_usd, ReportCount::Exact { value: 0 });
     for style in STYLES {
         let concise = render_task_report(&report, style);
         assert!(concise.contains("{{usage-input}}unavailable{{/usage-input}}"));

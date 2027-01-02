@@ -49,7 +49,7 @@ fn descriptor(selected: ModelRoute, context: u64, caps: Vec<Capability>) -> Mode
         capabilities: Some(caps),
         reasoning: None,
         prices: Some(zero_quotes()),
-        availability: None,
+        availability: Some(arma_domain::ModelAvailability::Listed),
         provenance: Some(fresh_provenance()),
     }
 }

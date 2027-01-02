@@ -1,4 +1,8 @@
-use std::{fmt, num::NonZeroU32, str::FromStr};
+use std::{
+    fmt,
+    num::{NonZeroU32, NonZeroU64},
+    str::FromStr,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -123,4 +127,69 @@ impl SchemaVersion {
     pub const fn get(self) -> u32 {
         self.0.get()
     }
+}
+
+/// Exact fixed-point USD amount in pico-USD (`10^-12` USD).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct PicoUsd(pub u64);
+
+impl PicoUsd {
+    pub const ZERO: Self = Self(0);
+
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    pub const fn checked_add(self, rhs: Self) -> Option<Self> {
+        match self.0.checked_add(rhs.0) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    pub const fn checked_sub(self, rhs: Self) -> Option<Self> {
+        match self.0.checked_sub(rhs.0) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    pub const fn saturating_add(self, rhs: Self) -> Self {
+        Self(self.0.saturating_add(rhs.0))
+    }
+}
+
+impl fmt::Display for PicoUsd {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl From<u64> for PicoUsd {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+impl From<NonZeroU64> for PicoUsd {
+    fn from(value: NonZeroU64) -> Self {
+        Self(value.get())
+    }
+}
+
+/// Shared token + pico-USD envelope across coordinator, race, and team budgets.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct TokenSpend {
+    pub tokens: u64,
+    pub spend_pico_usd: PicoUsd,
 }

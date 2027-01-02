@@ -72,6 +72,24 @@ impl AgentBudget {
     }
 }
 
+impl From<AgentBudget> for crate::TokenSpend {
+    fn from(value: AgentBudget) -> Self {
+        Self {
+            tokens: value.tokens,
+            spend_pico_usd: crate::PicoUsd::new(value.spend_pico_usd),
+        }
+    }
+}
+
+impl From<crate::TokenSpend> for AgentBudget {
+    fn from(value: crate::TokenSpend) -> Self {
+        Self {
+            tokens: value.tokens,
+            spend_pico_usd: value.spend_pico_usd.get(),
+        }
+    }
+}
+
 /// Root ceilings for every swarm opened on one ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwarmGlobalCaps {

@@ -81,7 +81,7 @@ fn counterevidence(byte: u8) -> Counterevidence {
         statement: "Managed failover is not in the cited journal path.".into(),
         evidence_ids: Vec::new(),
         tokens: 1,
-        cost: 1,
+        cost_pico_usd: arma_domain::PicoUsd::new(1),
     }
 }
 

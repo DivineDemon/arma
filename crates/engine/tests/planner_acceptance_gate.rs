@@ -215,7 +215,7 @@ fn descriptor(selected: ModelRoute) -> ModelDescriptor {
         capabilities: Some(vec![Capability::StructuredOutput]),
         reasoning: None,
         prices: None,
-        availability: None,
+        availability: Some(arma_domain::ModelAvailability::Listed),
         provenance: None,
     }
 }

@@ -71,6 +71,57 @@ fn invalid_paths_and_spend_caps_are_rejected() {
             Err(ConfigError::InvalidStateDir),
         );
     }
+    let cost_error = from_value::<ConfigLayer>(json!({
+        "spend": {
+            "mode": "capped",
+            "task_pico_usd": 100,
+            "utc_day_pico_usd": 50,
+            "utc_month_per_account_pico_usd": 200,
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        Config::resolve([cost_error], &[]),
+        Err(ConfigError::InvalidSpendCapHierarchy {
+            task_pico_usd: 100,
+            utc_day_pico_usd: 50,
+            utc_month_per_account_pico_usd: 200,
+        })
+    );
+    for (task, day, month) in [(10, 9, 20), (10, 30, 20), (30, 20, 10)] {
+        assert_eq!(
+            Config::resolve(
+                [layer(json!({
+                    "spend": {
+                        "mode": "capped",
+                        "task_pico_usd": task,
+                        "utc_day_pico_usd": day,
+                        "utc_month_per_account_pico_usd": month,
+                    }
+                }))],
+                &[]
+            ),
+            Err(ConfigError::InvalidSpendCapHierarchy {
+                task_pico_usd: task,
+                utc_day_pico_usd: day,
+                utc_month_per_account_pico_usd: month,
+            })
+        );
+    }
+    assert!(
+        Config::resolve(
+            [layer(json!({
+                "spend": {
+                    "mode": "capped",
+                    "task_pico_usd": 10,
+                    "utc_day_pico_usd": 10,
+                    "utc_month_per_account_pico_usd": 10,
+                }
+            }))],
+            &[]
+        )
+        .is_ok()
+    );
     for invalid in [json!(0), json!(-1), json!(1.5), json!("1")] {
         let error = from_value::<ConfigLayer>(json!({
             "spend": {

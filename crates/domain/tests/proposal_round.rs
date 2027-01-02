@@ -38,7 +38,7 @@ fn limits() -> IsolationLimits {
         max_retries: 1,
         max_attempts: 2,
         max_tokens: 100,
-        max_cost: 50,
+        max_cost_pico_usd: arma_domain::PicoUsd::new(50),
         peers_visible_before_first_submission: false,
         author_context: AuthorContextPolicy::Withhold,
         ambient_injections: Vec::new(),
@@ -50,7 +50,7 @@ fn submission(attempt: u32, tokens: u64, cost: u64, answer: &str) -> ProposalSub
     ProposalSubmission {
         attempt,
         tokens,
-        cost,
+        cost_pico_usd: arma_domain::PicoUsd::new(cost),
         answer: answer.into(),
         citations: vec![ProposalCitation {
             locator: SOURCE.into(),
@@ -207,24 +207,24 @@ fn retries_tokens_cost_and_attempts_reject_overflow() {
     ));
 
     let mut cost = round_with(vec![reviewer(ALPHA_ANSWER)]);
-    cost.reviewers[0].limits.max_cost = 6;
+    cost.reviewers[0].limits.max_cost_pico_usd = arma_domain::PicoUsd::new(6);
     cost.reviewers[0]
         .submissions
         .push(submission(2, 1, 3, "ALPHA_COST"));
     assert!(matches!(
         assess_proposal_round(&cost),
         Err(ProposalRoundError::CostExceeded {
-            cost: 7,
-            max_cost: 6,
+            cost_pico_usd,
+            max_cost_pico_usd,
             ..
-        })
+        }) if cost_pico_usd.get() == 7 && max_cost_pico_usd.get() == 6
     ));
 
     let mut bounded = round_with(vec![reviewer(ALPHA_ANSWER)]);
     bounded.reviewers[0].limits.max_retries = 1;
     bounded.reviewers[0].limits.max_attempts = 2;
     bounded.reviewers[0].limits.max_tokens = 13;
-    bounded.reviewers[0].limits.max_cost = 7;
+    bounded.reviewers[0].limits.max_cost_pico_usd = arma_domain::PicoUsd::new(7);
     bounded.reviewers[0]
         .submissions
         .push(submission(2, 3, 3, "ALPHA_WITHIN_CAP"));

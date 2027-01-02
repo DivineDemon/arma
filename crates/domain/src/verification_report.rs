@@ -80,7 +80,7 @@ pub enum ReportCount {
 pub struct ReportUsage {
     pub input_tokens: ReportCount,
     pub output_tokens: ReportCount,
-    pub cost_micro_usd: ReportCount,
+    pub cost_pico_usd: ReportCount,
     pub cache_read_tokens: ReportCount,
     pub retry_tokens: ReportCount,
 }
@@ -1011,7 +1011,7 @@ fn push_usage(out: &mut String, usage: &ReportUsage, detail: ReportDetail) {
     out.push_str("{{usage}}");
     push_tag(out, "usage-input", &count_text(usage.input_tokens));
     push_tag(out, "usage-output", &count_text(usage.output_tokens));
-    push_tag(out, "usage-cost", &count_text(usage.cost_micro_usd));
+    push_tag(out, "usage-cost", &count_text(usage.cost_pico_usd));
     if detail == ReportDetail::Audit {
         push_tag(out, "usage-cache", &count_text(usage.cache_read_tokens));
         push_tag(out, "usage-retry", &count_text(usage.retry_tokens));

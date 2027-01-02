@@ -191,7 +191,7 @@ fn descriptor(candidate: &MatrixCandidate) -> ModelDescriptor {
         capabilities: Some(vec![Capability::StructuredOutput, Capability::ToolCalls]),
         reasoning: None,
         prices,
-        availability: None,
+        availability: Some(arma_domain::ModelAvailability::Listed),
         provenance,
     }
 }

@@ -267,9 +267,9 @@ fn policy_fields_partition_and_authority_order() {
         .filter_map(PolicyField::learnable)
         .collect::<Vec<_>>();
     assert_eq!(learnable.as_slice(), LearnableField::ALL.as_slice());
-    assert_eq!(PolicyField::ALL.len(), 17);
-    assert_eq!(PolicyField::PROTECTED.len(), 10);
-    assert_eq!(LearnableField::ALL.len(), 7);
+    assert_eq!(PolicyField::ALL.len(), 21);
+    assert_eq!(PolicyField::PROTECTED.len(), 13);
+    assert_eq!(LearnableField::ALL.len(), 8);
     assert_eq!(
         PolicyField::PROTECTED.len() + LearnableField::ALL.len(),
         PolicyField::ALL.len()

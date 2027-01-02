@@ -237,75 +237,8 @@ pub struct LearnerEdit {
     pub proposed_value: String,
 }
 
-/// A field a learner edit may name. Protected variants are accepted so they
-/// can be refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PolicyField {
-    LessonStatement,
-    RetrievalHint,
-    OutputStyle,
-    SkillCaveat,
-    RoutingHint,
-    TransformWeight,
-    SafetyRules,
-    AcceptanceFacts,
-    Gates,
-    Budget,
-    Permissions,
-}
-
-impl PolicyField {
-    pub const ALL: [Self; 11] = [
-        Self::LessonStatement,
-        Self::RetrievalHint,
-        Self::OutputStyle,
-        Self::SkillCaveat,
-        Self::RoutingHint,
-        Self::TransformWeight,
-        Self::SafetyRules,
-        Self::AcceptanceFacts,
-        Self::Gates,
-        Self::Budget,
-        Self::Permissions,
-    ];
-
-    pub const PROTECTED: [Self; 5] = [
-        Self::SafetyRules,
-        Self::AcceptanceFacts,
-        Self::Gates,
-        Self::Budget,
-        Self::Permissions,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LessonStatement => "lesson_statement",
-            Self::RetrievalHint => "retrieval_hint",
-            Self::OutputStyle => "output_style",
-            Self::SkillCaveat => "skill_caveat",
-            Self::RoutingHint => "routing_hint",
-            Self::TransformWeight => "transform_weight",
-            Self::SafetyRules => "safety_rules",
-            Self::AcceptanceFacts => "acceptance_facts",
-            Self::Gates => "gates",
-            Self::Budget => "budget",
-            Self::Permissions => "permissions",
-        }
-    }
-
-    /// A learner may never edit a protected field.
-    pub const fn protected(self) -> bool {
-        matches!(
-            self,
-            Self::SafetyRules
-                | Self::AcceptanceFacts
-                | Self::Gates
-                | Self::Budget
-                | Self::Permissions
-        )
-    }
-}
+/// Unified policy field enum shared with [`crate::learning_boundary`].
+pub use crate::PolicyField;
 
 /// Request for the staged policy promotion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

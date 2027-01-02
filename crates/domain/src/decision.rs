@@ -79,15 +79,16 @@ pub struct Alternative {
 }
 
 /// Dimension a criterion compares. Matrix scores are [`crate::assess_evidence_grades`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CriterionDimension {
     Requirements,
-    Risk,
-    Cost,
-    Complexity,
+    Benchmarks,
     Reproducibility,
     Security,
+    Risk,
+    Complexity,
+    Cost,
 }
 
 /// Named criterion. The record stores the dimension, not a score.

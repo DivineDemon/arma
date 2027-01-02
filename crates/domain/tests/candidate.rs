@@ -739,6 +739,60 @@ fn open_rejects_non_race_incomplete_field_and_unbounded_budget() {
             actual: 1
         })
     ));
+    // FreeOnly race: zero spend budget allows zero-spend evaluation charges while
+    // rejecting positive spend charges.
+    let mut free_race = CompetitiveRace::open(
+        &field.plan,
+        &field.agents,
+        baseline.clone(),
+        contract.clone(),
+        ComparisonBudget {
+            tokens: 20,
+            spend_pico_usd: 0,
+            evaluations: 4,
+        },
+    )
+    .unwrap();
+    let free_digest = free_race
+        .context(&field.bus, &field.agents[0].lease, at(NOW))
+        .unwrap()
+        .workspace_digest;
+    let zero_charge = free_race
+        .charge_evaluation(
+            &field.bus,
+            &field.coordinator,
+            at(NOW),
+            EvaluationRequest {
+                slot: 0,
+                charge: ComparisonCharge {
+                    tokens: 1,
+                    spend_pico_usd: 0,
+                },
+                claimed_workspace: free_digest,
+            },
+        )
+        .unwrap();
+    assert_eq!(zero_charge.spend_pico_usd, 0);
+    assert!(matches!(
+        free_race.charge_evaluation(
+            &field.bus,
+            &field.coordinator,
+            at(NOW),
+            EvaluationRequest {
+                slot: 0,
+                charge: ComparisonCharge {
+                    tokens: 1,
+                    spend_pico_usd: 1,
+                },
+                claimed_workspace: free_digest,
+            },
+        ),
+        Err(CandidateError::BudgetExhausted {
+            slot: 0,
+            dimension: ComparisonDimension::SpendPicoUsd,
+        })
+    ));
+
     assert!(matches!(
         CompetitiveRace::open(
             &field.plan,

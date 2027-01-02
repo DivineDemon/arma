@@ -82,6 +82,24 @@ pub struct ComparisonCharge {
     pub spend_pico_usd: u64,
 }
 
+impl From<ComparisonCharge> for crate::TokenSpend {
+    fn from(value: ComparisonCharge) -> Self {
+        Self {
+            tokens: value.tokens,
+            spend_pico_usd: crate::PicoUsd::new(value.spend_pico_usd),
+        }
+    }
+}
+
+impl From<crate::TokenSpend> for ComparisonCharge {
+    fn from(value: crate::TokenSpend) -> Self {
+        Self {
+            tokens: value.tokens,
+            spend_pico_usd: value.spend_pico_usd.get(),
+        }
+    }
+}
+
 /// Which comparison ceiling a charge or an open failed against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComparisonDimension {
@@ -506,7 +524,7 @@ impl CompetitiveRace {
         if workspace_digest != request.claimed_workspace {
             return Err(CandidateError::ForeignWorkspace { slot });
         }
-        if request.charge.tokens == 0 || request.charge.spend_pico_usd == 0 {
+        if request.charge.tokens == 0 {
             return Err(CandidateError::EmptyCharge);
         }
         self.ensure_clock(now)?;
@@ -859,7 +877,7 @@ fn assign_slices(
             dimension: ComparisonDimension::Tokens,
         });
     }
-    if budget.spend_pico_usd < count_u64 {
+    if budget.spend_pico_usd > 0 && budget.spend_pico_usd < count_u64 {
         return Err(CandidateError::ComparisonBudgetTooSmall {
             dimension: ComparisonDimension::SpendPicoUsd,
         });

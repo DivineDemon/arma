@@ -9,10 +9,10 @@ pub use identity::{
     ConflictId, ConflictOfInterestId, ConveneLaterId, CorrelationId, CounterevidenceId,
     CredentialRefId, DebateClaimId, DecisionEvidenceId, DecisionId, DissentId, EvaluationCaseId,
     EvaluationCriterionId, EventId, ExaminedClaimId, FalsifierId, IdempotencyKey, KnownIssueId,
-    LeaseId, MemoryId, ProjectId, ProviderAccountId, QuotaBudgetId, ResearchCitationId,
+    LeaseId, MemoryId, PicoUsd, ProjectId, ProviderAccountId, QuotaBudgetId, ResearchCitationId,
     ReservationId, RootTaskId, RouteId, SchemaVersion, SessionId, StakeId, StrategyNodeId,
-    ToolCallId, TranscriptEntryId, UncertaintyId, UnresolvedRiskId, UtcTimestamp, VerificationId,
-    WorkUnitId,
+    TokenSpend, ToolCallId, TranscriptEntryId, UncertaintyId, UnresolvedRiskId, UtcTimestamp,
+    VerificationId, WorkUnitId,
 };
 
 mod task;

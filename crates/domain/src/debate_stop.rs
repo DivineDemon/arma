@@ -34,7 +34,7 @@ use thiserror::Error;
 
 use crate::{
     AgentId, Alternative, AlternativeId, CounterevidenceId, DebateClaimId, DecisionEvidenceId,
-    DecisionId, Dissent, DissentId, SchemaVersion, Stake, StakeId, StakeReversibility,
+    DecisionId, Dissent, DissentId, PicoUsd, SchemaVersion, Stake, StakeId, StakeReversibility,
 };
 
 /// Inclusive caps for the whole debate, including earlier rounds.
@@ -44,7 +44,7 @@ pub struct DebateBudget {
     pub max_rounds: u32,
     pub max_agents: u32,
     pub max_tokens: u64,
-    pub max_cost: u64,
+    pub max_cost_pico_usd: PicoUsd,
 }
 
 /// One claim in a round. Only a new material statement can extend the debate.
@@ -101,7 +101,7 @@ pub struct DebateRound {
     pub dissent: Vec<Dissent>,
     pub votes: Vec<DebateVote>,
     pub tokens: u64,
-    pub cost: u64,
+    pub cost_pico_usd: PicoUsd,
 }
 
 /// A decision that already stopped. Paraphrases of `statements` do not reopen it.
@@ -171,7 +171,7 @@ pub struct DebateSpend {
     pub rounds: u32,
     pub agents: u32,
     pub tokens: u64,
-    pub cost: u64,
+    pub cost_pico_usd: PicoUsd,
 }
 
 /// A statement or source that was not already in the debate.
@@ -348,8 +348,11 @@ pub enum DebateStopError {
     RoundsExceeded { rounds: u32, max_rounds: u32 },
     #[error("debate spent {tokens} tokens but the limit is {max_tokens}")]
     TokensExceeded { tokens: u64, max_tokens: u64 },
-    #[error("debate spent {cost} but the limit is {max_cost}")]
-    CostExceeded { cost: u64, max_cost: u64 },
+    #[error("debate spent {cost_pico_usd} pico-USD but the limit is {max_cost_pico_usd} pico-USD")]
+    CostExceeded {
+        cost_pico_usd: PicoUsd,
+        max_cost_pico_usd: PicoUsd,
+    },
     #[error("debate seated {agents} agents but the limit is {max_agents}")]
     AgentCapExceeded { agents: u32, max_agents: u32 },
     #[error("forced consensus is not a debate outcome")]
@@ -369,7 +372,7 @@ struct Catalog {
     corpus: BTreeSet<String>,
     dissent: Vec<Dissent>,
     tokens: u64,
-    cost: u64,
+    cost_pico_usd: PicoUsd,
 }
 
 struct Prepared {
@@ -539,10 +542,10 @@ fn check_caps(
             max_tokens: budget.max_tokens,
         });
     }
-    if spent.cost > budget.max_cost {
+    if spent.cost_pico_usd > budget.max_cost_pico_usd {
         return Err(DebateStopError::CostExceeded {
-            cost: spent.cost,
-            max_cost: budget.max_cost,
+            cost_pico_usd: spent.cost_pico_usd,
+            max_cost_pico_usd: budget.max_cost_pico_usd,
         });
     }
     if spent.agents > budget.max_agents {
@@ -558,7 +561,9 @@ fn cap_status(spent: &DebateSpend, budget: &DebateBudget) -> CapStatus {
     CapStatus {
         rounds: spent.rounds >= budget.max_rounds,
         tokens: spent.tokens >= budget.max_tokens,
-        cost: spent.cost >= budget.max_cost,
+        // Under FreeOnly (`max_cost_pico_usd == 0`), zero-cost rounds do not exhaust
+        // the budget; any non-zero spend still fails closed in `check_caps`.
+        cost: budget.max_cost_pico_usd.get() > 0 && spent.cost_pico_usd >= budget.max_cost_pico_usd,
         agents: spent.agents >= budget.max_agents,
     }
 }
@@ -576,7 +581,7 @@ fn prepare(input: &DebateStop) -> Result<Prepared, DebateStopError> {
         corpus: BTreeSet::new(),
         dissent: Vec::new(),
         tokens: 0,
-        cost: 0,
+        cost_pico_usd: PicoUsd::ZERO,
     };
     for (offset, round) in input.prior_rounds.iter().enumerate() {
         let expected = u32::try_from(offset)
@@ -614,7 +619,7 @@ fn prepare(input: &DebateStop) -> Result<Prepared, DebateStopError> {
             rounds: input.round.index,
             agents,
             tokens: catalog.tokens,
-            cost: catalog.cost,
+            cost_pico_usd: catalog.cost_pico_usd,
         },
         stakes,
         unresolved,
@@ -743,9 +748,9 @@ fn validate_round(
         .tokens
         .checked_add(round.tokens)
         .ok_or(DebateStopError::TokenOverflow)?;
-    catalog.cost = catalog
-        .cost
-        .checked_add(round.cost)
+    catalog.cost_pico_usd = catalog
+        .cost_pico_usd
+        .checked_add(round.cost_pico_usd)
         .ok_or(DebateStopError::CostOverflow)?;
     Ok(votes)
 }

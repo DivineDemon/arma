@@ -32,7 +32,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    AgentId, DecisionId, EvaluationCriterion, EvaluationCriterionId, SchemaVersion, Sha256Digest,
+    AgentId, DecisionId, EvaluationCriterion, EvaluationCriterionId, PicoUsd, SchemaVersion,
+    Sha256Digest,
     canon::{CanonJsonHasher, hex_encode},
 };
 
@@ -128,8 +129,8 @@ pub struct IsolationLimits {
     pub max_attempts: u32,
     /// Inclusive cap on the sum of attempt token counts.
     pub max_tokens: u64,
-    /// Inclusive cap on the sum of attempt cost.
-    pub max_cost: u64,
+    /// Inclusive cap on the sum of attempt cost in pico-USD.
+    pub max_cost_pico_usd: PicoUsd,
     /// Recorded host fact for the period before this reviewer's first submission.
     pub peers_visible_before_first_submission: bool,
     pub author_context: AuthorContextPolicy,
@@ -172,7 +173,7 @@ pub struct ProposalCitation {
 pub struct ProposalSubmission {
     pub attempt: u32,
     pub tokens: u64,
-    pub cost: u64,
+    pub cost_pico_usd: PicoUsd,
     pub answer: String,
     pub citations: Vec<ProposalCitation>,
 }
@@ -244,7 +245,7 @@ pub struct RecordedIsolationLimits {
     pub max_retries: u32,
     pub max_attempts: u32,
     pub max_tokens: u64,
-    pub max_cost: u64,
+    pub max_cost_pico_usd: PicoUsd,
     pub peers_visible_before_first_submission: bool,
     pub author_context: AuthorContextPolicy,
     pub ambient_injections: Vec<AmbientInjection>,
@@ -258,7 +259,7 @@ pub struct RecordedProposal {
     pub reviewer: AgentId,
     pub attempt: u32,
     pub tokens: u64,
-    pub cost: u64,
+    pub cost_pico_usd: PicoUsd,
     pub answer: String,
     pub citations: Vec<ProposalCitation>,
 }
@@ -394,11 +395,13 @@ pub enum ProposalRoundError {
         tokens: u64,
         max_tokens: u64,
     },
-    #[error("reviewer {reviewer} spent {cost} but the limit is {max_cost}")]
+    #[error(
+        "reviewer {reviewer} spent {cost_pico_usd} pico-USD but the limit is {max_cost_pico_usd} pico-USD"
+    )]
     CostExceeded {
         reviewer: AgentId,
-        cost: u64,
-        max_cost: u64,
+        cost_pico_usd: PicoUsd,
+        max_cost_pico_usd: PicoUsd,
     },
     #[error("reviewer {reviewer} attempt {attempt} has a blank answer")]
     BlankAnswer { reviewer: AgentId, attempt: u32 },
@@ -510,7 +513,7 @@ pub fn assess_proposal_round(
                 reviewer: reviewer.reviewer,
                 attempt: submission.attempt,
                 tokens: submission.tokens,
-                cost: submission.cost,
+                cost_pico_usd: submission.cost_pico_usd,
                 answer: submission.answer.clone(),
                 citations: submission.citations.clone(),
             });
@@ -691,7 +694,7 @@ fn prepare_reviewer(reviewer: &ReviewerProposal) -> Result<PreparedReviewer, Pro
             max_retries: limits.max_retries,
             max_attempts: limits.max_attempts,
             max_tokens: limits.max_tokens,
-            max_cost: limits.max_cost,
+            max_cost_pico_usd: limits.max_cost_pico_usd,
             peers_visible_before_first_submission: limits.peers_visible_before_first_submission,
             author_context: limits.author_context,
             ambient_injections: ambient,
@@ -762,12 +765,15 @@ fn normalize_submissions(
                 max_tokens: limits.max_tokens,
             }
         })?;
-        cost = bounded_total(cost, submission.cost, limits.max_cost).map_err(|_| {
-            ProposalRoundError::CostExceeded {
-                reviewer,
-                cost: saturating_report(cost, submission.cost),
-                max_cost: limits.max_cost,
-            }
+        cost = bounded_total(
+            cost,
+            submission.cost_pico_usd.get(),
+            limits.max_cost_pico_usd.get(),
+        )
+        .map_err(|_| ProposalRoundError::CostExceeded {
+            reviewer,
+            cost_pico_usd: PicoUsd::new(saturating_report(cost, submission.cost_pico_usd.get())),
+            max_cost_pico_usd: limits.max_cost_pico_usd,
         })?;
         let answer = submission.answer.trim();
         if answer.is_empty() {
@@ -802,7 +808,7 @@ fn normalize_submissions(
         prepared.push(ProposalSubmission {
             attempt: submission.attempt,
             tokens: submission.tokens,
-            cost: submission.cost,
+            cost_pico_usd: submission.cost_pico_usd,
             answer: answer.to_owned(),
             citations,
         });

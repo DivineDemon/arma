@@ -26,17 +26,19 @@ use thiserror::Error;
 
 use crate::{
     AdmissibleEvidenceClass, Alternative, AlternativeId, Confidence, ConfidenceClaimId,
-    DecisionEvidence, DecisionEvidenceId, DecisionId, EvidenceKind, SchemaVersion,
+    CriterionDimension, DecisionEvidence, DecisionEvidenceId, DecisionId, EvidenceKind,
+    SCORE_SCALE, SchemaVersion,
 };
 
-/// Millionths scale for evidence quality and matrix cells.
-pub const EVIDENCE_SCORE_SCALE: u64 = 1_000_000;
+/// Millionths scale for evidence quality and matrix cells (unified with [`SCORE_SCALE`]).
+pub const EVIDENCE_SCORE_SCALE: u64 = SCORE_SCALE;
 
 /// Fixed comparison axes in ranking order.
-pub const MATRIX_AXES: [MatrixAxis; 6] = [
+pub const MATRIX_AXES: [MatrixAxis; 7] = [
     MatrixAxis::Requirements,
     MatrixAxis::Benchmarks,
     MatrixAxis::Reproducibility,
+    MatrixAxis::Security,
     MatrixAxis::Risk,
     MatrixAxis::Complexity,
     MatrixAxis::Cost,
@@ -49,6 +51,7 @@ pub enum MatrixAxis {
     Requirements,
     Benchmarks,
     Reproducibility,
+    Security,
     Risk,
     Complexity,
     Cost,
@@ -60,9 +63,38 @@ impl MatrixAxis {
             Self::Requirements => "requirements",
             Self::Benchmarks => "benchmarks",
             Self::Reproducibility => "reproducibility",
+            Self::Security => "security",
             Self::Risk => "risk",
             Self::Complexity => "complexity",
             Self::Cost => "cost",
+        }
+    }
+}
+
+impl From<CriterionDimension> for MatrixAxis {
+    fn from(dimension: CriterionDimension) -> Self {
+        match dimension {
+            CriterionDimension::Requirements => Self::Requirements,
+            CriterionDimension::Benchmarks => Self::Benchmarks,
+            CriterionDimension::Reproducibility => Self::Reproducibility,
+            CriterionDimension::Security => Self::Security,
+            CriterionDimension::Risk => Self::Risk,
+            CriterionDimension::Complexity => Self::Complexity,
+            CriterionDimension::Cost => Self::Cost,
+        }
+    }
+}
+
+impl From<MatrixAxis> for CriterionDimension {
+    fn from(axis: MatrixAxis) -> Self {
+        match axis {
+            MatrixAxis::Requirements => Self::Requirements,
+            MatrixAxis::Benchmarks => Self::Benchmarks,
+            MatrixAxis::Reproducibility => Self::Reproducibility,
+            MatrixAxis::Security => Self::Security,
+            MatrixAxis::Risk => Self::Risk,
+            MatrixAxis::Complexity => Self::Complexity,
+            MatrixAxis::Cost => Self::Cost,
         }
     }
 }
@@ -581,6 +613,15 @@ mod tests {
         assert!(!EvidenceQualityTier::ConfidenceOnly.admits_as_proof());
         assert!(EvidenceQualityTier::ArtifactDigest.admits_as_proof());
         assert_eq!(MATRIX_AXES[0], MatrixAxis::Requirements);
-        assert_eq!(MATRIX_AXES[5], MatrixAxis::Cost);
+        assert_eq!(MATRIX_AXES[6], MatrixAxis::Cost);
+        assert_eq!(MATRIX_AXES.len(), 7);
+        assert_eq!(
+            MatrixAxis::from(crate::CriterionDimension::Security),
+            MatrixAxis::Security
+        );
+        assert_eq!(
+            crate::CriterionDimension::from(MatrixAxis::Benchmarks),
+            crate::CriterionDimension::Benchmarks
+        );
     }
 }

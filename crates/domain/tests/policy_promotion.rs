@@ -548,6 +548,10 @@ fn protected_policy_field_cannot_be_edited_by_learner() {
             && !PolicyField::LessonStatement.protected()
             && !PolicyField::TransformWeight.protected()
     );
+    assert_eq!(
+        std::any::TypeId::of::<arma_domain::PolicyField>(),
+        std::any::TypeId::of::<arma_domain::policy_promotion::PolicyField>()
+    );
 }
 
 #[test]

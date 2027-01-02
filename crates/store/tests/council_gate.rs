@@ -398,7 +398,7 @@ fn limits() -> IsolationLimits {
         max_retries: 1,
         max_attempts: 2,
         max_tokens: 100,
-        max_cost: 100,
+        max_cost_pico_usd: arma_domain::PicoUsd::new(100),
         peers_visible_before_first_submission: false,
         author_context: AuthorContextPolicy::Withhold,
         ambient_injections: vec![AmbientInjection {
@@ -432,7 +432,7 @@ fn reviewer(case: &Case, agent: AgentId, answer: &str, read_blog: bool) -> Revie
         submissions: vec![ProposalSubmission {
             attempt: 1,
             tokens: 20,
-            cost: 1,
+            cost_pico_usd: arma_domain::PicoUsd::new(1),
             answer: answer.into(),
             citations: vec![ProposalCitation {
                 locator: JOURNAL_LOCATOR.into(),
@@ -548,7 +548,7 @@ fn counterevidence(case: &Case) -> Counterevidence {
         statement: LOCAL_FINDING.into(),
         evidence_ids: vec![case.counter_evidence.id],
         tokens: 8,
-        cost: 2,
+        cost_pico_usd: arma_domain::PicoUsd::new(2),
     }
 }
 
@@ -587,7 +587,7 @@ fn examine(case: &Case, evidence: &[DecisionEvidence]) -> Examined {
         budget: CrossExaminationBudget {
             max_challenges: 4,
             max_tokens: 100,
-            max_cost: 100,
+            max_cost_pico_usd: arma_domain::PicoUsd::new(100),
         },
         claims: vec![
             ExaminedClaim {
@@ -618,7 +618,7 @@ fn examine(case: &Case, evidence: &[DecisionEvidence]) -> Examined {
             statement: "The benchmark readings do not agree.".into(),
             evidence_ids: vec![case.counter_evidence.id],
             tokens: 10,
-            cost: 2,
+            cost_pico_usd: arma_domain::PicoUsd::new(2),
         }],
         counterevidence: vec![item.clone()],
         risks: vec![UnresolvedRisk {
@@ -1015,7 +1015,7 @@ fn debate_budget() -> DebateBudget {
         max_rounds: 3,
         max_agents: 3,
         max_tokens: 100,
-        max_cost: 100,
+        max_cost_pico_usd: arma_domain::PicoUsd::new(100),
     }
 }
 
@@ -1054,7 +1054,7 @@ fn debate(case: &Case, evidence: &[DecisionEvidence]) {
             }],
             votes: votes(case),
             tokens: 10,
-            cost: 1,
+            cost_pico_usd: arma_domain::PicoUsd::new(1),
         },
         prior_stop: None,
         settlement: SettlementClaim::Open {},
@@ -1127,7 +1127,7 @@ fn debate(case: &Case, evidence: &[DecisionEvidence]) {
             dissent: vec![],
             votes: vec![],
             tokens: 1,
-            cost: 1,
+            cost_pico_usd: arma_domain::PicoUsd::new(1),
         }],
         round: DebateRound {
             index: 2,
@@ -1148,7 +1148,7 @@ fn debate(case: &Case, evidence: &[DecisionEvidence]) {
             dissent: vec![],
             votes: votes(case),
             tokens: 1,
-            cost: 1,
+            cost_pico_usd: arma_domain::PicoUsd::new(1),
         },
         prior_stop: None,
         settlement: SettlementClaim::Open {},

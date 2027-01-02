@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{CredentialRefId, ModelDescriptor, ModelRoute, Role, RoleBudget, RolePolicy};
+use crate::{CredentialRefId, ModelDescriptor, ModelRoute, PicoUsd, Role, RoleBudget, RolePolicy};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -16,6 +16,59 @@ pub enum SpendLimit {
         utc_day_pico_usd: NonZeroU64,
         utc_month_per_account_pico_usd: NonZeroU64,
     },
+}
+
+impl SpendLimit {
+    pub const fn task_cap(self) -> PicoUsd {
+        match self {
+            Self::FreeOnly => PicoUsd::ZERO,
+            Self::Capped { task_pico_usd, .. } => PicoUsd::new(task_pico_usd.get()),
+        }
+    }
+
+    pub const fn day_cap(self) -> PicoUsd {
+        match self {
+            Self::FreeOnly => PicoUsd::ZERO,
+            Self::Capped {
+                utc_day_pico_usd, ..
+            } => PicoUsd::new(utc_day_pico_usd.get()),
+        }
+    }
+
+    pub const fn month_cap(self) -> PicoUsd {
+        match self {
+            Self::FreeOnly => PicoUsd::ZERO,
+            Self::Capped {
+                utc_month_per_account_pico_usd,
+                ..
+            } => PicoUsd::new(utc_month_per_account_pico_usd.get()),
+        }
+    }
+
+    pub const fn allows_spend(self, amount: PicoUsd) -> bool {
+        amount.get() <= self.task_cap().get()
+    }
+
+    pub fn validate(self) -> Result<(), ConfigError> {
+        if let Self::Capped {
+            task_pico_usd,
+            utc_day_pico_usd,
+            utc_month_per_account_pico_usd,
+        } = self
+        {
+            let task = task_pico_usd.get();
+            let day = utc_day_pico_usd.get();
+            let month = utc_month_per_account_pico_usd.get();
+            if task > day || day > month {
+                return Err(ConfigError::InvalidSpendCapHierarchy {
+                    task_pico_usd: task,
+                    utc_day_pico_usd: day,
+                    utc_month_per_account_pico_usd: month,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One layer of settings from an authorized configuration source.
@@ -57,6 +110,14 @@ pub enum ConfigError {
         requested: u64,
         ceiling: u64,
     },
+    #[error(
+        "spend caps must satisfy task ({task_pico_usd}) <= utc_day ({utc_day_pico_usd}) <= utc_month_per_account ({utc_month_per_account_pico_usd})"
+    )]
+    InvalidSpendCapHierarchy {
+        task_pico_usd: u64,
+        utc_day_pico_usd: u64,
+        utc_month_per_account_pico_usd: u64,
+    },
     #[error("credential must be an environment reference of the form ${{NAME}}")]
     InvalidEnvironmentRef,
     #[error("the credential environment variable is missing or empty")]
@@ -91,6 +152,7 @@ impl Config {
             }
         }
 
+        config.spend.validate()?;
         if let Some(dir) = &config.state_dir
             && (dir.parent().is_none()
                 || !dir.is_absolute()

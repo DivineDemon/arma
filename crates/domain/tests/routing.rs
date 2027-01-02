@@ -196,7 +196,7 @@ fn distinguishes_unknown_unsupported_and_unavailable() {
     };
     assert_eq!(
         model.validate_task(&task),
-        Err(Error::Unknown("capabilities"))
+        Err(Error::Unknown("availability"))
     );
     assert_eq!(
         model.observation_age_ms(UtcTimestamp::from_unix_millis(0)),
@@ -212,10 +212,29 @@ fn distinguishes_unknown_unsupported_and_unavailable() {
         assert_eq!(serialized.get(field), Some(&Value::Null));
     }
 
+    model.availability = Some(ModelAvailability::Listed);
+    assert_eq!(
+        model.validate_task(&task),
+        Err(Error::Unknown("capabilities"))
+    );
     model.capabilities = Some(vec![Capability::ToolCalls]);
     assert_eq!(
         model.validate_task(&task),
         Err(Error::Unsupported("capabilities"))
+    );
+    model.prices = Some(vec![
+        arma_domain::PriceQuote {
+            unit: PriceUnit::InputToken,
+            pico_usd: 10,
+        },
+        arma_domain::PriceQuote {
+            unit: PriceUnit::InputToken,
+            pico_usd: 20,
+        },
+    ]);
+    assert_eq!(
+        model.validate_task(&ModelRequirements::default()),
+        Err(Error::DuplicatePriceUnit(PriceUnit::InputToken))
     );
     model.availability = Some(ModelAvailability::Unavailable);
     assert_eq!(

@@ -25,7 +25,7 @@ use thiserror::Error;
 
 use crate::{
     AgentId, ChallengeId, CounterevidenceId, DecisionEvidence, DecisionEvidenceId, DecisionId,
-    Dissent, DissentId, EvaluationCriterionId, ExaminedClaimId, RouteId, SchemaVersion,
+    Dissent, DissentId, EvaluationCriterionId, ExaminedClaimId, PicoUsd, RouteId, SchemaVersion,
     Sha256Digest, UnresolvedRiskId, UtcTimestamp, canon::normalize_statement_ascii,
 };
 
@@ -57,8 +57,8 @@ pub struct CrossExaminationBudget {
     pub max_challenges: u32,
     /// Inclusive cap on the sum of challenge and counterevidence tokens.
     pub max_tokens: u64,
-    /// Inclusive cap on the sum of challenge and counterevidence cost.
-    pub max_cost: u64,
+    /// Inclusive cap on the sum of challenge and counterevidence cost in pico-USD.
+    pub max_cost_pico_usd: PicoUsd,
 }
 
 /// What a challenge attacks.
@@ -95,7 +95,7 @@ pub struct Challenge {
     pub statement: String,
     pub evidence_ids: Vec<DecisionEvidenceId>,
     pub tokens: u64,
-    pub cost: u64,
+    pub cost_pico_usd: PicoUsd,
 }
 
 /// Disconfirming evidence bound to a claim and optional challenge.
@@ -110,7 +110,7 @@ pub struct Counterevidence {
     pub statement: String,
     pub evidence_ids: Vec<DecisionEvidenceId>,
     pub tokens: u64,
-    pub cost: u64,
+    pub cost_pico_usd: PicoUsd,
 }
 
 /// A residual risk that remains after challenges.
@@ -404,8 +404,11 @@ pub enum CrossExaminationError {
     },
     #[error("round used {tokens} tokens but the limit is {max_tokens}")]
     TokensExceeded { tokens: u64, max_tokens: u64 },
-    #[error("round spent {cost} but the limit is {max_cost}")]
-    CostExceeded { cost: u64, max_cost: u64 },
+    #[error("round spent {cost_pico_usd} pico-USD but the limit is {max_cost_pico_usd} pico-USD")]
+    CostExceeded {
+        cost_pico_usd: PicoUsd,
+        max_cost_pico_usd: PicoUsd,
+    },
 }
 
 /// Validate the round, reject evidence-free support, route subjects, and keep
@@ -560,7 +563,7 @@ fn prepare(round: &CrossExaminationRound) -> Result<PreparedRound, CrossExaminat
             },
         )?;
         tokens = tokens.saturating_add(challenge.tokens);
-        cost = cost.saturating_add(challenge.cost);
+        cost = cost.saturating_add(challenge.cost_pico_usd.get());
         challenges.push(Challenge {
             id: challenge.id,
             challenger: challenge.challenger,
@@ -569,7 +572,7 @@ fn prepare(round: &CrossExaminationRound) -> Result<PreparedRound, CrossExaminat
             statement: challenge.statement.trim().to_owned(),
             evidence_ids: challenge.evidence_ids.clone(),
             tokens: challenge.tokens,
-            cost: challenge.cost,
+            cost_pico_usd: challenge.cost_pico_usd,
         });
     }
 
@@ -624,7 +627,7 @@ fn prepare(round: &CrossExaminationRound) -> Result<PreparedRound, CrossExaminat
             },
         )?;
         tokens = tokens.saturating_add(item.tokens);
-        cost = cost.saturating_add(item.cost);
+        cost = cost.saturating_add(item.cost_pico_usd.get());
         counterevidence.push(Counterevidence {
             id: item.id,
             author: item.author,
@@ -634,7 +637,7 @@ fn prepare(round: &CrossExaminationRound) -> Result<PreparedRound, CrossExaminat
             statement: item.statement.trim().to_owned(),
             evidence_ids: item.evidence_ids.clone(),
             tokens: item.tokens,
-            cost: item.cost,
+            cost_pico_usd: item.cost_pico_usd,
         });
     }
 
@@ -644,10 +647,10 @@ fn prepare(round: &CrossExaminationRound) -> Result<PreparedRound, CrossExaminat
             max_tokens: round.budget.max_tokens,
         });
     }
-    if cost > round.budget.max_cost {
+    if cost > round.budget.max_cost_pico_usd.get() {
         return Err(CrossExaminationError::CostExceeded {
-            cost,
-            max_cost: round.budget.max_cost,
+            cost_pico_usd: PicoUsd::new(cost),
+            max_cost_pico_usd: round.budget.max_cost_pico_usd,
         });
     }
 

@@ -1,4 +1,4 @@
-use std::num::NonZeroU64;
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -77,7 +77,7 @@ pub struct ReasoningOptions {
 }
 
 /// Billing denominator for a USD quote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PriceUnit {
     InputToken,
@@ -157,6 +157,8 @@ pub enum ModelCompatibilityError {
     Unsupported(&'static str),
     #[error("the task exceeds the model's {0}")]
     TokenLimit(&'static str),
+    #[error("model reports duplicate price quotes for unit {0:?}")]
+    DuplicatePriceUnit(PriceUnit),
 }
 
 impl ModelDescriptor {
@@ -167,13 +169,29 @@ impl ModelDescriptor {
         (now >= observed).then(|| now.unix_millis().abs_diff(observed.unix_millis()))
     }
 
+    /// Reject duplicate [`PriceUnit`] entries inside `self.prices`.
+    pub fn validate_prices(&self) -> Result<(), ModelCompatibilityError> {
+        if let Some(prices) = &self.prices {
+            let mut seen = BTreeSet::new();
+            for quote in prices {
+                if !seen.insert(quote.unit) {
+                    return Err(ModelCompatibilityError::DuplicatePriceUnit(quote.unit));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Reject requirements whose support is unknown or contradicted by the catalog.
     pub fn validate_task(&self, task: &ModelRequirements) -> Result<(), ModelCompatibilityError> {
-        use ModelCompatibilityError::{TokenLimit, Unavailable};
+        use ModelCompatibilityError::{TokenLimit, Unavailable, Unknown};
 
-        if self.availability == Some(ModelAvailability::Unavailable) {
-            return Err(Unavailable);
+        match self.availability {
+            Some(ModelAvailability::Listed) => {}
+            Some(ModelAvailability::Unavailable) => return Err(Unavailable),
+            None => return Err(Unknown("availability")),
         }
+        self.validate_prices()?;
 
         let context_tokens = task
             .input_tokens

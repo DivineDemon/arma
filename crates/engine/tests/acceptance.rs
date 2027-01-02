@@ -135,7 +135,7 @@ fn descriptor(route: ModelRoute, structured: bool) -> ModelDescriptor {
         capabilities: structured.then(|| vec![Capability::StructuredOutput]),
         reasoning: None,
         prices: None,
-        availability: None,
+        availability: Some(arma_domain::ModelAvailability::Listed),
         provenance: None,
     }
 }

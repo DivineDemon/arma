@@ -58,7 +58,7 @@ fn budget() -> CrossExaminationBudget {
     CrossExaminationBudget {
         max_challenges: 4,
         max_tokens: 100,
-        max_cost: 50,
+        max_cost_pico_usd: arma_domain::PicoUsd::new(50),
     }
 }
 
@@ -115,7 +115,7 @@ fn fixture() -> Fixture {
             statement: "  Durability assumes single-writer recovery.  ".into(),
             evidence_ids: vec![challenge_evidence.id],
             tokens: 10,
-            cost: 4,
+            cost_pico_usd: arma_domain::PicoUsd::new(4),
         }],
         counterevidence: vec![Counterevidence {
             id: counter_id,
@@ -126,7 +126,7 @@ fn fixture() -> Fixture {
             statement: "  Quorum loss drops acknowledged writes.  ".into(),
             evidence_ids: vec![counter_evidence.id],
             tokens: 8,
-            cost: 3,
+            cost_pico_usd: arma_domain::PicoUsd::new(3),
         }],
         risks: vec![UnresolvedRisk {
             id: UnresolvedRiskId::generate(),
@@ -236,7 +236,7 @@ fn evidence_free_assertion_rejected_as_support() {
         statement: "I disagree without sources.".into(),
         evidence_ids: Vec::new(),
         tokens: 1,
-        cost: 1,
+        cost_pico_usd: arma_domain::PicoUsd::new(1),
     });
 
     let report = assess_cross_examination(&fx.round).unwrap();
@@ -345,13 +345,13 @@ fn shared_budget_rejects_overflow() {
     ));
 
     let mut fx = fixture();
-    fx.round.budget.max_cost = 5;
+    fx.round.budget.max_cost_pico_usd = arma_domain::PicoUsd::new(5);
     assert!(matches!(
         assess_cross_examination(&fx.round),
         Err(CrossExaminationError::CostExceeded {
-            cost: 7,
-            max_cost: 5
-        })
+            cost_pico_usd,
+            max_cost_pico_usd,
+        }) if cost_pico_usd.get() == 7 && max_cost_pico_usd.get() == 5
     ));
 }
 

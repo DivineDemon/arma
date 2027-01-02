@@ -991,7 +991,7 @@ fn task_report(
         usage: ReportUsage {
             input_tokens: ReportCount::Unavailable {},
             output_tokens: ReportCount::Exact { value: 0 },
-            cost_micro_usd: ReportCount::Unavailable {},
+            cost_pico_usd: ReportCount::Unavailable {},
             cache_read_tokens: ReportCount::Unavailable {},
             retry_tokens: ReportCount::Exact { value: 0 },
         },

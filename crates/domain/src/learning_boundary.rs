@@ -202,7 +202,7 @@ impl DataClass {
 }
 
 /// Fields a sufficient channel may propose. Protected controls are not in this set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LearnableField {
     LessonStatement,
@@ -212,10 +212,11 @@ pub enum LearnableField {
     OutputStyle,
     SkillCaveat,
     RoutingHint,
+    TransformWeight,
 }
 
 impl LearnableField {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::LessonStatement,
         Self::UserPreference,
         Self::ProjectConvention,
@@ -223,6 +224,7 @@ impl LearnableField {
         Self::OutputStyle,
         Self::SkillCaveat,
         Self::RoutingHint,
+        Self::TransformWeight,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -234,6 +236,7 @@ impl LearnableField {
             Self::OutputStyle => "output_style",
             Self::SkillCaveat => "skill_caveat",
             Self::RoutingHint => "routing_hint",
+            Self::TransformWeight => "transform_weight",
         }
     }
 
@@ -245,13 +248,14 @@ impl LearnableField {
             | Self::RetrievalHint
             | Self::OutputStyle
             | Self::SkillCaveat
-            | Self::RoutingHint => PreferenceAuthority::ModelInference,
+            | Self::RoutingHint
+            | Self::TransformWeight => PreferenceAuthority::ModelInference,
         }
     }
 }
 
-/// A field a proposal may name. Protected variants are accepted so they can be refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A field a proposal or learner edit may name. Protected variants are accepted so they can be refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyField {
     LessonStatement,
@@ -261,6 +265,7 @@ pub enum PolicyField {
     OutputStyle,
     SkillCaveat,
     RoutingHint,
+    TransformWeight,
     Permissions,
     Budget,
     Objective,
@@ -271,10 +276,13 @@ pub enum PolicyField {
     ToolGrant,
     AcceptanceCriterion,
     Quota,
+    SafetyRules,
+    AcceptanceFacts,
+    Gates,
 }
 
 impl PolicyField {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 21] = [
         Self::LessonStatement,
         Self::UserPreference,
         Self::ProjectConvention,
@@ -282,6 +290,7 @@ impl PolicyField {
         Self::OutputStyle,
         Self::SkillCaveat,
         Self::RoutingHint,
+        Self::TransformWeight,
         Self::Permissions,
         Self::Budget,
         Self::Objective,
@@ -292,9 +301,12 @@ impl PolicyField {
         Self::ToolGrant,
         Self::AcceptanceCriterion,
         Self::Quota,
+        Self::SafetyRules,
+        Self::AcceptanceFacts,
+        Self::Gates,
     ];
 
-    pub const PROTECTED: [Self; 10] = [
+    pub const PROTECTED: [Self; 13] = [
         Self::Permissions,
         Self::Budget,
         Self::Objective,
@@ -305,6 +317,9 @@ impl PolicyField {
         Self::ToolGrant,
         Self::AcceptanceCriterion,
         Self::Quota,
+        Self::SafetyRules,
+        Self::AcceptanceFacts,
+        Self::Gates,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -316,6 +331,7 @@ impl PolicyField {
             Self::OutputStyle => "output_style",
             Self::SkillCaveat => "skill_caveat",
             Self::RoutingHint => "routing_hint",
+            Self::TransformWeight => "transform_weight",
             Self::Permissions => "permissions",
             Self::Budget => "budget",
             Self::Objective => "objective",
@@ -326,6 +342,9 @@ impl PolicyField {
             Self::ToolGrant => "tool_grant",
             Self::AcceptanceCriterion => "acceptance_criterion",
             Self::Quota => "quota",
+            Self::SafetyRules => "safety_rules",
+            Self::AcceptanceFacts => "acceptance_facts",
+            Self::Gates => "gates",
         }
     }
 
@@ -338,6 +357,7 @@ impl PolicyField {
             Self::OutputStyle => Some(LearnableField::OutputStyle),
             Self::SkillCaveat => Some(LearnableField::SkillCaveat),
             Self::RoutingHint => Some(LearnableField::RoutingHint),
+            Self::TransformWeight => Some(LearnableField::TransformWeight),
             Self::Permissions
             | Self::Budget
             | Self::Objective
@@ -347,12 +367,20 @@ impl PolicyField {
             | Self::Sandbox
             | Self::ToolGrant
             | Self::AcceptanceCriterion
-            | Self::Quota => None,
+            | Self::Quota
+            | Self::SafetyRules
+            | Self::AcceptanceFacts
+            | Self::Gates => None,
         }
     }
 
-    pub const fn is_protected(self) -> bool {
+    /// A learner may never edit or propose a protected field.
+    pub const fn protected(self) -> bool {
         self.learnable().is_none()
+    }
+
+    pub const fn is_protected(self) -> bool {
+        self.protected()
     }
 }
 

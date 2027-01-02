@@ -262,6 +262,7 @@ fn scoped_record_round_trips_and_keeps_disagreeing_dissent() {
     }
     for (dimension, name) in [
         (CriterionDimension::Requirements, "requirements"),
+        (CriterionDimension::Benchmarks, "benchmarks"),
         (CriterionDimension::Risk, "risk"),
         (CriterionDimension::Cost, "cost"),
         (CriterionDimension::Complexity, "complexity"),

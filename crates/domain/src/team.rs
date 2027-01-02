@@ -24,6 +24,13 @@ pub struct TeamBudget {
 }
 
 impl TeamBudget {
+    pub const fn token_spend(self) -> crate::TokenSpend {
+        crate::TokenSpend {
+            tokens: self.tokens,
+            spend_pico_usd: crate::PicoUsd::new(self.spend_pico_usd),
+        }
+    }
+
     /// Debit consumable resources and check the elapsed-time ceiling.
     pub fn remaining_after(self, child: Self) -> Result<Self, BudgetDimension> {
         if child.time_ms > self.time_ms {

@@ -78,7 +78,7 @@ fn seated(index: u32, optional: bool, agent: AgentId) -> DebateRound {
         dissent: Vec::new(),
         votes: Vec::new(),
         tokens: 10,
-        cost: 4,
+        cost_pico_usd: arma_domain::PicoUsd::new(4),
     }
 }
 
@@ -108,7 +108,7 @@ fn fixture() -> Fixture {
                 max_rounds: 4,
                 max_agents: 4,
                 max_tokens: 1_000,
-                max_cost: 1_000,
+                max_cost_pico_usd: arma_domain::PicoUsd::new(1_000),
             },
             stakes: Vec::new(),
             unresolved_stake_ids: Vec::new(),
@@ -519,16 +519,33 @@ fn budget_and_agent_caps_bound_the_debate() {
     ));
 
     fx.input.budget.max_tokens = 1_000;
-    fx.input.budget.max_cost = 3;
+    fx.input.budget.max_cost_pico_usd = arma_domain::PicoUsd::new(3);
     assert!(matches!(
         assess_debate_stop(&fx.input),
         Err(DebateStopError::CostExceeded {
-            cost: 4,
-            max_cost: 3
-        })
+            cost_pico_usd,
+            max_cost_pico_usd,
+        }) if cost_pico_usd.get() == 4 && max_cost_pico_usd.get() == 3
     ));
 
-    fx.input.budget.max_cost = 1_000;
+    // FreeOnly: zero budget allows zero-cost rounds without triggering BudgetExhausted.
+    fx.input.budget.max_cost_pico_usd = arma_domain::PicoUsd::ZERO;
+    fx.input.round.cost_pico_usd = arma_domain::PicoUsd::ZERO;
+    let free_report = assess_debate_stop(&fx.input).unwrap();
+    assert!(!free_report.caps.cost);
+
+    // FreeOnly: any positive spend fails closed with CostExceeded.
+    fx.input.round.cost_pico_usd = arma_domain::PicoUsd::new(1);
+    assert!(matches!(
+        assess_debate_stop(&fx.input),
+        Err(DebateStopError::CostExceeded {
+            cost_pico_usd,
+            max_cost_pico_usd,
+        }) if cost_pico_usd.get() == 1 && max_cost_pico_usd.get() == 0
+    ));
+
+    fx.input.round.cost_pico_usd = arma_domain::PicoUsd::new(4);
+    fx.input.budget.max_cost_pico_usd = arma_domain::PicoUsd::new(1_000);
     let second = AgentId::generate();
     let third = AgentId::generate();
     fx.input.round.agents = vec![fx.agent, second, third];
