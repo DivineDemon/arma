@@ -1024,7 +1024,7 @@ impl PipedProcess {
 
     pub(crate) fn spawn_with_guard(
         command: Command,
-        guard: crate::sandbox::NativeLaunchGuard,
+        guard: impl Any + Send + 'static,
     ) -> io::Result<(Self, ChildStdin, ChildStdout)> {
         Self::spawn_inner(command, Some(Box::new(guard)))
     }

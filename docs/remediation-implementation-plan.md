@@ -103,11 +103,11 @@ flowchart TD
 ## Progress Tracker
 
 > [!NOTE]
-> **Progress:** **50 / 165** atomic todos completed on `main` (**Sprint S0 `10/10` Done**).
+> **Progress:** **51 / 165** atomic todos completed on `main` (**Sprint S0 `10/10` Done**).
 > - **Phase 0 (`0.1–0.15`)**: **Done (15/15)** — `6fb2218`..`7a740ea`.
 > - **Phase 1 (`1.1–1.15`)**: **Done (15/15)** — `962d562`..`b6b6866` *(audit regressions tracked in Sprint S0)*.
 > - **Phase 2A (`2.1–2.4`)**: **Done (4/4)** — `e2c11d2`..`bf019d6` *(audit regressions tracked in Sprint S0)*.
-> - **Next Autonomous Run:** **Run 2 — Phase 2B (`2.5–2.11`)** *(verify Linux CI green on `S0` before starting `2.5`)*.
+> - **Next Autonomous Run:** **Run 3 — Phase 5A (`5.1–5.3`)**.
 
 ### Autonomous Run Schedule (12 Runs Total)
 
@@ -191,7 +191,7 @@ Close every Critical and High defect uncovered by the post-2.4 forensic audit ac
 
 ---
 
-### Phase 2: Runtime Tooling, Subprocess, Git/Worktree & MCP Hardening (`crates/runtime`) (10/11 Done)
+### Phase 2: Runtime Tooling, Subprocess, Git/Worktree & MCP Hardening (`crates/runtime`) (11/11 Done)
 
 | ID | Atomic Todo | Files (`[MODIFY]`/`[NEW]`) | Verification |
 |---|---|---|---|
@@ -205,7 +205,7 @@ Close every Critical and High defect uncovered by the post-2.4 forensic audit ac
 | ✅ **2.8** | Upgrade `git/index.rs`: index `syn::Item::Impl` methods, record full declaration/body spans (not just 3-byte ident tokens), replace the 512-token `GROUP_TOKEN_LIMIT` bottleneck with bounded streaming AST walking, verify digest on cache hits & make `REFRESH_TIME` configurable, and add TypeScript/JS, Python, and Go symbol extractors (pure-Rust / MSRV-1.89 / GPL-3.0-compatible). | `[MODIFY]` [index.rs](../crates/runtime/src/git/index.rs), [git.rs](../crates/runtime/tests/git.rs) | Index `arma`'s own large `.rs` files + TS/Py/Go fixtures in `arma-runtime` tests |
 | ✅ **2.9** | Harden `git/worktrees.rs`: implement `Worktree::Drop` cleanup, `Allocator::{list, prune, recover}`, repo-level lock around `git worktree`/`update-ref` mutations, clean up orphaned worktree + `arma/<lease>` branch when post-add `worker_checkout` verification fails, recursive partial-alloc cleanup, and optional force-cleanup for ignored build dirs (`target/`). | `[MODIFY]` [worktrees.rs](../crates/runtime/src/git/worktrees.rs), [worktrees.rs](../crates/runtime/tests/worktrees.rs) | `cargo +1.89.0 test -p arma-runtime --test worktrees` |
 | ✅ **2.10** | Implement real 3-way/branch worktree merge & conflict reporting (`apply`/`merge`) in `git/worktrees/results.rs` (with `2.7` `.git/config` `merge.*.driver` hardening verified) and fix `review_results` dirty-destination check (`current.status` vs `baseline.status`). | `[MODIFY]` [results.rs](../crates/runtime/src/git/worktrees/results.rs), [worktrees.rs](../crates/runtime/tests/worktrees.rs) | Clean 3-way merge, conflict-detection, and malicious `merge.*.driver` rejection tests |
-| **2.11** | Harden `mcp.rs` & `mcp/stdio.rs`: fix `StdioTransport::send` pipe deadlock via concurrent `stdout` drain, support allowlisted `env` + sandboxed server spawn + bounded `stderr`, drain unread `notifications/tools/list_changed` before `call()`, validate `input_schema`/`output_schema` during `discover()` with `#[serde(deny_unknown_fields)]`, negotiate MCP `2024-11-05`..`2025-11-25`, canonicalize schema pins, preserve RPC/schema diagnostics, and add graceful close (including on failed `connect()`) + reconnect. | `[MODIFY]` [mcp.rs](../crates/runtime/src/mcp.rs), [stdio.rs](../crates/runtime/src/mcp/stdio.rs), [mcp.rs](../crates/runtime/tests/mcp.rs) | `cargo +1.89.0 test -p arma-runtime --test mcp` |
+| ✅ **2.11** | Harden `mcp.rs` & `mcp/stdio.rs`: fix `StdioTransport::send` pipe deadlock via concurrent `stdout` drain, support allowlisted `env` + sandboxed server spawn + bounded `stderr`, drain unread `notifications/tools/list_changed` before `call()`, validate `input_schema`/`output_schema` during `discover()` with `#[serde(deny_unknown_fields)]`, negotiate MCP `2024-11-05`..`2025-11-25`, canonicalize schema pins, preserve RPC/schema diagnostics, and add graceful close (including on failed `connect()`) + reconnect. | `[MODIFY]` [mcp.rs](../crates/runtime/src/mcp.rs), [stdio.rs](../crates/runtime/src/mcp/stdio.rs), [mcp.rs](../crates/runtime/tests/mcp.rs) | `cargo +1.89.0 test -p arma-runtime --test mcp` |
 
 ---
 

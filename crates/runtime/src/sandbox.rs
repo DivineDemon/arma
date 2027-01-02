@@ -240,6 +240,7 @@ impl ResourceLimits {
 /// renaming, and removing files strictly within that subtree while protected
 /// and excluded paths remain denied). Writable paths must also be readable by
 /// the grant.
+#[derive(Debug, Clone)]
 pub struct Scope {
     pub route: Route,
     pub read: Vec<PathBuf>,
@@ -882,6 +883,169 @@ fn run_internal(
     Ok(evidence)
 }
 
+pub(crate) struct SandboxedPipedGuard {
+    _platform: LaunchGuard,
+    _proxy: Option<net_proxy::EgressProxy>,
+}
+
+/// Spawn a duplex-piped process (such as a sandboxed MCP stdio server) inside
+/// Arma's verified OS sandbox, enforcing `PermissionPolicy` execute, path, and
+/// optional egress-proxy grants. Rejects unsafe `extra_env` overrides via
+/// [`validate_native_extra_env`].
+pub(crate) fn spawn_sandboxed_piped(
+    command: &permissions::Command,
+    scope: &Scope,
+    root: &ProjectRoot,
+    policy: &PermissionPolicy,
+    subject: Subject,
+    extra_env: &[(&str, &OsStr)],
+) -> Result<(PipedProcess, ChildStdin, ChildStdout), SandboxError> {
+    policy
+        .authorize(subject, &[Effect::Execute(command)])
+        .map_err(SupervisorError::from)?;
+    validate_native_extra_env(extra_env)?;
+    let backend = select(command, scope, root)?;
+    let (tool_profile, canonical_executable) =
+        classify_executable(&command.executable, root.path())?;
+    root.check_subject_root(subject)?;
+    root.check_working_directory(&command.working_dir)?;
+
+    let mut merged: BTreeMap<PathBuf, (ScopeKind, bool)> = BTreeMap::new();
+    let mut scoped_dir_rels: Vec<PathBuf> = Vec::new();
+    for (paths, writable) in [(&scope.read, false), (&scope.write, true)] {
+        for path in paths {
+            let rel = crate::paths::relative(path)?;
+            let (absolute, is_dir) = root.resolve_sandbox_scope_entry(&rel, policy, subject)?;
+            if writable {
+                policy
+                    .authorize(subject, &[Effect::Write(&absolute)])
+                    .map_err(SupervisorError::from)?;
+            }
+            let kind = if is_dir {
+                scoped_dir_rels.push(rel);
+                ScopeKind::Directory
+            } else {
+                ScopeKind::File
+            };
+            let entry = merged.entry(absolute).or_insert((kind, false));
+            entry.1 |= writable;
+        }
+    }
+    let scopes = prune_subsumed_scopes(
+        merged
+            .into_iter()
+            .map(|(path, (kind, writable))| ResolvedScope {
+                path,
+                kind,
+                writable,
+            })
+            .collect(),
+    );
+
+    scoped_dir_rels.sort();
+    scoped_dir_rels.dedup();
+    let mut masked_map: BTreeMap<PathBuf, bool> = BTreeMap::new();
+    for dir_rel in &scoped_dir_rels {
+        for (path, is_dir) in root.collect_masked_entries_in_dir(dir_rel)? {
+            let entry = masked_map.entry(path).or_insert(false);
+            *entry |= is_dir;
+        }
+    }
+    let masked: Vec<MaskedEntry> = masked_map
+        .iter()
+        .map(|(path, is_dir)| MaskedEntry {
+            path: path.clone(),
+            is_dir: *is_dir,
+        })
+        .collect();
+    let excluded_roots = root.excluded_absolute_paths();
+    let worker_slot = resolve_verified_worker_slot(root)?;
+    let resources = ResourceLimits::for_limits(
+        Limits {
+            timeout: std::time::Duration::from_secs(3600),
+            stdout_bytes: 256 * 1024,
+            stderr_bytes: 16 * 1024,
+        },
+        tool_profile,
+    )
+    .with_network_headroom(scope.requires_network);
+
+    let has_project_files = !scopes.is_empty();
+    let (active_proxy, proxy_binding) = if scope.requires_network {
+        let effective_grants = policy
+            .effective_network_grants(subject)
+            .map_err(SupervisorError::from)?;
+        let usable_grants: Vec<_> = effective_grants
+            .into_iter()
+            .filter(|grant| net_proxy::grant_usable_for_scope(grant, has_project_files))
+            .collect();
+        if usable_grants.is_empty() {
+            return Err(SupervisorError::from(permissions::Denial::OutsideGrant(
+                permissions::Operation::Network,
+            ))
+            .into());
+        }
+        #[cfg(target_os = "linux")]
+        let proxy = {
+            let inner_port = net_proxy::pick_inner_proxy_port(&usable_grants)?;
+            net_proxy::EgressProxy::start_unix(usable_grants, has_project_files, inner_port)?
+        };
+        #[cfg(target_os = "macos")]
+        let proxy =
+            net_proxy::EgressProxy::start_tcp_authenticated(usable_grants, has_project_files)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let proxy: net_proxy::EgressProxy = return Err(SandboxError::NetworkUnavailable);
+
+        let binding = NetProxyBinding {
+            client_proxy_port: proxy.client_proxy_port(),
+            unix_socket_path: proxy.unix_socket_path().map(Path::to_path_buf),
+            auth_token: proxy.auth_token().map(str::to_owned),
+        };
+        (Some(proxy), Some(binding))
+    } else {
+        (None, None)
+    };
+
+    let ctx = LaunchContext {
+        project_root: root.path(),
+        tool_profile,
+        canonical_executable: &canonical_executable,
+        scopes: &scopes,
+        masked: &masked,
+        excluded_roots: &excluded_roots,
+        worker_slot: worker_slot.as_ref(),
+        account_home: None,
+        requires_network: scope.requires_network,
+        net_proxy: proxy_binding.as_ref(),
+        inherit_stdin: true,
+        resources,
+    };
+    let mut prepared = backend.launch(command, &ctx)?;
+    let env_owned = build_child_environment(
+        root,
+        tool_profile,
+        command,
+        &canonical_executable,
+        worker_slot.as_ref(),
+        proxy_binding.as_ref(),
+    );
+    prepared.command.current_dir(&command.working_dir);
+    prepared.command.env_clear();
+    for (key, value) in env_owned {
+        prepared.command.env(key, value);
+    }
+    for (key, value) in extra_env {
+        prepared.command.env(key, value);
+    }
+    let guard = SandboxedPipedGuard {
+        _platform: prepared._guard,
+        _proxy: active_proxy,
+    };
+    let (process, stdin, stdout) =
+        PipedProcess::spawn_with_guard(prepared.command, guard).map_err(SupervisorError::Spawn)?;
+    Ok((process, stdin, stdout))
+}
+
 /// Launch a native-agent subprocess tree (`Codex`, `OpenCode`, or
 /// `Antigravity`) inside Arma's verified per-workspace OS sandbox, returning
 /// duplex stdio pipes and an unforgeable [`NativeContainment`] proof.
@@ -1205,7 +1369,7 @@ fn validate_native_account_home(
     Ok(canonical)
 }
 
-fn validate_native_extra_env(extra_env: &[(&str, &OsStr)]) -> Result<(), SandboxError> {
+pub(crate) fn validate_native_extra_env(extra_env: &[(&str, &OsStr)]) -> Result<(), SandboxError> {
     for (key, value) in extra_env {
         if key.is_empty()
             || key.contains('=')
