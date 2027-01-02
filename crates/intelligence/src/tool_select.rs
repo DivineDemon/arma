@@ -374,6 +374,231 @@ pub fn discover_builtin_tools(_build_digest: Sha256Digest) -> ToolCatalog {
                 "additionalProperties": false
             }),
         },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "grep".into(),
+            description: "Grep project text within the sandbox.".into(),
+            capabilities: ["fs.grep".into(), "inspect".into()].into(),
+            permissions: [ToolPermissionClass::Read].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                    "pattern": { "type": "string", "description": "Regular expression to match." },
+                    "path": { "type": "string" },
+                    "include": { "type": "string" },
+                    "exclude": { "type": "string" },
+                    "context_lines": { "type": "integer", "minimum": 0 },
+                    "max_results": { "type": "integer", "minimum": 0 },
+                    "case_sensitive": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "glob".into(),
+            description: "Glob project paths within the sandbox.".into(),
+            capabilities: ["fs.glob".into(), "inspect".into()].into(),
+            permissions: [ToolPermissionClass::Read].into(),
+            cost: ToolCostTier::Free,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" },
+                    "exclude": { "type": "string" },
+                    "max_results": { "type": "integer", "minimum": 0 }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "write".into(),
+            description: "Write a project file within the sandbox.".into(),
+            capabilities: ["fs.write".into(), "edit".into()].into(),
+            permissions: [ToolPermissionClass::Write].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["path", "expected", "content"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "expected": {
+                        "type": "object",
+                        "description": "Absent or existing with a base digest.",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["absent", "existing"] },
+                            "sha256": { "type": "string" }
+                        },
+                        "required": ["kind"]
+                    },
+                    "content": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "patch".into(),
+            description: "Patch a project file within the sandbox.".into(),
+            capabilities: ["fs.edit".into(), "inspect".into()].into(),
+            permissions: [ToolPermissionClass::Write].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["path", "sha256", "edits"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "sha256": { "type": "string" },
+                    "edits": { "type": "array" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "anchored_edit".into(),
+            description: "Replace an anchored line range in a project file.".into(),
+            capabilities: ["fs.edit".into(), "inspect".into()].into(),
+            permissions: [ToolPermissionClass::Write].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["path", "sha256", "start_line", "end_line", "anchor_sha256", "replacement"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "sha256": { "type": "string" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 },
+                    "anchor_sha256": { "type": "string" },
+                    "replacement": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "delete".into(),
+            description: "Delete a project file within the sandbox.".into(),
+            capabilities: ["fs.delete".into()].into(),
+            permissions: [ToolPermissionClass::Write].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "sha256": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "rename".into(),
+            description: "Rename a project path within the sandbox.".into(),
+            capabilities: ["fs.rename".into()].into(),
+            permissions: [ToolPermissionClass::Write].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["from", "to"],
+                "properties": {
+                    "from": { "type": "string" },
+                    "source": { "type": "string" },
+                    "to": { "type": "string" },
+                    "destination": { "type": "string" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "mkdir".into(),
+            description: "Create a project directory within the sandbox.".into(),
+            capabilities: ["fs.mkdir".into()].into(),
+            permissions: [ToolPermissionClass::Write].into(),
+            cost: ToolCostTier::Free,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string" },
+                    "parents": { "type": "boolean" },
+                    "recursive": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }),
+        },
+        ToolCatalogEntry {
+            source: "builtin".into(),
+            source_kind: ToolSourceKind::Builtin,
+            name: "shell".into(),
+            description: "Run a sandboxed shell command within the project.".into(),
+            capabilities: ["shell.exec".into()].into(),
+            permissions: [ToolPermissionClass::Execute].into(),
+            cost: ToolCostTier::Low,
+            digest: Sha256Digest([0; 32]),
+            approved: true,
+            available: true,
+            fallback: None,
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["command"],
+                "properties": {
+                    "command": { "type": "string" },
+                    "cwd": { "type": "string" },
+                    "timeout_ms": { "type": "integer", "minimum": 0 },
+                    "stdout_bytes": { "type": "integer", "minimum": 0 },
+                    "stderr_bytes": { "type": "integer", "minimum": 0 }
+                },
+                "additionalProperties": false
+            }),
+        },
     ];
     for entry in &mut entries {
         entry.digest = entry.descriptor_digest();

@@ -6,7 +6,7 @@ use arma_domain::{
 };
 use arma_providers::{openrouter::ChatToolCall, transport::TransportLimits};
 use arma_runtime::{
-    paths::{ProjectRoot, edits},
+    paths::ProjectRoot,
     permissions::{Grants, PermissionPolicy, SpendGrant, Subject},
     project_tools,
 };
@@ -52,8 +52,7 @@ impl Fixture {
         )
         .unwrap();
         let mut registry = ToolRegistry::default();
-        project_tools::register(&mut registry, root.clone(), digest).unwrap();
-        edits::register(&mut registry, root, digest).unwrap();
+        project_tools::register_builtin_tools(&mut registry, root.clone(), digest).unwrap();
         let tools = names
             .into_iter()
             .map(|name| ChatTool {

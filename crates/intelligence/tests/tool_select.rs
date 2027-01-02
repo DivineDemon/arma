@@ -43,7 +43,31 @@ fn combined_catalog() -> ToolCatalog {
 #[test]
 fn discovers_builtin_and_filters_unapproved_mcp() {
     let builtin = discover_builtin_tools(Sha256Digest([0x11; 32]));
-    assert_eq!(builtin.entries.len(), 3);
+    assert_eq!(builtin.entries.len(), 12);
+    let names: Vec<&str> = builtin
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    for expected in [
+        "read",
+        "search",
+        "grep",
+        "glob",
+        "list",
+        "write",
+        "patch",
+        "anchored_edit",
+        "delete",
+        "rename",
+        "mkdir",
+        "shell",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "builtin catalog must include {expected}"
+        );
+    }
     assert!(builtin.entries.iter().all(|entry| {
         entry.source_kind == ToolSourceKind::Builtin && entry.is_approved() && entry.available
     }));

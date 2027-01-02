@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::shell_tool::ShellTool;
 use crate::{
     paths::{PathError, ProjectRoot, relative},
     permissions::Tool,
@@ -74,8 +75,31 @@ pub fn register(
         SchemaVersion::V1,
         GrepTool(root.clone()),
     )?;
-    registry.register(identity("glob", digest), SchemaVersion::V1, GlobTool(root))?;
+    registry.register(
+        identity("glob", digest),
+        SchemaVersion::V1,
+        GlobTool(root.clone()),
+    )?;
+    registry.register(
+        identity("shell", digest),
+        SchemaVersion::V1,
+        ShellTool::new(root.clone()),
+    )?;
     Ok(())
+}
+
+/// Register every builtin tool: the project inspection tools
+/// (read/search/list/grep/glob/shell) plus the edit tools
+/// (write/patch/anchored_edit/delete/rename/mkdir).
+///
+/// This is the single registration entry point for engine, CLI, and tests.
+pub fn register_builtin_tools(
+    registry: &mut ToolRegistry,
+    root: Arc<ProjectRoot>,
+    digest: Sha256Digest,
+) -> Result<(), ToolError> {
+    register(registry, root.clone(), digest)?;
+    crate::paths::edits::register(registry, root, digest)
 }
 
 #[derive(Deserialize)]

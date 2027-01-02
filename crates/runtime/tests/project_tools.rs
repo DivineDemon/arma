@@ -924,8 +924,7 @@ fn read_to_anchored_edit_roundtrip_on_lf_crlf_and_no_trailing_newline() {
     )
     .unwrap();
     let mut registry = ToolRegistry::default();
-    project_tools::register(&mut registry, root.clone(), digest).unwrap();
-    arma_runtime::paths::edits::register(&mut registry, root, digest).unwrap();
+    project_tools::register_builtin_tools(&mut registry, root.clone(), digest).unwrap();
 
     let call = |name: &'static str, args: Value| {
         registry

@@ -7,6 +7,7 @@ pub mod paths;
 pub mod permissions;
 pub mod project_tools;
 pub mod sandbox;
+pub mod shell_tool;
 pub mod subprocess;
 pub mod tools;
 
