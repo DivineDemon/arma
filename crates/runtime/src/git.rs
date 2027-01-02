@@ -415,6 +415,17 @@ impl<'a> Repository<'a> {
         cancellation: &Cancellation,
         limits: &GitLimits,
     ) -> Result<(Vec<u8>, i32), GitError> {
+        // Materialize arguments once so the unborn-HEAD probe can be
+        // identified precisely before the vector is moved into the Command.
+        let args: Vec<std::ffi::OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        // Only `rev-parse --verify --quiet HEAD` against an unborn branch is
+        // allowed to surface exit 1 with empty stdout (an existing,
+        // commit-less repository). Any other command exiting 1 is a failure.
+        let unborn_head_probe = args.first().and_then(|arg| arg.to_str()) == Some("rev-parse")
+            && args.last().and_then(|arg| arg.to_str()) == Some("HEAD");
         let mut command = Command::new(&self.git);
         command
             .args([
@@ -471,9 +482,11 @@ impl<'a> Repository<'a> {
             .exit
             .and_then(|exit| exit.code)
             .ok_or_else(|| GitError::command_failure(&self.git, -1, ""))?;
-        // `rev-parse --verify --quiet` reports "not found" as exit code 1
-        // with empty stdout; every other non-zero exit is a failure.
-        if code != 0 && !(code == 1 && evidence.stdout.content().is_empty()) {
+        // The unborn-HEAD rev-parse reports "not found" as exit 1 with empty
+        // stdout; that single observation is tolerated (the caller maps the
+        // empty head to `None`). Every other non-zero exit is a failure.
+        let unborn_head = unborn_head_probe && code == 1 && evidence.stdout.content().is_empty();
+        if code != 0 && !unborn_head {
             let stderr = String::from_utf8_lossy(evidence.stderr.content()).into_owned();
             return Err(GitError::command_failure(&self.git, code, &stderr));
         }
