@@ -1,8 +1,13 @@
-use std::{fs, num::NonZeroU32, path::Path, process::Command};
+use std::{
+    fs,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use arma_domain::{AttemptId, LeaseId, ProjectId, RootTaskId};
 use arma_runtime::{
-    git::{Cleanliness, GitError, Repository},
+    git::{Cleanliness, GitError, GitLimits, Repository},
     paths::ProjectRoot,
     permissions::{Grants, PermissionPolicy, Subject},
     subprocess::Cancellation,
@@ -294,4 +299,467 @@ fn index_updates_edits_deletions_and_renames_with_snapshot_anchors() {
         FileIndex::refresh(&root, context, &first_manifest, Some(&first), &cancel),
         Err(IndexError::Interrupted)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Todo 2.7: real-repository hardening fixtures
+// ---------------------------------------------------------------------------
+
+fn git_init(path: &Path) {
+    git(path, &["init", "-q"]);
+    git(path, &["config", "user.email", "fixture@example.invalid"]);
+    git(path, &["config", "user.name", "Fixture"]);
+}
+
+fn git_commit(path: &Path) {
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "base",
+        ],
+    );
+}
+
+fn git_stdout(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("/usr/bin/git")
+        .current_dir(path)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn git_root_setup(
+    path: &Path,
+) -> (
+    ProjectRoot,
+    PermissionPolicy,
+    Subject,
+    arma_domain::Project,
+    Cancellation,
+) {
+    let subject = Subject {
+        project_id: ProjectId::generate(),
+        task_id: RootTaskId::generate(),
+        attempt_id: AttemptId::generate(),
+        lease_id: LeaseId::generate(),
+    };
+    let root = ProjectRoot::discover(subject.project_id, path, vec![]).unwrap();
+    let policy = PermissionPolicy::new(
+        NonZeroU32::MIN,
+        subject,
+        Grants {
+            read: vec![root.path().into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let project = arma_domain::Project {
+        id: subject.project_id,
+        name: "Fixture".into(),
+        created_at: arma_domain::UtcTimestamp::from_unix_millis(1),
+    };
+    (root, policy, subject, project, Cancellation::default())
+}
+
+#[test]
+fn tracked_symlinks_are_recorded_without_following_their_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    fs::write(path.join("target.txt"), b"target\n").unwrap();
+    std::os::unix::fs::symlink("target.txt", path.join("link_ok")).unwrap();
+    std::os::unix::fs::symlink("missing", path.join("link_dangling")).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", path.join("link_abs")).unwrap();
+    fs::create_dir(path.join("somedir")).unwrap();
+    std::os::unix::fs::symlink("somedir", path.join("link_dir")).unwrap();
+    git(
+        path,
+        &[
+            "add",
+            "target.txt",
+            "link_ok",
+            "link_dangling",
+            "link_abs",
+            "link_dir",
+        ],
+    );
+    git_commit(path);
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    for link in ["link_ok", "link_dangling", "link_abs", "link_dir"] {
+        assert!(
+            manifest.symlinks.contains(Path::new(link)),
+            "missing symlink entry {link}"
+        );
+    }
+    for link in ["link_ok", "link_dangling", "link_abs", "link_dir"] {
+        assert!(
+            !manifest.files.contains_key(Path::new(link)),
+            "symlink {link} must not be read"
+        );
+    }
+    assert!(manifest.files.contains_key(Path::new("target.txt")));
+
+    // A modified tracked symlink must not crash the status preflight.
+    fs::remove_file(path.join("link_ok")).unwrap();
+    std::os::unix::fs::symlink("other.txt", path.join("link_ok")).unwrap();
+    let snapshot = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .unwrap();
+    assert!(String::from_utf8_lossy(&snapshot.status).contains("link_ok"));
+}
+
+#[test]
+fn submodule_gitlinks_and_dot_gitmodules_are_recorded_without_descending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    // A real nested repository to obtain a commit pointer.
+    let sub = tempfile::tempdir().unwrap();
+    git_init(sub.path());
+    fs::write(sub.path().join("sub.txt"), b"sub\n").unwrap();
+    git(sub.path(), &["add", "sub.txt"]);
+    git_commit(sub.path());
+    let sha = git_stdout(sub.path(), &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    fs::write(
+        path.join(".gitmodules"),
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = unused\n",
+    )
+    .unwrap();
+    git(path, &["add", ".gitmodules"]);
+    git(
+        path,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sha},sub"),
+        ],
+    );
+    // An uninitialized submodule directory.
+    fs::create_dir(path.join("sub")).unwrap();
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    assert_eq!(manifest.submodules[Path::new("sub")], sha);
+    assert!(!manifest.files.contains_key(Path::new("sub")));
+    assert!(manifest.files.contains_key(Path::new(".gitmodules")));
+    let snapshot = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .unwrap();
+    assert!(String::from_utf8_lossy(&snapshot.status).contains("sub"));
+}
+
+#[test]
+fn lfs_pointer_files_are_hashed_as_ordinary_tracked_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    fs::write(
+        path.join(".gitattributes"),
+        "*.png filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join("logo.png"),
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 4\n",
+    )
+    .unwrap();
+    git(path, &["add", ".gitattributes", "logo.png"]);
+    git_commit(path);
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    let expected = arma_domain::digest_payload(
+        b"version https://git-lfs.github.com/spec/v1\noid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 4\n",
+    );
+    assert_eq!(manifest.files[Path::new("logo.png")], expected);
+    assert!(manifest.files.contains_key(Path::new(".gitattributes")));
+}
+
+#[test]
+fn secret_like_files_are_denied_without_reading_their_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    fs::write(path.join(".env"), b"SECRET=synthetic\n").unwrap();
+    fs::write(path.join("data.db"), b"\0\0\0binary\0").unwrap();
+    fs::write(path.join("server.pem"), b"-----BEGIN-----\n").unwrap();
+    git(path, &["add", ".env", "data.db", "server.pem"]);
+    git_commit(path);
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let error = repo
+        .onboard(&project, &policy, subject, &cancel)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        GitError::Path(arma_runtime::paths::PathError::Excluded)
+    ));
+}
+
+#[test]
+fn non_secret_files_are_hashed_normally() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    fs::write(path.join("notes.txt"), b"plain text\n").unwrap();
+    fs::write(path.join("blob.bin"), b"\0\0binary\0").unwrap();
+    git(path, &["add", "notes.txt", "blob.bin"]);
+    git_commit(path);
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    assert!(manifest.files.contains_key(Path::new("notes.txt")));
+    assert!(manifest.files.contains_key(Path::new("blob.bin")));
+}
+
+#[test]
+fn untracked_large_file_is_rejected_within_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    let bytes = vec![b'x'; 9 * 1024 * 1024];
+    fs::write(path.join("big.bin"), &bytes).unwrap();
+
+    let (root, policy, subject, _project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let error = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .err()
+        .expect("expected an error");
+    assert!(matches!(error, GitError::TooLarge));
+}
+
+fn write_fake_git(path: &Path, body: &str) -> PathBuf {
+    let script = path.join("git-fake");
+    fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+#[test]
+fn git_command_errors_carry_a_bounded_redacted_stderr_snippet() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    let fake = write_fake_git(path, "echo stdout-line; echo boom >&2; exit 2");
+    let (root, policy, subject, _project, cancel) = git_root_setup(path);
+    let repo = arma_runtime::git::Repository::open_with_limits(&root, &fake, GitLimits::default())
+        .unwrap();
+    let error = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .err()
+        .expect("expected an error");
+    match &error {
+        GitError::Command {
+            program,
+            exit_code,
+            stderr,
+        } => {
+            assert_eq!(*exit_code, 2);
+            assert!(program.contains("git-fake"));
+            assert!(stderr.contains("boom"));
+        }
+        other => panic!("expected GitError::Command, got {other:?}"),
+    }
+}
+
+#[test]
+fn oversized_stderr_is_bounded_in_git_command_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    let big = "x".repeat(8 * 1024);
+    let fake = write_fake_git(path, &format!("echo stdout; echo {big} >&2; exit 3"));
+    let (root, policy, subject, _project, cancel) = git_root_setup(path);
+    let repo = arma_runtime::git::Repository::open_with_limits(&root, &fake, GitLimits::default())
+        .unwrap();
+    let error = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .err()
+        .expect("expected an error");
+    match &error {
+        GitError::Command { stderr, .. } => assert!(stderr.len() <= 2048),
+        other => panic!("expected GitError::Command, got {other:?}"),
+    }
+}
+
+#[test]
+fn short_timeout_returns_a_timeout_error_instead_of_hanging() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    let fake = write_fake_git(path, "sleep 5");
+    let (root, policy, subject, _project, cancel) = git_root_setup(path);
+    let limits = GitLimits::new(
+        std::time::Duration::from_millis(200),
+        arma_runtime::git::DEFAULT_GIT_STDOUT_BYTES,
+        arma_runtime::git::DEFAULT_GIT_STDERR_BYTES,
+    );
+    let repo = arma_runtime::git::Repository::open_with_limits(&root, &fake, limits).unwrap();
+    let error = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .err()
+        .expect("expected an error");
+    assert!(matches!(error, GitError::Timeout));
+}
+
+#[test]
+fn oversized_stdout_is_truncated_and_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    for index in 0..20 {
+        fs::write(path.join(format!("file{index:02}.txt")), b"x").unwrap();
+    }
+    let (root, policy, subject, _project, cancel) = git_root_setup(path);
+    let limits = GitLimits::new(
+        std::time::Duration::from_secs(15),
+        32,
+        arma_runtime::git::DEFAULT_GIT_STDERR_BYTES,
+    );
+    let repo =
+        arma_runtime::git::Repository::open_with_limits(&root, Path::new("/usr/bin/git"), limits)
+            .unwrap();
+    let error = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .err()
+        .expect("expected an error");
+    assert!(matches!(error, GitError::TooLarge));
+}
+
+#[test]
+fn unsafe_git_config_keys_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    git(path, &["config", "merge.evil.driver", "/bin/sh"]);
+    git(path, &["config", "core.sshCommand", "echo pwned"]);
+    git(path, &["config", "credential.helper", "echo pwned"]);
+    let (root, policy, subject, _project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let error = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .err()
+        .expect("expected an error");
+    assert!(matches!(error, GitError::Unsupported));
+}
+
+#[test]
+fn git_limits_are_clamped_to_safe_maxima() {
+    let limits = GitLimits::new(std::time::Duration::from_secs(9999), usize::MAX, 0);
+    assert_eq!(limits.timeout, arma_runtime::git::MAX_GIT_TIMEOUT);
+    assert_eq!(limits.stdout_bytes, arma_runtime::git::MAX_GIT_STDOUT_BYTES);
+    assert!(limits.stderr_bytes >= 20);
+    let zero = GitLimits::new(std::time::Duration::ZERO, 0, 0);
+    assert_eq!(zero.timeout, arma_runtime::git::DEFAULT_GIT_TIMEOUT);
+}
+
+#[test]
+fn checked_out_submodule_is_recorded_without_descending_into_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    git_init(path);
+    let sub = tempfile::tempdir().unwrap();
+    git_init(sub.path());
+    fs::write(sub.path().join("nested.txt"), b"nested\n").unwrap();
+    git(sub.path(), &["add", "nested.txt"]);
+    git_commit(sub.path());
+    git(
+        path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.path().to_str().unwrap(),
+            "sub",
+        ],
+    );
+
+    let (root, policy, subject, project, cancel) = git_root_setup(path);
+    let repo = Repository::open(&root, Path::new("/usr/bin/git")).unwrap();
+    let manifest = repo.onboard(&project, &policy, subject, &cancel).unwrap();
+    let sha = git_stdout(sub.path(), &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    assert_eq!(manifest.submodules[Path::new("sub")], sha);
+    assert!(!manifest.files.contains_key(Path::new("sub")));
+    assert!(!manifest.files.contains_key(Path::new("sub/nested.txt")));
+    assert!(manifest.files.contains_key(Path::new(".gitmodules")));
+    let snapshot = repo
+        .snapshot(
+            arma_runtime::git::Cleanliness::PreserveDirty,
+            &policy,
+            subject,
+            &cancel,
+        )
+        .unwrap();
+    assert!(String::from_utf8_lossy(&snapshot.status).contains("sub"));
 }

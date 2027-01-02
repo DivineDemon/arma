@@ -97,7 +97,7 @@ impl Allocator<'_, '_> {
             policy
                 .authorize(active, &[Effect::Read(repo.root.path())])
                 .map_err(GitError::from)?;
-            repo.check_worktree(cancel)?;
+            repo.check_worktree(cancel, &repo.limits)?;
             (repo, tip.clone(), Vec::new(), Vec::new(), Vec::new())
         } else {
             if worktree.checkout_removed {
@@ -124,17 +124,24 @@ impl Allocator<'_, '_> {
             )
         };
         let base = worktree.base.as_str();
-        match repo
-            .command(["merge-base", "--is-ancestor", base, &head], cancel)?
-            .1
-        {
+        let code = repo
+            .command(
+                ["merge-base", "--is-ancestor", base, &head],
+                cancel,
+                &repo.limits,
+            )?
+            .1;
+        match code {
             0 => {}
             1 => return Err(ResultError::Diverged),
-            _ => return Err(GitError::Command.into()),
+            code => return Err(GitError::command_failure(&repo.git, code, "").into()),
         }
         let range = format!("{base}..{head}");
-        let (commits, _) =
-            repo.observe(&["rev-list", "--reverse", "--topo-order", &range], cancel)?;
+        let (commits, _) = repo.command(
+            ["rev-list", "--reverse", "--topo-order", &range],
+            cancel,
+            &repo.limits,
+        )?;
         let commits = std::str::from_utf8(&commits)
             .map_err(|_| GitError::Output)?
             .lines()
@@ -146,8 +153,8 @@ impl Allocator<'_, '_> {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let (changed, _) = repo.observe(
-            &[
+        let (changed, _) = repo.command(
+            [
                 "diff",
                 "--name-only",
                 "-z",
@@ -160,6 +167,7 @@ impl Allocator<'_, '_> {
                 "--",
             ],
             cancel,
+            &repo.limits,
         )?;
         let mut paths = BTreeSet::new();
         for path in records(&changed) {
@@ -186,8 +194,8 @@ impl Allocator<'_, '_> {
             }
             paths.insert(path);
         }
-        let (committed_patch, _) = repo.observe(
-            &[
+        let (committed_patch, _) = repo.command(
+            [
                 "diff",
                 "--binary",
                 "--full-index",
@@ -203,6 +211,7 @@ impl Allocator<'_, '_> {
                 "--",
             ],
             cancel,
+            &repo.limits,
         )?;
         Ok(CollectedResult {
             source: worktree.source.clone(),

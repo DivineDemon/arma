@@ -110,11 +110,19 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
             .as_deref()
             .filter(|head| object_id(head))
             .ok_or(WorktreeError::MissingBase)?;
-        let kind = successful(self.repository.command(["cat-file", "-t", base], cancel)?)?;
+        let kind = successful(self.repository.command(
+            ["cat-file", "-t", base],
+            cancel,
+            &self.repository.limits,
+        )?)?;
         if kind != b"commit\n" {
             return Err(WorktreeError::MissingBase);
         }
-        let tree = successful(self.repository.command(["ls-tree", "-rz", base], cancel)?)?;
+        let tree = successful(self.repository.command(
+            ["ls-tree", "-rz", base],
+            cancel,
+            &self.repository.limits,
+        )?)?;
         if tree
             .split(|byte| *byte == 0)
             .any(|entry| entry.starts_with(b"160000 "))
@@ -161,6 +169,7 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
                 .into_iter()
                 .chain([checkout.as_os_str(), OsStr::new(base)]),
                 cancel,
+                &self.repository.limits,
             )
             .and_then(successful);
         if let Err(source) = added {
@@ -242,8 +251,8 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
             (false, Registration::Owned) => {
                 worktree.root.check_subject_root(active)?;
                 let repo = Repository::open(&worktree.root, &self.repository.git)?;
-                repo.check_worktree(cancel)?;
-                repo.check_index(cancel)?;
+                repo.check_worktree(cancel, &repo.limits)?;
+                repo.check_index(cancel, &repo.limits)?;
                 // Include ignored files so cleanup cannot erase private output
                 // that Git's ordinary clean check would omit.
                 let status = successful(repo.command(
@@ -256,6 +265,7 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
                         "--ignore-submodules=none",
                     ],
                     cancel,
+                    &repo.limits,
                 )?)?;
                 if !status.is_empty() {
                     return Err(WorktreeError::Dirty);
@@ -268,6 +278,7 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
                         path.as_os_str(),
                     ],
                     cancel,
+                    &self.repository.limits,
                 )?)?;
                 worktree.checkout_removed = true;
             }
@@ -289,6 +300,7 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
                 successful(self.repository.command(
                     ["update-ref", "--no-deref", "-d", &reference, &worktree.base],
                     cancel,
+                    &self.repository.limits,
                 )?)?;
             } else {
                 let tip = String::from_utf8(tip).map_err(|_| GitError::Output)?;
@@ -332,10 +344,12 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
         if (stat.dev(), stat.ino()) != (self.device, self.inode) {
             return Err(WorktreeError::UnsafeStorage);
         }
-        self.repository.check_worktree(cancel)?;
+        self.repository
+            .check_worktree(cancel, &self.repository.limits)?;
         let common = successful(self.repository.command(
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
             cancel,
+            &self.repository.limits,
         )?)?;
         let common = common.strip_suffix(b"\n").ok_or(GitError::Output)?;
         let common = Path::new(OsStr::from_bytes(common)).canonicalize()?;
@@ -351,10 +365,11 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
         reference: &str,
         cancel: &Cancellation,
     ) -> Result<Registration, GitError> {
-        let list = successful(
-            self.repository
-                .command(["worktree", "list", "--porcelain", "-z"], cancel)?,
-        )?;
+        let list = successful(self.repository.command(
+            ["worktree", "list", "--porcelain", "-z"],
+            cancel,
+            &self.repository.limits,
+        )?)?;
         let mut registration = Registration::Missing;
         let mut fields = list.split(|byte| *byte == 0);
         while let Some(first) = fields.next() {
@@ -379,15 +394,17 @@ impl<'repo, 'project> Allocator<'repo, 'project> {
     }
 
     fn ref_tip(&self, reference: &str, cancel: &Cancellation) -> Result<Option<Vec<u8>>, GitError> {
-        match self
-            .repository
-            .command(["rev-parse", "--verify", "--quiet", reference], cancel)?
-        {
+        let (tip, code) = self.repository.command(
+            ["rev-parse", "--verify", "--quiet", reference],
+            cancel,
+            &self.repository.limits,
+        )?;
+        match (tip, code) {
             (tip, 0) => Ok(Some(
                 tip.strip_suffix(b"\n").ok_or(GitError::Output)?.into(),
             )),
             (tip, 1) if tip.is_empty() => Ok(None),
-            _ => Err(GitError::Command),
+            (_, code) => Err(GitError::command_failure(&self.repository.git, code, "")),
         }
     }
 }
@@ -430,6 +447,6 @@ fn successful((stdout, code): (Vec<u8>, i32)) -> Result<Vec<u8>, GitError> {
     if code == 0 {
         Ok(stdout)
     } else {
-        Err(GitError::Command)
+        Err(GitError::command_failure(Path::new("git"), code, ""))
     }
 }
