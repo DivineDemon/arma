@@ -26,7 +26,7 @@
 //! The same claim means the same claim hash after trim. Disagreement is a
 //! different trimmed `observed` string. It is not an inferred entailment.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -150,7 +150,7 @@ impl ResearchCitation {
         }
         let mut evidence = Vec::new();
         evidence.push(DecisionEvidence {
-            id: DecisionEvidenceId::generate(),
+            id: self.derived_evidence_id(1),
             source: EvidenceKind::PrimarySource {
                 locator: self.locator.clone(),
                 observed_at: self.observed_at,
@@ -159,7 +159,7 @@ impl ResearchCitation {
         });
         if let Some(revision) = &self.revision {
             evidence.push(DecisionEvidence {
-                id: DecisionEvidenceId::generate(),
+                id: self.derived_evidence_id(2),
                 source: EvidenceKind::CommitOrVersion {
                     revision: revision.clone(),
                 },
@@ -168,7 +168,7 @@ impl ResearchCitation {
         }
         if let Some(excerpt) = &self.excerpt {
             evidence.push(DecisionEvidence {
-                id: DecisionEvidenceId::generate(),
+                id: self.derived_evidence_id(3),
                 source: EvidenceKind::QuotedExcerpt {
                     locator: self.locator.clone(),
                     start: excerpt.start,
@@ -180,7 +180,7 @@ impl ResearchCitation {
         }
         if let Some(artifact) = &self.artifact {
             evidence.push(DecisionEvidence {
-                id: DecisionEvidenceId::generate(),
+                id: self.derived_evidence_id(4),
                 source: EvidenceKind::ArtifactDigest {
                     artifact: artifact.clone(),
                 },
@@ -188,6 +188,17 @@ impl ResearchCitation {
             });
         }
         evidence
+    }
+
+    fn derived_evidence_id(&self, tag: u8) -> DecisionEvidenceId {
+        let mut buf = Vec::with_capacity(42);
+        buf.extend_from_slice(b"research:decision_evidence:");
+        buf.extend_from_slice(self.id.to_string().as_bytes());
+        buf.push(tag);
+        let digest = sha256_bytes(&buf);
+        let mut prefix = [0u8; 16];
+        prefix.copy_from_slice(&digest.0[..16]);
+        DecisionEvidenceId::from_digest_prefix(prefix)
     }
 }
 
@@ -329,8 +340,9 @@ pub fn hash_evidence(canon: &ResearchEvidenceCanon) -> Sha256Digest {
 
 /// Validate observations and mark inaccessible or contradictory claims uncertain.
 ///
-/// Citation ids are new on each call and are not part of either hash. The same
-/// observations therefore keep the same claim and evidence hashes.
+/// Citation ids are derived deterministically from observation index, claim
+/// hash, and evidence hash. Repeated assessments of identical observations
+/// produce byte-identical reports and ids.
 pub fn assess_research(
     observations: &[ResearchObservation],
 ) -> Result<ResearchReport, ResearchError> {
@@ -340,7 +352,7 @@ pub fn assess_research(
     }
 
     let mut claim_order = Vec::new();
-    let mut groups: HashMap<Sha256Digest, Vec<usize>> = HashMap::new();
+    let mut groups: BTreeMap<Sha256Digest, Vec<usize>> = BTreeMap::new();
     for (index, citation) in prepared.iter().enumerate() {
         if citation.access.is_read() {
             let group = groups.entry(citation.claim_hash).or_default();
@@ -493,18 +505,28 @@ fn prepare(index: usize, observation: &ResearchObservation) -> Result<Prepared, 
         &observed,
         &access,
     );
+    let claim_hash = hash_claim(&claim);
+    let evidence_hash = hash_evidence(&canon);
+    let mut id_input = Vec::with_capacity(96);
+    id_input.extend_from_slice(b"research:citation:");
+    id_input.extend_from_slice(&(index as u64).to_be_bytes());
+    id_input.extend_from_slice(&claim_hash.0);
+    id_input.extend_from_slice(&evidence_hash.0);
+    let id_digest = sha256_bytes(&id_input);
+    let mut id_prefix = [0u8; 16];
+    id_prefix.copy_from_slice(&id_digest.0[..16]);
     Ok(Prepared {
-        id: ResearchCitationId::generate(),
+        id: ResearchCitationId::from_digest_prefix(id_prefix),
         locator,
         observed_at: observation.observed_at,
         revision,
         excerpt,
         artifact: observation.artifact.clone(),
-        claim: claim.clone(),
+        claim,
         observed,
         access,
-        claim_hash: hash_claim(&claim),
-        evidence_hash: hash_evidence(&canon),
+        claim_hash,
+        evidence_hash,
     })
 }
 

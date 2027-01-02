@@ -61,7 +61,7 @@ fn fixture() -> (TeamMandate, TeamPlan) {
         node_id: StrategyNodeId::generate(),
         lead,
         max_depth: 2,
-        max_members: members.len(),
+        max_members: members.len() as u64,
         contract: members[0].contract.clone(),
     };
     let plan = TeamPlan {

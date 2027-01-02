@@ -5,7 +5,7 @@
 //! truncation flag. Requested critical fragments are returned in full or
 //! rejected — never silently shortened.
 
-use std::{collections::HashMap, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -16,6 +16,7 @@ use crate::{
 
 /// Maximum bytes of one tool output allowed in the active prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolOutputCap {
     pub max_prompt_bytes: NonZeroU64,
 }
@@ -32,6 +33,7 @@ impl ToolOutputCap {
 
 /// Stable byte-range reference into an archived tool output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolOutputExcerptRef {
     pub tool_call_id: ToolCallId,
     /// Digest of the full archived bytes.
@@ -49,6 +51,7 @@ pub struct ToolOutputExcerptRef {
 
 /// Result of archiving one tool output for prompt assembly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArchivedToolOutput {
     pub tool_call_id: ToolCallId,
     pub full: ArtifactRef,
@@ -79,7 +82,7 @@ pub enum ToolOutputError {
     Overflow,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ArchiveBlob {
     bytes: Vec<u8>,
     /// Tool calls that produced this identical content.
@@ -87,10 +90,10 @@ struct ArchiveBlob {
 }
 
 /// In-memory content-addressed tool-output archive.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ToolOutputArchive {
-    blobs: HashMap<Sha256Digest, ArchiveBlob>,
-    by_tool_call: HashMap<ToolCallId, Sha256Digest>,
+    blobs: BTreeMap<Sha256Digest, ArchiveBlob>,
+    by_tool_call: BTreeMap<ToolCallId, Sha256Digest>,
 }
 
 impl ToolOutputArchive {

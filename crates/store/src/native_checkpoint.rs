@@ -83,10 +83,12 @@ impl Store {
         let mut root_task = None;
         let mut transcript = Vec::new();
         let mut pending_tools = HashSet::new();
+        let handoff_position = i64::try_from(handoff.journal_position)
+            .map_err(|_| StoreError::InvalidEventField("handoff journal position"))?;
         for event in self.read_events(
             "WHERE stream_kind = 'root_task' AND stream_id = ?1 AND journal_position <= ?2
              ORDER BY stream_sequence",
-            params![target.root_task.to_string(), handoff.journal_position],
+            params![target.root_task.to_string(), handoff_position],
         )? {
             match event.payload {
                 EventPayload::RootTaskRecorded(task) => root_task = Some(task),

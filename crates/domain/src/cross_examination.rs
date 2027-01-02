@@ -918,8 +918,15 @@ fn routes_for(prepared: &PreparedRound) -> Vec<RoutedPacket> {
         if recipients.is_empty() {
             continue;
         }
+        let mut id_input = Vec::with_capacity(64);
+        id_input.extend_from_slice(b"cross_exam:route:claim:");
+        id_input.extend_from_slice(prepared.decision_id.to_string().as_bytes());
+        id_input.extend_from_slice(claim.id.to_string().as_bytes());
+        let id_digest = crate::canon::sha256_bytes(&id_input);
+        let mut id_prefix = [0u8; 16];
+        id_prefix.copy_from_slice(&id_digest.0[..16]);
         routes.push(RoutedPacket {
-            id: RouteId::generate(),
+            id: RouteId::from_digest_prefix(id_prefix),
             subject: RouteSubject::ChangedClaim { id: claim.id },
             recipients: recipients.into_iter().collect(),
         });
@@ -946,8 +953,15 @@ fn routes_for(prepared: &PreparedRound) -> Vec<RoutedPacket> {
         if recipients.is_empty() {
             continue;
         }
+        let mut id_input = Vec::with_capacity(64);
+        id_input.extend_from_slice(b"cross_exam:route:counterevidence:");
+        id_input.extend_from_slice(prepared.decision_id.to_string().as_bytes());
+        id_input.extend_from_slice(item.id.to_string().as_bytes());
+        let id_digest = crate::canon::sha256_bytes(&id_input);
+        let mut id_prefix = [0u8; 16];
+        id_prefix.copy_from_slice(&id_digest.0[..16]);
         routes.push(RoutedPacket {
-            id: RouteId::generate(),
+            id: RouteId::from_digest_prefix(id_prefix),
             subject: RouteSubject::Counterevidence { id: item.id },
             recipients: recipients.into_iter().collect(),
         });

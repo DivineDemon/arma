@@ -102,9 +102,11 @@ fn persists_independent_scopes_and_preserves_reset_uncertainty() {
     reset.provenance.observed_at = at(51);
     reset.resets_at = Some(at(100));
     assert_eq!(
-        updated.reset_status(at(101)),
+        updated.reset_status(at(99)),
         QuotaResetStatus::Estimated { at: at(100) }
     );
+    assert_eq!(updated.reset_status(at(100)), QuotaResetStatus::Unknown);
+    assert_eq!(updated.reset_status(at(101)), QuotaResetStatus::Unknown);
     store.register_quota_bucket(&updated).unwrap();
     store.register_quota_bucket(&updated).unwrap();
     assert!(store.register_quota_bucket(&buckets[0]).is_err());

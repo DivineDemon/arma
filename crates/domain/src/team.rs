@@ -113,13 +113,14 @@ impl TeamContract {
 
 /// Trusted limits from the caller, independent of the proposed plan. Depth
 /// counts reporting edges from the appointed lead (depth zero).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamMandate {
     pub root_task_id: RootTaskId,
     pub node_id: StrategyNodeId,
     pub lead: AgentId,
-    pub max_members: usize,
-    pub max_depth: usize,
+    pub max_members: u64,
+    pub max_depth: u64,
     pub contract: TeamContract,
 }
 
@@ -260,7 +261,8 @@ impl TeamPlan {
         if (self.root_task_id, self.node_id) != (mandate.root_task_id, mandate.node_id) {
             return Err(TeamPlanError::MandateMismatch);
         }
-        if !(2..=mandate.max_members).contains(&self.members.len()) {
+        let member_count = u64::try_from(self.members.len()).unwrap_or(u64::MAX);
+        if !(2..=mandate.max_members).contains(&member_count) {
             return Err(TeamPlanError::MemberCount);
         }
         mandate.contract.validate()?;
@@ -306,7 +308,8 @@ impl TeamPlan {
         while let Some((parent, depth)) = queue.pop_front() {
             let mut remaining = parent.contract.budget;
             for &child in reports.get(&parent.agent_id).into_iter().flatten() {
-                if depth >= mandate.max_depth {
+                let next_depth = u64::try_from(depth).unwrap_or(u64::MAX);
+                if next_depth >= mandate.max_depth {
                     return Err(TeamPlanError::DepthExceeded(child.agent_id));
                 }
                 remaining = child.allocate_from(&parent.contract, remaining)?;

@@ -17,7 +17,7 @@
 //! The coordinator assigns agents on top of a validated plan and does not
 //! change these declarations.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -27,7 +27,7 @@ use thiserror::Error;
 use crate::{RootTaskId, SchemaVersion, StrategyNodeId, SwarmMode};
 
 /// How a swarm is organized. Wire names are stable for later coordinators.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmPlanKind {
     /// Shared research blackboard; agents publish findings and hypotheses.
@@ -67,7 +67,7 @@ impl fmt::Display for SwarmPlanKind {
 ///
 /// Classes are exclusive within one plan: a class cannot be both shared and
 /// private. Later phases store the actual payloads behind these names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmStateClass {
     /// Evidence-linked claims and conflict markers.
@@ -101,7 +101,7 @@ impl fmt::Display for SwarmStateClass {
 }
 
 /// How the swarm chooses a result once agents have produced evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmSelectionCriteria {
     /// Prefer corroborated, provenance-backed findings over raw agreement.
@@ -126,7 +126,7 @@ impl fmt::Display for SwarmSelectionCriteria {
 }
 
 /// What happens when agents disagree or claim overlapping work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmConflictPolicy {
     /// Keep conflicting findings contested until adjudication.
@@ -154,7 +154,7 @@ impl fmt::Display for SwarmConflictPolicy {
 
 /// Why a swarm stops. The coordinator also enforces deadline, quota, and
 /// attempt limits on plans that omit those declarations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SwarmStopCondition {
     Success,
@@ -330,8 +330,8 @@ impl SwarmPlan {
 fn unique_states(
     classes: &[SwarmStateClass],
     shared: bool,
-) -> Result<HashSet<SwarmStateClass>, SwarmPlanError> {
-    let mut seen = HashSet::new();
+) -> Result<BTreeSet<SwarmStateClass>, SwarmPlanError> {
+    let mut seen = BTreeSet::new();
     for class in classes {
         if !seen.insert(*class) {
             return Err(if shared {
@@ -346,11 +346,11 @@ fn unique_states(
 
 fn validate_stops(
     stops: &[SwarmStopCondition],
-) -> Result<HashSet<SwarmStopCondition>, SwarmPlanError> {
+) -> Result<BTreeSet<SwarmStopCondition>, SwarmPlanError> {
     if stops.is_empty() {
         return Err(SwarmPlanError::EmptyStops);
     }
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     for stop in stops {
         if !seen.insert(*stop) {
             return Err(SwarmPlanError::DuplicateStop(*stop));
@@ -428,9 +428,9 @@ fn kind_contract(kind: SwarmPlanKind) -> KindContract {
 
 fn validate_kind(
     plan: &SwarmPlan,
-    shared: &HashSet<SwarmStateClass>,
-    private: &HashSet<SwarmStateClass>,
-    stops: &HashSet<SwarmStopCondition>,
+    shared: &BTreeSet<SwarmStateClass>,
+    private: &BTreeSet<SwarmStateClass>,
+    stops: &BTreeSet<SwarmStopCondition>,
 ) -> Result<(), SwarmPlanError> {
     let contract = kind_contract(plan.kind);
     if plan.selection != contract.selection {

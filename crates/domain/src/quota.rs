@@ -8,7 +8,7 @@ use crate::{
     ResetWindowEvidence, ResetWindowKind, Role, RootTaskId, UtcTimestamp, WorkUnitId,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QuotaScope {
     BillingAccount {
@@ -27,7 +27,8 @@ pub enum QuotaScope {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScopedQuotaBucketKey {
     pub scope: QuotaScope,
     pub bucket: String,
@@ -45,13 +46,14 @@ impl From<QuotaBucketKey> for ScopedQuotaBucketKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaBucket {
     pub key: ScopedQuotaBucketKey,
     pub unit: EvidenceUnit,
     pub reset: Option<ResetWindowEvidence>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum QuotaResetStatus {
     Unknown,
     /// An inferred time may guide polling.
@@ -78,7 +80,11 @@ impl QuotaBucket {
             return QuotaResetStatus::Unknown;
         };
         if reset.provenance.source == EvidenceSource::LocallyDerived {
-            QuotaResetStatus::Estimated { at }
+            if now < at {
+                QuotaResetStatus::Estimated { at }
+            } else {
+                QuotaResetStatus::Unknown
+            }
         } else if now < at {
             QuotaResetStatus::Upcoming { at }
         } else {
@@ -88,6 +94,7 @@ impl QuotaBucket {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaCharge {
     pub bucket: ScopedQuotaBucketKey,
     pub quantity: Quantity,
@@ -117,7 +124,9 @@ impl QuotaBudgetScope {
 }
 
 /// Whether a reservation may draw the protected premium floor of a bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaAdmissionClass {
     /// Free or cheap ordinary work. Cannot enter the premium reserve.
@@ -138,6 +147,7 @@ impl QuotaAdmissionClass {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaBudget {
     pub id: QuotaBudgetId,
     pub parent: Option<QuotaBudgetId>,
@@ -149,7 +159,7 @@ pub struct QuotaBudget {
 }
 
 /// Analytics class for usage rollups. Distinct from strategy kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskClass {
     Trivial,
@@ -162,6 +172,7 @@ pub enum TaskClass {
 
 /// Optional dimensions recorded with a hold for usage analytics.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageAttribution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_unit: Option<WorkUnitId>,
@@ -180,6 +191,7 @@ impl UsageAttribution {
 /// The trusted coordinator resolves the payer and supplies conservative bounds
 /// for each charge. Include all applicable provider and budget buckets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaReservation {
     pub id: ReservationId,
     pub project: ProjectId,
@@ -207,6 +219,7 @@ pub enum QuotaSettlement {
 
 /// Fields omitted by a provider retain their previous observation and timestamp.
 /// A present observation can explicitly report an unknown value.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuotaProviderUpdate {
     pub bucket: ScopedQuotaBucketKey,
     pub remaining: Option<Observation<Quantity>>,
@@ -216,8 +229,9 @@ pub struct QuotaProviderUpdate {
 /// Signed amounts use the registered bucket's unit. A negative local balance
 /// represents commitments beyond available capacity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaRevision {
-    pub version: i64,
+    pub version: u64,
     pub recorded_at: UtcTimestamp,
     pub remaining: Option<Observation<Quantity>>,
     pub reset: Option<ResetWindowEvidence>,

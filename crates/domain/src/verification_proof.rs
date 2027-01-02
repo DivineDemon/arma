@@ -1211,11 +1211,17 @@ struct AttemptIds {
 
 impl AttemptIds {
     fn generate() -> Self {
+        fn derive(tag: &[u8]) -> [u8; 16] {
+            let digest = crate::canon::sha256_bytes(tag);
+            let mut prefix = [0u8; 16];
+            prefix.copy_from_slice(&digest.0[..16]);
+            prefix
+        }
         Self {
-            origin: AttemptId::generate(),
-            fresh: AttemptId::generate(),
-            unit: WorkUnitId::generate(),
-            other_unit: WorkUnitId::generate(),
+            origin: AttemptId::from_digest_prefix(derive(b"verification_proof:origin")),
+            fresh: AttemptId::from_digest_prefix(derive(b"verification_proof:fresh")),
+            unit: WorkUnitId::from_digest_prefix(derive(b"verification_proof:unit")),
+            other_unit: WorkUnitId::from_digest_prefix(derive(b"verification_proof:other_unit")),
         }
     }
 }

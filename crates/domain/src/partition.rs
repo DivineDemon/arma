@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use crate::{
@@ -39,9 +39,26 @@ const MAX_UNIT_ID_LEN: usize = 128;
 const MERGE_PREFIX: &str = "merge:";
 
 /// Author key for one partition work unit.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct PartitionUnitId(String);
+
+impl<'de> Deserialize<'de> for PartitionUnitId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if !valid_unit_id(&value) || value.chars().any(char::is_control) {
+            return Err(serde::de::Error::custom(PartitionError::InvalidUnitId));
+        }
+        if let Some(rest) = value.strip_prefix(MERGE_PREFIX)
+            && (rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(serde::de::Error::custom(PartitionError::ReservedUnitId(
+                value,
+            )));
+        }
+        Ok(Self(value))
+    }
+}
 
 impl PartitionUnitId {
     /// Accept a non-empty id that does not use the merge-unit prefix.
@@ -136,7 +153,7 @@ pub struct PartitionOwner {
     pub surfaces: Vec<String>,
     pub role: PartitionRole,
     /// Draft order. Merge units sort after every assigned unit.
-    pub order: usize,
+    pub order: u64,
 }
 
 /// Why a successor cannot edit until the predecessor is complete.
@@ -303,7 +320,7 @@ struct Working {
     slot: u32,
     surfaces: Vec<String>,
     role: PartitionRole,
-    order: usize,
+    order: u64,
 }
 
 impl PartitionGraph {
@@ -370,7 +387,7 @@ impl PartitionGraph {
 
 /// Allows an edit only when the unit owns the surface, its predecessors are
 /// complete, and no unordered live unit covers the same surface.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PartitionEditGate<'a> {
     graph: std::borrow::Cow<'a, PartitionGraph>,
     done: BTreeSet<PartitionUnitId>,
@@ -552,7 +569,7 @@ fn normalize_units(
             slot,
             surfaces,
             role: PartitionRole::Assigned,
-            order,
+            order: order as u64,
         });
     }
 
@@ -834,7 +851,7 @@ fn resolve_cooperative(
             slot,
             surfaces: keys,
             role: PartitionRole::Merge,
-            order,
+            order: order as u64,
         });
     }
     ensure_disjoint(units)
@@ -951,7 +968,7 @@ fn higher_rank(units: &[Working], left: usize, right: usize) -> usize {
     }
 }
 
-fn rank(unit: &Working) -> (u32, usize) {
+fn rank(unit: &Working) -> (u32, u64) {
     (unit.slot, unit.order)
 }
 

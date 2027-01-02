@@ -6,7 +6,7 @@
 //! [`BillingIdentity`] with an attribution weight so route aliases do not
 //! invent extra spend.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -49,6 +49,7 @@ pub enum UsageDimension {
 
 /// One sparse streaming update from a provider adapter or local estimator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StreamUsageUpdate {
     pub route: ModelRoute,
     pub billing: BillingIdentity,
@@ -64,6 +65,7 @@ pub struct StreamUsageUpdate {
 /// Account-weighted billing observation. Amounts stay unscaled; the weight is
 /// recorded separately so aliases cannot invent precision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AccountWeightedBilling {
     pub billing: BillingIdentity,
     pub horizon: UsageHorizon,
@@ -74,6 +76,7 @@ pub struct AccountWeightedBilling {
 
 /// Separated counters for one horizon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HorizonUsageView {
     pub input_tokens: Measurement<u64>,
     pub output_tokens: Measurement<u64>,
@@ -110,10 +113,10 @@ pub struct TurnContextUsageTracker {
     current_window: HorizonUsageView,
     session_cumulative: HorizonUsageView,
     attempt_usage: HorizonUsageView,
-    weighted_billing: HashMap<BillingKey, AccountWeightedBilling>,
+    weighted_billing: BTreeMap<BillingKey, AccountWeightedBilling>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct BillingKey {
     billing: BillingIdentity,
     horizon: UsageHorizon,
@@ -149,7 +152,7 @@ impl TurnContextUsageTracker {
             current_window: HorizonUsageView::default(),
             session_cumulative: HorizonUsageView::default(),
             attempt_usage: HorizonUsageView::default(),
-            weighted_billing: HashMap::new(),
+            weighted_billing: BTreeMap::new(),
         }
     }
 

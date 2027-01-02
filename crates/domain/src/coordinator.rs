@@ -35,7 +35,7 @@
 //! Ownership and dependency edges are not built here. The partition planner
 //! reads these slot assignments and the validated plan.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use thiserror::Error;
@@ -335,7 +335,7 @@ pub fn worker_capabilities() -> BTreeSet<AgentCapability> {
     ])
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct Hold {
     parent: Option<ReservationId>,
     tokens_free: u64,
@@ -348,13 +348,14 @@ struct Hold {
 ///
 /// The global caps are the root. A child reservation decreases its parent
 /// remainder only. Releasing a child refunds its unused budget to the parent.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct SwarmReservationLedger {
     global_live: u64,
     tokens_free: u64,
     spend_free: u64,
     live: u64,
     holds: BTreeMap<ReservationId, Hold>,
+    next_reservation_seq: u64,
 }
 
 impl SwarmReservationLedger {
@@ -365,6 +366,7 @@ impl SwarmReservationLedger {
             spend_free: global.spend_pico_usd,
             live: 0,
             holds: BTreeMap::new(),
+            next_reservation_seq: 0,
         }
     }
 
@@ -450,7 +452,17 @@ impl SwarmReservationLedger {
         if live {
             self.live += 1;
         }
-        let id = ReservationId::generate();
+        self.next_reservation_seq = self.next_reservation_seq.wrapping_add(1);
+        let mut id_input = Vec::with_capacity(64);
+        id_input.extend_from_slice(b"coordinator:reservation:");
+        id_input.extend_from_slice(&self.next_reservation_seq.to_be_bytes());
+        if let Some(p) = parent {
+            id_input.extend_from_slice(p.to_string().as_bytes());
+        }
+        let id_digest = crate::canon::sha256_bytes(&id_input);
+        let mut id_prefix = [0u8; 16];
+        id_prefix.copy_from_slice(&id_digest.0[..16]);
+        let id = ReservationId::from_digest_prefix(id_prefix);
         self.holds.insert(
             id,
             Hold {
@@ -709,7 +721,15 @@ impl SwarmCoordinator {
         {
             return Err(MergeError::ScopeMismatch);
         }
-        let session = SessionId::generate();
+        let mut session_input = Vec::with_capacity(96);
+        session_input.extend_from_slice(b"coordinator:merge_session:");
+        session_input.extend_from_slice(self.plan.root_task_id.to_string().as_bytes());
+        session_input.extend_from_slice(self.plan.node_id.to_string().as_bytes());
+        session_input.extend_from_slice(lease.id.to_string().as_bytes());
+        let session_digest = crate::canon::sha256_bytes(&session_input);
+        let mut session_prefix = [0u8; 16];
+        session_prefix.copy_from_slice(&session_digest.0[..16]);
+        let session = SessionId::from_digest_prefix(session_prefix);
         let merge =
             CollaborativeMerge::open(session, PartitionGraph::plan(draft)?, baseline, evaluator)?;
         self.merge_session = Some(session);
@@ -1221,7 +1241,7 @@ fn prepare(request: &SwarmOpen, remaining: AgentBudget) -> Result<PreparedOpen, 
         });
     }
 
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     let mut seat_agents = 0u32;
     let mut seat_budgets = Vec::new();
     let mut assignments = Vec::new();

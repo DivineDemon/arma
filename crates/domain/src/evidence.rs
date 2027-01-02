@@ -81,6 +81,7 @@ pub enum EvidenceUnit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Quantity {
     pub amount: u64,
     pub unit: EvidenceUnit,
@@ -119,6 +120,7 @@ pub enum UsageScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsageEvidence {
     pub route: ModelRoute,
     pub scope: UsageScope,
@@ -127,6 +129,7 @@ pub struct UsageEvidence {
 
 /// Context token counts apply to the selected route and session at capture time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContextEvidence {
     pub route: ModelRoute,
     pub session_id: SessionId,
@@ -136,6 +139,7 @@ pub struct ContextEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaEvidence {
     pub account_id: ProviderAccountId,
     /// Provider-native bucket name or ID within the account scope.

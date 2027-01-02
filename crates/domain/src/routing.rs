@@ -1,26 +1,57 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use crate::{BillingAccountId, CredentialRefId, Provenance, ProviderAccountId, UtcTimestamp};
 
+fn deserialize_non_blank_id<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    field: &'static str,
+) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return Err(serde::de::Error::custom(format!(
+            "{field} must be non-empty, not whitespace-only, and contain no control characters"
+        )));
+    }
+    Ok(value)
+}
+
 /// Opaque adapter key, including keys registered by extensions.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ProviderId(pub String);
 
+impl<'de> Deserialize<'de> for ProviderId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_non_blank_id(deserializer, "provider_id").map(Self)
+    }
+}
+
 /// Model identifier as reported by the selected provider.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ModelId(pub String);
 
+impl<'de> Deserialize<'de> for ModelId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_non_blank_id(deserializer, "model_id").map(Self)
+    }
+}
+
 /// Native variant name. Interpret it only in the context of its model route.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct ReasoningEffort(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for ReasoningEffort {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_non_blank_id(deserializer, "reasoning_effort").map(Self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdapterKind {
     NativeAgent,
@@ -28,6 +59,7 @@ pub enum AdapterKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderAccount {
     pub id: ProviderAccountId,
     pub provider_id: ProviderId,
@@ -35,7 +67,7 @@ pub struct ProviderAccount {
     pub credential_ref: Option<CredentialRefId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelRoute {
     pub provider_id: ProviderId,
@@ -46,21 +78,23 @@ pub struct ModelRoute {
 /// Canonical billing scope assigned by the trusted coordinator after identifying
 /// the upstream payer. Reuse the same ID for aliases and across key rotation.
 /// A reset window is [`crate::ResetWindowEvidence`], not a field of this identity.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BillingIdentity {
     pub provider_id: ProviderId,
     pub account_id: BillingAccountId,
 }
 
 /// Key for quota shared across all routes to this upstream bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotaBucketKey {
     pub billing: BillingIdentity,
     /// Canonical upstream bucket ID supplied by the adapter or policy.
     pub bucket: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     ToolCalls,
@@ -71,6 +105,7 @@ pub enum Capability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReasoningOptions {
     pub offered: Vec<ReasoningEffort>,
     pub default: Option<ReasoningEffort>,
@@ -89,6 +124,7 @@ pub enum PriceUnit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PriceQuote {
     pub unit: PriceUnit,
     /// Exact fixed-point USD amount (one unit is 10^-12 USD).
@@ -109,7 +145,7 @@ pub enum Modality {
 }
 
 /// Availability in the descriptor's catalog scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelAvailability {
     Listed,
@@ -117,6 +153,7 @@ pub enum ModelAvailability {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelDescriptor {
     pub route: ModelRoute,
     pub display_name: Option<String>,
@@ -255,7 +292,7 @@ fn require_supported<T: PartialEq>(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Classifier,
@@ -316,7 +353,7 @@ pub struct RolePolicy {
 /// An execution graph maps each [`crate::ExecutionStyle`] onto one of these
 /// kinds. [`Self::CompetitiveExecution`] is [`crate::SwarmMode::Competitive`],
 /// not a separate node style. Wire names are stable for playbook selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrategyKind {
     Solo,

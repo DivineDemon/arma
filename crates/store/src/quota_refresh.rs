@@ -200,9 +200,10 @@ fn apply(
         reconciled_remaining,
         drift,
     };
+    let version_sql = i64::try_from(version).map_err(|_| StoreError::QuotaConflict)?;
     db.execute(
         "INSERT INTO quota_provider_revisions VALUES (?1, ?2, ?3)",
-        params![key, version, serde_json::to_string(&revision)?],
+        params![key, version_sql, serde_json::to_string(&revision)?],
     )?;
     Ok(Some(revision))
 }

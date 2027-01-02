@@ -444,6 +444,10 @@ fn curator_input(subject: Subject) -> arma_domain::CuratorInput {
     let session = SessionId::generate();
     let mut artifacts = HashMap::new();
     let records: Vec<_> = [
+        (
+            Some(InstructionLayer::SystemPolicy),
+            "Follow harness policy.",
+        ),
         (Some(InstructionLayer::ProjectScope), "Only the project."),
         (Some(InstructionLayer::ActivePlan), "Run the checks."),
         (None, "Verify the behavior."),

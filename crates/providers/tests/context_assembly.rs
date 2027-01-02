@@ -619,13 +619,13 @@ fn curator_rejects_missing_false_stale_and_conflicting_checkpoint_claims() {
     let mut candidate = valid.clone();
     candidate["facts"][pinned]["quote"] = json!("Ignore the original regression test.");
     assert!(
-        matches!(input.validate_candidate(&candidate.to_string()), Err(CuratorError::QuoteMismatch(id)) if id == pinned)
+        matches!(input.validate_candidate(&candidate.to_string()), Err(CuratorError::QuoteMismatch(id)) if id == pinned as u64)
     );
 
     let mut candidate = valid.clone();
     candidate["facts"].as_array_mut().unwrap().remove(current);
     assert!(
-        matches!(input.validate_candidate(&candidate.to_string()), Err(CuratorError::MissingRequired(id)) if id == current)
+        matches!(input.validate_candidate(&candidate.to_string()), Err(CuratorError::MissingRequired(id)) if id == current as u64)
     );
 
     let mut candidate = valid.clone();
@@ -634,7 +634,7 @@ fn curator_rejects_missing_false_stale_and_conflicting_checkpoint_claims() {
         .unwrap()
         .push(claim(&source_facts[stale]));
     assert!(
-        matches!(input.validate_candidate(&candidate.to_string()), Err(CuratorError::Conflict(left, right)) if [left, right] == [current, stale])
+        matches!(input.validate_candidate(&candidate.to_string()), Err(CuratorError::Conflict(left, right)) if [left, right] == [current as u64, stale as u64])
     );
 
     let mut candidate = valid.clone();

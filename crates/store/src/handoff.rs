@@ -34,6 +34,8 @@ impl Store {
         now: UtcTimestamp,
     ) -> Result<Handoff, StoreError> {
         let (journal_position, task, lease) = self.handoff_state(target, now)?;
+        let journal_position =
+            u64::try_from(journal_position).map_err(|_| HandoffError::Incomplete("task"))?;
         let handoff = Handoff {
             schema_version: SchemaVersion::V1,
             target,
@@ -72,6 +74,7 @@ impl Store {
     ) -> Result<Handoff, StoreError> {
         let handoff = self.read_handoff(reference, target, workspace)?;
         let (position, task, lease) = self.handoff_state(target, now)?;
+        let position = u64::try_from(position).map_err(|_| HandoffError::TaskChanged)?;
         if handoff.journal_position != position || handoff.task != task {
             return Err(HandoffError::TaskChanged.into());
         }

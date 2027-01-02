@@ -5,6 +5,10 @@ use super::*;
 pub(super) fn seed_task(fixture: &mut Fixture, store: &mut Store) -> ArtifactRef {
     let instructions = [
         (
+            Some(InstructionLayer::SystemPolicy),
+            "Follow harness policy",
+        ),
+        (
             Some(InstructionLayer::ProjectScope),
             "Only the fixture workspace",
         ),
@@ -257,7 +261,7 @@ async fn rollover_recovers_the_old_or_new_checkpoint_at_each_boundary() {
         if entry.session_id == record.successor.id)
             )
             .count(),
-        4
+        5
     );
     fixture.session = record.successor.id;
     let next = fixture.prepare(&mut store);

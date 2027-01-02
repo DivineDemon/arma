@@ -8,7 +8,7 @@ use crate::{
     SchemaVersion, SessionId, Sha256Digest,
 };
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckpointSource {
     SystemPolicy {
@@ -36,9 +36,9 @@ pub enum CheckpointSource {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CheckpointFact {
-    pub citation: usize,
+    pub citation: u64,
     pub quote: String,
     pub required: bool,
     pub source: CheckpointSource,
@@ -46,7 +46,7 @@ pub struct CheckpointFact {
 
 /// A validated selection of immutable source quotations for one task/session.
 /// The checkpoint cannot redefine a task, advance its state or replace raw records.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CuratedCheckpoint {
     schema_version: SchemaVersion,
     source_pack: Sha256Digest,
@@ -68,7 +68,7 @@ impl CuratedCheckpoint {
 
 /// Immutable facts and coordinator-declared conflicts for a single request.
 /// Citations are ordered, zero-based identifiers in this pack.
-#[derive(Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CuratorInput {
     schema_version: SchemaVersion,
     source_pack: Sha256Digest,
@@ -76,7 +76,7 @@ pub struct CuratorInput {
     root_task: RootTaskId,
     session: SessionId,
     facts: Vec<CheckpointFact>,
-    conflicts: Vec<[usize; 2]>,
+    conflicts: Vec<[u64; 2]>,
 }
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -86,7 +86,7 @@ pub enum CuratorError {
     #[error("conflict must refer to two distinct selected observations")]
     InvalidConflict,
     #[error("required observations conflict at citations {0} and {1}")]
-    RequiredConflict(usize, usize),
+    RequiredConflict(u64, u64),
     #[error("curator output does not match the checkpoint schema")]
     InvalidSchema,
     #[error("curator output has an unsupported schema version")]
@@ -94,15 +94,15 @@ pub enum CuratorError {
     #[error("curator output cites a different source pack")]
     StalePack,
     #[error("curator output cites an unknown source {0}")]
-    UnknownCitation(usize),
+    UnknownCitation(u64),
     #[error("curator output repeats citation {0}")]
-    DuplicateCitation(usize),
+    DuplicateCitation(u64),
     #[error("curator quote disagrees with source at citation {0}")]
-    QuoteMismatch(usize),
+    QuoteMismatch(u64),
     #[error("curator output omits required citation {0}")]
-    MissingRequired(usize),
+    MissingRequired(u64),
     #[error("curator output selects conflicting observations {0} and {1}")]
-    Conflict(usize, usize),
+    Conflict(u64, u64),
 }
 
 #[derive(Deserialize)]
@@ -140,7 +140,7 @@ struct Candidate {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Claim {
-    citation: usize,
+    citation: u64,
     quote: String,
 }
 
@@ -148,7 +148,7 @@ impl CuratorInput {
     /// Use only sources in the sealed pack. Each conflict pair identifies two
     /// mutually exclusive observations by their indices in the pack manifest.
     /// The coordinator identifies semantic conflicts from authoritative state.
-    pub fn from_pack(pack: &ContextPack, conflicts: &[[usize; 2]]) -> Result<Self, CuratorError> {
+    pub fn from_pack(pack: &ContextPack, conflicts: &[[u64; 2]]) -> Result<Self, CuratorError> {
         let body: PackBody =
             serde_json::from_str(pack.payload()).map_err(|_| CuratorError::InvalidPack)?;
         let task = body.task;
@@ -163,7 +163,7 @@ impl CuratorInput {
         let mut facts = Vec::new();
         let mut record = |quote, required, source| {
             facts.push(CheckpointFact {
-                citation: facts.len(),
+                citation: facts.len() as u64,
                 quote,
                 required,
                 source,
@@ -220,7 +220,7 @@ impl CuratorInput {
             .enumerate()
         {
             facts.push(CheckpointFact {
-                citation: first_observation + index,
+                citation: (first_observation + index) as u64,
                 quote: observation.text,
                 required: index < pack.required_evidence(),
                 source: CheckpointSource::Observation {
@@ -229,18 +229,23 @@ impl CuratorInput {
                 },
             });
         }
+        let evidence_len = manifest.evidence.len() as u64;
+        let first_obs_u64 = first_observation as u64;
         let conflicts = conflicts
             .iter()
             .map(|&[left, right]| {
-                if left == right || left.max(right) >= manifest.evidence.len() {
+                if left == right || left.max(right) >= evidence_len {
                     return Err(CuratorError::InvalidConflict);
                 }
-                let left = first_observation + left;
-                let right = first_observation + right;
-                if facts[left].required && facts[right].required {
-                    return Err(CuratorError::RequiredConflict(left, right));
+                let left_idx = first_observation + left as usize;
+                let right_idx = first_observation + right as usize;
+                if facts[left_idx].required && facts[right_idx].required {
+                    return Err(CuratorError::RequiredConflict(
+                        first_obs_u64 + left,
+                        first_obs_u64 + right,
+                    ));
                 }
-                Ok([left, right])
+                Ok([first_obs_u64 + left, first_obs_u64 + right])
             })
             .collect::<Result<_, _>>()?;
 
@@ -276,11 +281,13 @@ impl CuratorInput {
         }
         let mut retained = vec![false; self.facts.len()];
         for claim in candidate.facts {
+            let idx = usize::try_from(claim.citation)
+                .map_err(|_| CuratorError::UnknownCitation(claim.citation))?;
             let fact = self
                 .facts
-                .get(claim.citation)
+                .get(idx)
                 .ok_or(CuratorError::UnknownCitation(claim.citation))?;
-            if std::mem::replace(&mut retained[claim.citation], true) {
+            if std::mem::replace(&mut retained[idx], true) {
                 return Err(CuratorError::DuplicateCitation(claim.citation));
             }
             if claim.quote != fact.quote {
@@ -293,7 +300,10 @@ impl CuratorInput {
             }
         }
         for &[left, right] in &self.conflicts {
-            if retained[left] && retained[right] {
+            let (Ok(l), Ok(r)) = (usize::try_from(left), usize::try_from(right)) else {
+                continue;
+            };
+            if retained[l] && retained[r] {
                 return Err(CuratorError::Conflict(left, right));
             }
         }

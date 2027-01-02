@@ -73,6 +73,7 @@ pub enum TranscriptEntryKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TranscriptEntry {
     pub id: TranscriptEntryId,
     pub sequence: TranscriptSequence,
@@ -87,6 +88,7 @@ pub struct TranscriptEntry {
 
 /// Compaction records a summary without deleting archived authorized input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TranscriptCompaction {
     pub id: TranscriptEntryId,
     pub session_id: SessionId,

@@ -3,7 +3,7 @@
 //! [`select_token_policy`] selects approved, supported, evidence-backed
 //! transforms from a versioned [`TokenPolicy`] and applies them to a known
 //! [`KnownPayload`] before the payload is sealed. Every transform is either
-//! applied or recorded with a [`SkipReason`] in the returned
+//! applied or recorded with a [`TransformSkipReason`] in the returned
 //! [`TokenPolicySelectionReport`]; no transform ever invokes a model or adds
 //! inference. A no-op policy (or a policy with no eligible transforms)
 //! returns the exact baseline serialized bytes and digest.
@@ -137,7 +137,7 @@ impl EvidenceStrength {
 /// Why a transform was not applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum SkipReason {
+pub enum TransformSkipReason {
     Unapproved,
     Rejected,
     Revoked,
@@ -148,7 +148,7 @@ pub enum SkipReason {
     TargetNotFound,
 }
 
-impl SkipReason {
+impl TransformSkipReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Unapproved => "unapproved",
@@ -216,7 +216,7 @@ pub struct TransformEvidence {
 /// One versioned transform in a [`TokenPolicy`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PolicyTransform {
+pub struct TokenPolicyTransform {
     pub id: String,
     pub kind: TransformKind,
     pub target: TransformTarget,
@@ -237,7 +237,7 @@ pub struct TokenPolicy {
     pub policy_id: String,
     pub policy_version: String,
     pub supported_capabilities: Vec<CapabilityDeclaration>,
-    pub transforms: Vec<PolicyTransform>,
+    pub transforms: Vec<TokenPolicyTransform>,
 }
 
 /// One static instruction segment of a known payload.
@@ -251,7 +251,7 @@ pub struct PayloadSegment {
 /// One tool definition of a known payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolDefinition {
+pub struct SelectorToolDefinition {
     pub id: String,
     pub name: String,
     pub schema: String,
@@ -273,7 +273,7 @@ pub struct PayloadManifest {
     pub permissions: Vec<String>,
     pub data_classification: DataClassification,
     pub static_instructions: Vec<PayloadSegment>,
-    pub tools: Vec<ToolDefinition>,
+    pub tools: Vec<SelectorToolDefinition>,
     pub tail: PayloadSegment,
     pub tool_framing: ToolFraming,
 }
@@ -410,7 +410,7 @@ pub struct SkippedTransform {
     pub target: TransformTarget,
     pub capability: String,
     pub evidence_digest: Sha256Digest,
-    pub reason: SkipReason,
+    pub reason: TransformSkipReason,
 }
 
 /// Evidence digest recorded for one transform.
@@ -935,14 +935,14 @@ fn find_retained_original<'a>(
 
 fn skip_reason(
     request: &TokenPolicySelectionRequest,
-    transform: &PolicyTransform,
+    transform: &TokenPolicyTransform,
     manifest: &PayloadManifest,
-) -> Option<SkipReason> {
+) -> Option<TransformSkipReason> {
     match transform.approval {
         ApprovalStatus::Approved => {}
-        ApprovalStatus::Pending => return Some(SkipReason::Unapproved),
-        ApprovalStatus::Rejected => return Some(SkipReason::Rejected),
-        ApprovalStatus::Revoked => return Some(SkipReason::Revoked),
+        ApprovalStatus::Pending => return Some(TransformSkipReason::Unapproved),
+        ApprovalStatus::Rejected => return Some(TransformSkipReason::Rejected),
+        ApprovalStatus::Revoked => return Some(TransformSkipReason::Revoked),
     }
     match request
         .policy
@@ -950,23 +950,23 @@ fn skip_reason(
         .iter()
         .find(|declaration| declaration.id == transform.capability)
     {
-        None => return Some(SkipReason::UnknownCapability),
+        None => return Some(TransformSkipReason::UnknownCapability),
         Some(declaration) if !declaration.supported => {
-            return Some(SkipReason::UnsupportedCapability);
+            return Some(TransformSkipReason::UnsupportedCapability);
         }
         Some(_) => {}
     }
     if transform.evidence.strength != EvidenceStrength::Sufficient {
-        return Some(SkipReason::InsufficientEvidence);
+        return Some(TransformSkipReason::InsufficientEvidence);
     }
     let Some(original) = target_content(manifest, &transform.target) else {
-        return Some(SkipReason::TargetNotFound);
+        return Some(TransformSkipReason::TargetNotFound);
     };
     if !transform.original_retained {
-        return Some(SkipReason::UnavailableOriginal);
+        return Some(TransformSkipReason::UnavailableOriginal);
     }
     if find_retained_original(request, original).is_none() {
-        return Some(SkipReason::UnavailableOriginal);
+        return Some(TransformSkipReason::UnavailableOriginal);
     }
     None
 }
@@ -1177,7 +1177,7 @@ fn verify_report_records(
     request: &TokenPolicySelectionRequest,
     report: &TokenPolicySelectionReport,
 ) -> Result<(), TokenPolicySelectorError> {
-    let policy_transforms: BTreeMap<&str, &PolicyTransform> = request
+    let policy_transforms: BTreeMap<&str, &TokenPolicyTransform> = request
         .policy
         .transforms
         .iter()
@@ -1446,7 +1446,7 @@ pub fn select_token_policy(
     let mut recovery_handles = Vec::new();
     let mut evidence_digests = Vec::new();
 
-    let mut transforms: Vec<&PolicyTransform> = request.policy.transforms.iter().collect();
+    let mut transforms: Vec<&TokenPolicyTransform> = request.policy.transforms.iter().collect();
     transforms.sort_by(|left, right| left.id.cmp(&right.id));
 
     for transform in transforms {
@@ -1475,7 +1475,7 @@ pub fn select_token_policy(
                 target: transform.target.clone(),
                 capability: transform.capability.clone(),
                 evidence_digest: transform.evidence.digest,
-                reason: SkipReason::TargetNotFound,
+                reason: TransformSkipReason::TargetNotFound,
             });
             continue;
         };
@@ -1488,7 +1488,7 @@ pub fn select_token_policy(
                 target: transform.target.clone(),
                 capability: transform.capability.clone(),
                 evidence_digest: transform.evidence.digest,
-                reason: SkipReason::UnavailableOriginal,
+                reason: TransformSkipReason::UnavailableOriginal,
             });
             continue;
         };

@@ -232,7 +232,7 @@ struct PendingVersion {
     dedupe: DedupeKey,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct ClaimRecord {
     subject: String,
     project_id: ProjectId,
@@ -246,7 +246,7 @@ struct ClaimRecord {
 }
 
 /// In-memory shared claims for swarm nodes. One coordinator owns it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Blackboard {
     claims: BTreeMap<ClaimId, ClaimRecord>,
     by_subject: BTreeMap<SubjectKey, ClaimId>,
@@ -257,6 +257,10 @@ pub struct Blackboard {
     adjudications: BTreeMap<AdjudicationId, Adjudication>,
     adjudication_order: Vec<AdjudicationId>,
     dedupe: BTreeMap<DedupeKey, ClaimVersionId>,
+    next_claim_seq: u64,
+    next_version_seq: u64,
+    next_conflict_seq: u64,
+    next_adjudication_seq: u64,
 }
 
 impl Blackboard {
@@ -373,9 +377,14 @@ impl Blackboard {
                 conflict: marker.id,
             });
         }
+        self.next_adjudication_seq = self.next_adjudication_seq.wrapping_add(1);
         let adjudication = Adjudication {
             schema_version: SchemaVersion::V1,
-            id: AdjudicationId::generate(),
+            id: AdjudicationId::from_digest_prefix(bb_id_prefix(
+                b"blackboard:adjudication:",
+                self.next_adjudication_seq,
+                marker.id.to_string().as_bytes(),
+            )),
             conflict_id: marker.id,
             winner: draft.winner,
             adjudicator: judge.id,
@@ -481,10 +490,20 @@ impl Blackboard {
         now: UtcTimestamp,
         dedupe: DedupeKey,
     ) -> Result<ClaimPost, BlackboardError> {
-        let claim_id = ClaimId::generate();
+        self.next_claim_seq = self.next_claim_seq.wrapping_add(1);
+        let claim_id = ClaimId::from_digest_prefix(bb_id_prefix(
+            b"blackboard:claim:",
+            self.next_claim_seq,
+            key.subject.as_bytes(),
+        ));
+        self.next_version_seq = self.next_version_seq.wrapping_add(1);
         let version = ClaimVersion {
             schema_version: SchemaVersion::V1,
-            id: ClaimVersionId::generate(),
+            id: ClaimVersionId::from_digest_prefix(bb_id_prefix(
+                b"blackboard:version:",
+                self.next_version_seq,
+                claim_id.to_string().as_bytes(),
+            )),
             claim_id,
             version: 1,
             project_id: author.project_id,
@@ -615,9 +634,14 @@ impl Blackboard {
                 record.subject.clone(),
             )
         };
+        self.next_conflict_seq = self.next_conflict_seq.wrapping_add(1);
         let marker = ConflictMarker {
             schema_version: SchemaVersion::V1,
-            id: ConflictId::generate(),
+            id: ConflictId::from_digest_prefix(bb_id_prefix(
+                b"blackboard:conflict:",
+                self.next_conflict_seq,
+                claim_id.to_string().as_bytes(),
+            )),
             claim_id,
             project_id,
             root_task_id,
@@ -665,9 +689,14 @@ impl Blackboard {
         let version_number = next_version
             .checked_add(1)
             .ok_or(BlackboardError::VersionExhausted)?;
+        self.next_version_seq = self.next_version_seq.wrapping_add(1);
         let version = ClaimVersion {
             schema_version: SchemaVersion::V1,
-            id: ClaimVersionId::generate(),
+            id: ClaimVersionId::from_digest_prefix(bb_id_prefix(
+                b"blackboard:version:",
+                self.next_version_seq,
+                claim_id.to_string().as_bytes(),
+            )),
             claim_id,
             version: version_number,
             project_id,
@@ -764,6 +793,17 @@ fn posting_agent(
     let agent = bus.authorize_capability(lease, now, AgentCapability::Send)?;
     bus.authorize_capability(lease, now, AgentCapability::Read)?;
     Ok(agent)
+}
+
+fn bb_id_prefix(domain: &[u8], seq: u64, context: &[u8]) -> [u8; 16] {
+    let mut buf = Vec::with_capacity(domain.len() + 8 + context.len());
+    buf.extend_from_slice(domain);
+    buf.extend_from_slice(&seq.to_be_bytes());
+    buf.extend_from_slice(context);
+    let digest = crate::canon::sha256_bytes(&buf);
+    let mut prefix = [0u8; 16];
+    prefix.copy_from_slice(&digest.0[..16]);
+    prefix
 }
 
 fn required_text(value: String, empty: BlackboardError) -> Result<String, BlackboardError> {

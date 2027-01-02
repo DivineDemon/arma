@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     num::{NonZeroU32, NonZeroU64},
 };
 
@@ -30,14 +30,14 @@ impl EventSequence {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
 pub enum EventStreamId {
     Project(ProjectId),
     RootTask(RootTaskId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Sha256Digest(pub [u8; 32]);
 
@@ -52,6 +52,7 @@ pub struct ArtifactRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DecisionRecord {
     pub id: DecisionId,
     pub root_task_id: RootTaskId,
@@ -65,6 +66,7 @@ pub struct DecisionRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AcceptanceCriterion {
     pub id: AcceptanceCriterionId,
     pub root_task_id: RootTaskId,
@@ -72,6 +74,7 @@ pub struct AcceptanceCriterion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskOutcomeRecord {
     pub root_task_id: RootTaskId,
     pub verdict: VerificationVerdict,
@@ -88,6 +91,7 @@ pub enum VerificationVerdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EvaluationCase {
     pub id: EvaluationCaseId,
     pub description: String,
@@ -96,6 +100,7 @@ pub struct EvaluationCase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerificationResult {
     pub id: VerificationId,
     pub root_task_id: RootTaskId,
@@ -108,6 +113,7 @@ pub struct VerificationResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NativeSessionRef {
     pub provider_id: ProviderId,
     pub account_id: ProviderAccountId,
@@ -115,6 +121,7 @@ pub struct NativeSessionRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CatalogSnapshot {
     pub account_id: ProviderAccountId,
     pub provider_id: ProviderId,
@@ -130,6 +137,7 @@ pub enum ReservationState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reservation {
     pub id: crate::ReservationId,
     pub account_id: ProviderAccountId,
@@ -315,11 +323,11 @@ impl RunEvent {
 
 /// Checks journal admission in replay order. A durable writer enforces the same
 /// uniqueness and ordering rules in its append transaction.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct EventIndex {
-    event_ids: HashSet<EventId>,
-    idempotency_keys: HashSet<(EventStreamId, IdempotencyKey)>,
-    last_sequences: HashMap<EventStreamId, EventSequence>,
+    event_ids: BTreeSet<EventId>,
+    idempotency_keys: BTreeSet<(EventStreamId, IdempotencyKey)>,
+    last_sequences: BTreeMap<EventStreamId, EventSequence>,
 }
 
 impl EventIndex {

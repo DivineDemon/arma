@@ -117,6 +117,7 @@ pub enum TeamAttemptPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamAssignmentStatus {
     pub assignment: TeamAssignment,
     pub correlation: CorrelationId,
@@ -139,8 +140,8 @@ pub struct TeamRunUnit {
 #[serde(deny_unknown_fields)]
 pub struct TeamRunRecord {
     pub plan: TeamPlan,
-    pub max_members: usize,
-    pub max_depth: usize,
+    pub max_members: u64,
+    pub max_depth: u64,
     pub ceiling: TeamContract,
     pub units: Vec<TeamRunUnit>,
     /// Admitted model and effort quotes. Recovery uses one when an assignment

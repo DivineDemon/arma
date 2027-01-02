@@ -36,7 +36,7 @@ fn compact_history(fixture: &mut Fixture, store: &mut Store, first: &TestDispatc
             provenance(),
         )
         .unwrap();
-    for sequence in 5..=36 {
+    for sequence in 6..=36 {
         fixture.append(
             store,
             stream,

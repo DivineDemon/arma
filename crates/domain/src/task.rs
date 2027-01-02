@@ -1,5 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::Hash;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -7,6 +6,7 @@ use thiserror::Error;
 use crate::{AttemptId, ProjectId, RootTaskId, SchemaVersion, SessionId, UtcTimestamp, WorkUnitId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
@@ -14,6 +14,7 @@ pub struct Project {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootTask {
     pub id: RootTaskId,
     pub project_id: ProjectId,
@@ -22,6 +23,7 @@ pub struct RootTask {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkUnit {
     pub id: WorkUnitId,
     pub root_task_id: RootTaskId,
@@ -32,6 +34,7 @@ pub struct WorkUnit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Attempt {
     pub id: AttemptId,
     pub work_unit_id: WorkUnitId,
@@ -41,6 +44,7 @@ pub struct Attempt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Session {
     pub id: SessionId,
     pub work_unit_id: WorkUnitId,
@@ -49,7 +53,8 @@ pub struct Session {
     pub created_at: UtcTimestamp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskDependency {
     pub work_unit_id: WorkUnitId,
     pub prerequisite_id: WorkUnitId,
@@ -57,6 +62,7 @@ pub struct TaskDependency {
 
 /// A versioned collection of records for one root task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskRecords {
     pub schema_version: SchemaVersion,
     pub project: Project,
@@ -105,7 +111,7 @@ impl TaskRecords {
             return Err(UnknownProject(self.root_task.project_id));
         }
 
-        let mut work_units = HashSet::new();
+        let mut work_units = BTreeSet::new();
         for work_unit in &self.work_units {
             if work_unit.root_task_id != self.root_task.id {
                 return Err(UnknownRootTask(work_unit.root_task_id));
@@ -130,7 +136,7 @@ impl TaskRecords {
         }
         check_acyclic(parents, ParentCycle)?;
 
-        let mut sessions = HashMap::new();
+        let mut sessions = BTreeMap::new();
         for session in &self.sessions {
             require_work_unit(session.work_unit_id)?;
             if sessions.insert(session.id, session.work_unit_id).is_some() {
@@ -152,7 +158,7 @@ impl TaskRecords {
         }
         check_acyclic(predecessors, SessionCycle)?;
 
-        let mut attempts = HashSet::new();
+        let mut attempts = BTreeSet::new();
         for attempt in &self.attempts {
             require_work_unit(attempt.work_unit_id)?;
             if !attempts.insert(attempt.id) {
@@ -163,7 +169,7 @@ impl TaskRecords {
             }
         }
 
-        let mut dependencies = HashSet::new();
+        let mut dependencies = BTreeSet::new();
         for edge in &self.dependencies {
             require_work_unit(edge.work_unit_id)?;
             require_work_unit(edge.prerequisite_id)?;
@@ -175,12 +181,12 @@ impl TaskRecords {
     }
 }
 
-fn check_acyclic<Id: Copy + Eq + Hash>(
+fn check_acyclic<Id: Copy + Eq + Ord>(
     edges: impl IntoIterator<Item = (Id, Id)>,
     cycle: TaskReferenceError,
 ) -> Result<(), TaskReferenceError> {
-    let mut pending = HashMap::<Id, usize>::new();
-    let mut dependents = HashMap::<Id, Vec<Id>>::new();
+    let mut pending = BTreeMap::<Id, usize>::new();
+    let mut dependents = BTreeMap::<Id, Vec<Id>>::new();
     for (id, prerequisite) in edges {
         *pending.entry(id).or_default() += 1;
         pending.entry(prerequisite).or_default();

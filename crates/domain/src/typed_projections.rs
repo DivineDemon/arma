@@ -320,7 +320,7 @@ pub struct SearchProjection {
 /// One diff hunk with counts and a bounded focused preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiffHunk {
+pub struct ProjectionDiffHunk {
     pub old_start: u64,
     pub old_len: u64,
     pub new_start: u64,
@@ -338,7 +338,7 @@ pub struct ChangedFile {
     pub path: String,
     pub additions: u64,
     pub deletions: u64,
-    pub hunks: Vec<DiffHunk>,
+    pub hunks: Vec<ProjectionDiffHunk>,
 }
 
 /// Diff-specific projection view.
@@ -875,7 +875,7 @@ struct SearchAcc {
 }
 
 #[derive(Debug, Default)]
-struct DiffHunkAcc {
+struct ProjectionDiffHunkAcc {
     old_start: u64,
     old_len: u64,
     new_start: u64,
@@ -891,7 +891,7 @@ struct DiffHunkAcc {
 struct DiffFileAcc {
     additions: u64,
     deletions: u64,
-    hunks: Vec<DiffHunkAcc>,
+    hunks: Vec<ProjectionDiffHunkAcc>,
 }
 
 #[derive(Debug, Default)]
@@ -1447,13 +1447,13 @@ fn handle_diff_line(
             .clone();
         let entry = acc.files.entry(path).or_default();
         if entry.hunks.len() < MAX_DIFF_HUNKS_PER_FILE {
-            entry.hunks.push(DiffHunkAcc {
+            entry.hunks.push(ProjectionDiffHunkAcc {
                 old_start,
                 old_len,
                 new_start,
                 new_len,
                 header,
-                ..DiffHunkAcc::default()
+                ..ProjectionDiffHunkAcc::default()
             });
         } else {
             acc.truncated = true;
@@ -1926,7 +1926,7 @@ fn build_kind_view(parsed: &Parsed) -> Result<(TypedProjection, bool), TypedProj
                     truncated = true;
                 }
                 for hunk in file.hunks.iter().take(MAX_DIFF_HUNKS_PER_FILE) {
-                    hunks.push(DiffHunk {
+                    hunks.push(ProjectionDiffHunk {
                         old_start: hunk.old_start,
                         old_len: hunk.old_len,
                         new_start: hunk.new_start,

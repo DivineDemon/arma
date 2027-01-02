@@ -365,7 +365,7 @@ pub fn decide_team_resize(
         .max_members
         .checked_sub(1)
         .ok_or(TeamResizeError::ExecutorCap)?;
-    if request.constraints.max_executors > executor_limit {
+    if u64::try_from(request.constraints.max_executors).unwrap_or(u64::MAX) > executor_limit {
         return Err(TeamResizeError::ExecutorCap);
     }
     let units = index_units(plan)?;

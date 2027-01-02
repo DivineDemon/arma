@@ -196,6 +196,10 @@ async fn restarts_native_session_and_migrates_after_context_limit() {
         b"irrelevant-prefix|exact evidence|irrelevant-suffix",
     );
     let entries = [
+        TranscriptEntryKind::InstructionPinned {
+            layer: InstructionLayer::SystemPolicy,
+            content: put(&mut store, b"Follow harness policy"),
+        },
         TranscriptEntryKind::UserTurn {
             content: put(&mut store, b"obsolete request"),
         },

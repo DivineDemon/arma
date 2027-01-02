@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fmt, num::NonZeroU64, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    num::NonZeroU64,
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -72,13 +77,13 @@ impl SpendLimit {
 }
 
 /// One layer of settings from an authorized configuration source.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigLayer {
     pub state_dir: Option<PathBuf>,
     pub spend: Option<SpendLimit>,
     pub roles: Option<Vec<RolePolicy>>,
-    pub credentials: Option<HashMap<CredentialRefId, EnvironmentRef>>,
+    pub credentials: Option<BTreeMap<CredentialRefId, EnvironmentRef>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -87,7 +92,7 @@ pub struct Config {
     pub state_dir: Option<PathBuf>,
     pub spend: SpendLimit,
     pub roles: Vec<RolePolicy>,
-    pub credentials: HashMap<CredentialRefId, EnvironmentRef>,
+    pub credentials: BTreeMap<CredentialRefId, EnvironmentRef>,
 }
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -164,7 +169,7 @@ impl Config {
             return Err(ConfigError::InvalidStateDir);
         }
         let find_route = |route: &ModelRoute| catalog.iter().find(|model| &model.route == route);
-        let mut roles = std::collections::HashSet::new();
+        let mut roles = BTreeSet::new();
         for policy in &config.roles {
             if !roles.insert(policy.role) {
                 return Err(ConfigError::DuplicateRole(policy.role));

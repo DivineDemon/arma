@@ -1,6 +1,6 @@
 //! Versioned, content-addressed continuation records.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -117,13 +117,14 @@ pub struct Handoff {
     pub schema_version: SchemaVersion,
     pub target: HandoffTarget,
     /// Last committed journal position in the root task stream at capture.
-    pub journal_position: i64,
+    pub journal_position: u64,
     pub task: HandoffTask,
     pub notes: HandoffNotes,
     pub workspace: HandoffWorkspace,
     pub lease: HandoffLease,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedHandoff {
     pub bytes: Vec<u8>,
     pub digest: Sha256Digest,
@@ -174,7 +175,7 @@ impl Handoff {
         if self.schema_version != SchemaVersion::V1 {
             return Err(HandoffError::Version);
         }
-        if self.journal_position <= 0 || self.task.objective.trim().is_empty() {
+        if self.journal_position == 0 || self.task.objective.trim().is_empty() {
             return Err(HandoffError::Incomplete("task"));
         }
         if self
@@ -194,7 +195,12 @@ impl Handoff {
             .iter()
             .chain(self.task.pending.iter().map(|work| &work.unit))
             .collect();
-        let ids: HashSet<_> = units.iter().map(|unit| unit.id).collect();
+        let mut parents: BTreeMap<WorkUnitId, Option<WorkUnitId>> = BTreeMap::new();
+        for unit in &units {
+            if parents.insert(unit.id, unit.parent_id).is_some() {
+                return Err(HandoffError::Incomplete("work units"));
+            }
+        }
         let can_continue = self.task.pending.iter().any(|work| {
             work.unit.id == self.target.work_unit
                 && !matches!(
@@ -203,11 +209,12 @@ impl Handoff {
                 )
         });
         if !can_continue
-            || ids.len() != units.len()
             || units.iter().any(|unit| {
                 unit.root_task_id != root
                     || unit.objective.trim().is_empty()
-                    || unit.parent_id.is_some_and(|parent| !ids.contains(&parent))
+                    || unit
+                        .parent_id
+                        .is_some_and(|parent| !parents.contains_key(&parent))
             })
             || self
                 .task
@@ -217,7 +224,18 @@ impl Handoff {
         {
             return Err(HandoffError::Incomplete("work units"));
         }
-        let mut criteria = HashSet::new();
+        // Reject self-parent and multi-node parent lineage cycles.
+        for unit in &units {
+            let mut visited = BTreeSet::new();
+            let mut current = Some(unit.id);
+            while let Some(id) = current {
+                if !visited.insert(id) {
+                    return Err(HandoffError::Incomplete("work units"));
+                }
+                current = parents.get(&id).copied().flatten();
+            }
+        }
+        let mut criteria = BTreeSet::new();
         if self.task.acceptance_criteria.iter().any(|criterion| {
             criterion.root_task_id != root
                 || criterion.description.trim().is_empty()
@@ -225,7 +243,7 @@ impl Handoff {
         }) {
             return Err(HandoffError::Incomplete("acceptance criteria"));
         }
-        let mut decisions = HashSet::new();
+        let mut decisions = BTreeSet::new();
         if self.task.decisions.iter().any(|decision| {
             decision.root_task_id != root
                 || decision.conclusion.trim().is_empty()

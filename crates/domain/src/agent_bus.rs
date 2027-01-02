@@ -209,7 +209,7 @@ struct DedupeKey {
 }
 
 /// In-memory delivery log. One coordinator owns it; the type is not a lock.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct AgentBus {
     agents: BTreeMap<AgentId, AgentIdentity>,
     attempts: BTreeMap<AttemptId, AgentId>,
@@ -221,6 +221,7 @@ pub struct AgentBus {
     index: BTreeMap<AgentMessageId, usize>,
     dedupe: BTreeMap<DedupeKey, usize>,
     next_sequence: u64,
+    next_lease_seq: u64,
 }
 
 impl AgentBus {
@@ -296,8 +297,23 @@ impl AgentBus {
         {
             return Err(AgentBusError::LiveLease(agent.attempt_id));
         }
+        let lease_seq = self
+            .next_lease_seq
+            .checked_add(1)
+            .ok_or(AgentBusError::SequenceExhausted)?;
+        self.next_lease_seq = lease_seq;
+        let mut lease_id_input = Vec::with_capacity(96);
+        lease_id_input.extend_from_slice(b"agent_bus:lease:");
+        lease_id_input.extend_from_slice(agent.project_id.to_string().as_bytes());
+        lease_id_input.extend_from_slice(agent.root_task_id.to_string().as_bytes());
+        lease_id_input.extend_from_slice(agent.node_id.to_string().as_bytes());
+        lease_id_input.extend_from_slice(agent.attempt_id.to_string().as_bytes());
+        lease_id_input.extend_from_slice(&lease_seq.to_be_bytes());
+        let lease_digest = crate::canon::sha256_bytes(&lease_id_input);
+        let mut lease_prefix = [0u8; 16];
+        lease_prefix.copy_from_slice(&lease_digest.0[..16]);
         let lease = CapabilityLease {
-            id: LeaseId::generate(),
+            id: LeaseId::from_digest_prefix(lease_prefix),
             agent_id: agent.id,
             attempt_id: agent.attempt_id,
             project_id: agent.project_id,
@@ -404,9 +420,18 @@ impl AgentBus {
             .next_sequence
             .checked_add(1)
             .ok_or(AgentBusError::SequenceExhausted)?;
+        let mut msg_id_input = Vec::with_capacity(96);
+        msg_id_input.extend_from_slice(b"agent_bus:message:");
+        msg_id_input.extend_from_slice(sender.project_id.to_string().as_bytes());
+        msg_id_input.extend_from_slice(sender.root_task_id.to_string().as_bytes());
+        msg_id_input.extend_from_slice(sender.node_id.to_string().as_bytes());
+        msg_id_input.extend_from_slice(&sequence.to_be_bytes());
+        let msg_digest = crate::canon::sha256_bytes(&msg_id_input);
+        let mut msg_prefix = [0u8; 16];
+        msg_prefix.copy_from_slice(&msg_digest.0[..16]);
         let message = AgentMessage {
             schema_version: SchemaVersion::V1,
-            id: AgentMessageId::generate(),
+            id: AgentMessageId::from_digest_prefix(msg_prefix),
             sequence,
             project_id: sender.project_id,
             root_task_id: sender.root_task_id,

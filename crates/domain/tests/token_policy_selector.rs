@@ -31,7 +31,7 @@ fn manifest() -> PayloadManifest {
             id: INSTRUCTION_ID.into(),
             content: instruction_content().into(),
         }],
-        tools: vec![ToolDefinition {
+        tools: vec![SelectorToolDefinition {
             id: TOOL_ID.into(),
             name: "read".into(),
             schema: tool_schema().into(),
@@ -97,8 +97,8 @@ fn approved_transform(
     kind: TransformKind,
     target: TransformTarget,
     capability: &str,
-) -> PolicyTransform {
-    PolicyTransform {
+) -> TokenPolicyTransform {
+    TokenPolicyTransform {
         id: id.into(),
         kind,
         target,
@@ -123,7 +123,7 @@ fn tail_target() -> TransformTarget {
     TransformTarget::Tail { id: TAIL_ID.into() }
 }
 
-fn policy(transforms: Vec<PolicyTransform>) -> TokenPolicy {
+fn policy(transforms: Vec<TokenPolicyTransform>) -> TokenPolicy {
     TokenPolicy {
         schema_version: SchemaVersion::V1,
         policy_id: "policy:token".into(),
@@ -151,7 +151,7 @@ fn request_with(
 }
 
 fn selection_request(
-    transforms: Vec<PolicyTransform>,
+    transforms: Vec<TokenPolicyTransform>,
     retained_originals: Vec<RetainedOriginal>,
 ) -> TokenPolicySelectionRequest {
     request_with(policy(transforms), retained_originals)
@@ -229,7 +229,7 @@ fn no_eligible_transforms_match_payload_byte_for_byte() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert!(report.applied.is_empty());
     assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].reason, SkipReason::Unapproved);
+    assert_eq!(report.skipped[0].reason, TransformSkipReason::Unapproved);
     assert_eq!(report.before, report.after);
     let baseline = serialize_payload_manifest(&request.payload.manifest).expect("serializes");
     assert_eq!(report.sealed_payload.serialized_bytes, baseline);
@@ -366,7 +366,10 @@ fn unknown_capability_disables_only_affected_transform() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.skipped[0].transform_id, "t1");
-    assert_eq!(report.skipped[0].reason, SkipReason::UnknownCapability);
+    assert_eq!(
+        report.skipped[0].reason,
+        TransformSkipReason::UnknownCapability
+    );
     assert_eq!(report.skipped[0].evidence_digest, unknown.evidence.digest);
     assert_eq!(report.applied.len(), 1);
     assert_eq!(report.applied[0].transform_id, "t2");
@@ -393,7 +396,10 @@ fn unsupported_capability_disables_transform() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert!(report.applied.is_empty());
     assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].reason, SkipReason::UnsupportedCapability);
+    assert_eq!(
+        report.skipped[0].reason,
+        TransformSkipReason::UnsupportedCapability
+    );
     assert_eq!(report.before, report.after);
 }
 
@@ -422,7 +428,10 @@ fn insufficient_evidence_disables_only_affected_transform() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.skipped[0].transform_id, "t1");
-    assert_eq!(report.skipped[0].reason, SkipReason::InsufficientEvidence);
+    assert_eq!(
+        report.skipped[0].reason,
+        TransformSkipReason::InsufficientEvidence
+    );
     assert_eq!(report.applied.len(), 1);
     assert_eq!(report.applied[0].transform_id, "t2");
     assert_eq!(
@@ -456,7 +465,10 @@ fn unavailable_original_retention_disables_only_affected_transform() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.skipped[0].transform_id, "t1");
-    assert_eq!(report.skipped[0].reason, SkipReason::UnavailableOriginal);
+    assert_eq!(
+        report.skipped[0].reason,
+        TransformSkipReason::UnavailableOriginal
+    );
     assert_eq!(report.applied.len(), 1);
     assert_eq!(report.applied[0].transform_id, "t2");
     assert_eq!(
@@ -488,7 +500,10 @@ fn missing_retained_original_bytes_disables_only_affected_transform() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.skipped[0].transform_id, "t1");
-    assert_eq!(report.skipped[0].reason, SkipReason::UnavailableOriginal);
+    assert_eq!(
+        report.skipped[0].reason,
+        TransformSkipReason::UnavailableOriginal
+    );
     assert_eq!(report.applied.len(), 1);
     assert_eq!(report.applied[0].transform_id, "t2");
     assert_eq!(
@@ -511,7 +526,10 @@ fn target_not_found_is_skipped_without_changing_payload() {
     let report = select_token_policy(&request).expect("selection succeeds");
     assert!(report.applied.is_empty());
     assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].reason, SkipReason::TargetNotFound);
+    assert_eq!(
+        report.skipped[0].reason,
+        TransformSkipReason::TargetNotFound
+    );
     assert_eq!(report.before, report.after);
 }
 
@@ -1101,15 +1119,27 @@ fn serde_round_trips_and_rejects_unknown_fields() {
         .as_object_mut()
         .expect("transform object")
         .insert("extra".into(), serde_json::json!(1));
-    assert!(serde_json::from_value::<PolicyTransform>(unknown_transform).is_err());
+    assert!(serde_json::from_value::<TokenPolicyTransform>(unknown_transform).is_err());
 }
 
 #[test]
 fn rejected_revoked_and_pending_transforms_are_skipped_and_leave_targets_unchanged() {
-    let cases: [(&str, ApprovalStatus, SkipReason); 3] = [
-        ("t-pending", ApprovalStatus::Pending, SkipReason::Unapproved),
-        ("t-rejected", ApprovalStatus::Rejected, SkipReason::Rejected),
-        ("t-revoked", ApprovalStatus::Revoked, SkipReason::Revoked),
+    let cases: [(&str, ApprovalStatus, TransformSkipReason); 3] = [
+        (
+            "t-pending",
+            ApprovalStatus::Pending,
+            TransformSkipReason::Unapproved,
+        ),
+        (
+            "t-rejected",
+            ApprovalStatus::Rejected,
+            TransformSkipReason::Rejected,
+        ),
+        (
+            "t-revoked",
+            ApprovalStatus::Revoked,
+            TransformSkipReason::Revoked,
+        ),
     ];
     for (id, status, reason) in cases {
         let mut transform = approved_transform(
@@ -1164,7 +1194,7 @@ fn revoked_transform_is_skipped_and_its_target_is_unchanged() {
     assert_eq!(report.applied[0].transform_id, "t1");
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.skipped[0].transform_id, "t2");
-    assert_eq!(report.skipped[0].reason, SkipReason::Revoked);
+    assert_eq!(report.skipped[0].reason, TransformSkipReason::Revoked);
     assert_eq!(
         report.sealed_payload.manifest.tools[0].schema,
         tool_schema()
@@ -1253,7 +1283,7 @@ fn skipped_transform_target_that_changed_is_rejected_by_protected_fields() {
     );
     let mut report = select_token_policy(&request).expect("honest selection skips");
     assert_eq!(report.applied.len(), 0);
-    assert_eq!(report.skipped[0].reason, SkipReason::Rejected);
+    assert_eq!(report.skipped[0].reason, TransformSkipReason::Rejected);
 
     // Forge a content change on the skipped transform's target.
     report.sealed_payload.manifest.static_instructions[0]
@@ -1418,7 +1448,7 @@ fn s08_revoked_transform_with_non_blank_reference_skips_as_revoked_and_blank_fai
     );
     let report = select_token_policy(&req).expect("non-blank ref on Revoked is allowed");
     assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].reason, SkipReason::Revoked);
+    assert_eq!(report.skipped[0].reason, TransformSkipReason::Revoked);
 
     let mut revoked_blank_ref = approved_transform(
         "t-rev-blank",

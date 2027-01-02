@@ -29,6 +29,7 @@ pub enum ResetWindowKind {
 
 /// Evidence about a quota window. This is not a [`crate::BillingIdentity`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResetWindowEvidence {
     pub kind: ResetWindowKind,
     /// Absent when the next reset instant is unknown.
